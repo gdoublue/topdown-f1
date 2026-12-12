@@ -1,0 +1,562 @@
+/* 手机端专属自适应布局：统一安全视边距（兼容全面屏大圆角/刘海/灵动岛/底部手势条）+ 横屏引导 + 全套 HUD/弹窗 */
+:root {
+  --safe-t: max(12px, calc(env(safe-area-inset-top, 0px) + 6px));
+  --safe-b: max(18px, calc(env(safe-area-inset-bottom, 0px) + 10px));
+  --safe-l: max(22px, calc(env(safe-area-inset-left, 0px) + 12px));
+  --safe-r: max(22px, calc(env(safe-area-inset-right, 0px) + 12px));
+}
+
+/* ================= 1. 手机竖屏「请横屏游玩」引导浮层 ================= */
+.rotate-prompt {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+  background:
+    radial-gradient(circle at 30% 20%, rgba(0, 229, 255, 0.22), transparent 55%),
+    radial-gradient(circle at 75% 80%, rgba(255, 42, 75, 0.22), transparent 55%),
+    rgba(4, 9, 22, 0.96);
+}
+.rotate-prompt.hidden {
+  display: none !important;
+}
+.rp-card {
+  width: min(340px, 92vw);
+  padding: 26px 22px 22px;
+  border-radius: 14px;
+  text-align: center;
+  background: linear-gradient(165deg, rgba(14, 24, 48, 0.96), rgba(7, 12, 26, 0.98));
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-top: 2px solid #00e5ff;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78), 0 0 32px rgba(0, 229, 255, 0.16);
+}
+.rp-phone-icon {
+  height: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.rp-phone-body {
+  width: 38px;
+  height: 64px;
+  border-radius: 8px;
+  border: 2.5px solid #38bdf8;
+  background: rgba(0, 229, 255, 0.12);
+  position: relative;
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.35);
+  animation: rpRotatePhone 2.2s ease-in-out infinite;
+}
+.rp-phone-body span {
+  position: absolute;
+  bottom: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 12px;
+  height: 2.5px;
+  border-radius: 2px;
+  background: #38bdf8;
+}
+@keyframes rpRotatePhone {
+  0%, 22% { transform: rotate(0deg); }
+  50%, 78% { transform: rotate(-90deg); }
+  100% { transform: rotate(0deg); }
+}
+.rp-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 900;
+  font-style: italic;
+  color: #fff;
+}
+.rp-desc {
+  margin: 0 0 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #94a3b8;
+}
+.rp-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rp-btn-primary {
+  width: 100%;
+  padding: 11px 16px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #ff2a4b, #ff6b2b);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 900;
+  font-style: italic;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(255, 42, 75, 0.42);
+}
+.rp-btn-skip {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: #94a3b8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* ================= 2. 手机端 QQ 飞车手游风格游戏内 HUD（零重叠、零超宽、纯视野） ================= */
+body.is-mobile,
+body.is-mobile * {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+body.is-mobile input,
+body.is-mobile textarea {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+
+@media (max-width: 960px), (max-height: 540px) and (pointer: coarse) {
+  /* 隐藏电脑端冗杂面板：按键说明、版权条、视图工具、大号 8 行计时塔（改由底部 QQ 飞车仪表呈现名次/圈数/时速） */
+  #help,
+  #credits,
+  #viewTools,
+  #fpsCounter,
+  #standingsPanel {
+    display: none !important;
+  }
+
+  /* 左上角：紧凑贴合的半透明雷达小地图（自动避开全面屏圆角与刘海安全区） */
+  #miniWrap {
+    left: var(--safe-l) !important;
+    top: var(--safe-t) !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 4px !important;
+    border-radius: 8px !important;
+    background: rgba(8, 16, 32, 0.42) !important;
+    border: 1px solid rgba(255, 255, 255, 0.28) !important;
+    border-top: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25) !important;
+  }
+  #miniWrap .panel-header {
+    display: none !important;
+  }
+  #mini {
+    width: 108px !important;
+    height: 68px !important;
+    display: block;
+    border-radius: 5px;
+    background: rgba(4, 9, 20, 0.35) !important;
+  }
+
+  /* 顶部正中：通透轻量斜切赛道胶囊 */
+  .track-pill {
+    top: var(--safe-t) !important;
+    left: 50% !important;
+    transform: translateX(-50%) skewX(-10deg) !important;
+    gap: 5px !important;
+    padding: 0 9px 0 0 !important;
+    height: 24px !important;
+    border-radius: 4px !important;
+    background: rgba(8, 16, 32, 0.52) !important;
+    border: 1px solid rgba(255, 255, 255, 0.28) !important;
+    border-top: 1.5px solid rgba(255, 255, 255, 0.52) !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25) !important;
+  }
+  .track-pill > * { transform: skewX(10deg); }
+  .track-f1 {
+    padding: 0 7px !important;
+    font-size: 9.5px !important;
+    background: linear-gradient(135deg, #ff2a4b, #ff6b2b) !important;
+  }
+  .track-pill .track-flag { font-size: 12px !important; }
+  .track-pill .track-name {
+    font-size: 10px !important;
+    max-width: 108px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .track-pill .track-len,
+  .track-session {
+    display: none !important;
+  }
+  .track-pill .track-switch-btn {
+    padding-left: 5px !important;
+    font-size: 9px !important;
+  }
+
+  /* 右上角：轻量通透退出 & 自动驾驶胶囊（严格避开右侧圆角与挖孔区） */
+  #reopenStartBtn,
+  #quitOnlineBtn {
+    left: auto !important;
+    right: var(--safe-r) !important;
+    top: var(--safe-t) !important;
+    transform: skewX(-10deg) !important;
+    height: 24px !important;
+    padding: 0 9px !important;
+    font-size: 10px !important;
+    font-weight: 800 !important;
+    border-radius: 4px !important;
+    background: rgba(8, 16, 32, 0.52) !important;
+    border: 1px solid rgba(255, 120, 130, 0.45) !important;
+    border-top: 1.5px solid rgba(255, 71, 87, 0.8) !important;
+    white-space: nowrap;
+  }
+  #autopilotPill {
+    left: auto !important;
+    right: calc(var(--safe-r) + 78px) !important;
+    top: var(--safe-t) !important;
+    transform: skewX(-10deg) !important;
+    height: 24px !important;
+    padding: 0 9px !important;
+    font-size: 10px !important;
+    font-weight: 800 !important;
+    border-radius: 4px !important;
+    background: rgba(8, 16, 32, 0.52) !important;
+    border: 1px solid rgba(255, 255, 255, 0.30) !important;
+    border-top: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+    white-space: nowrap;
+  }
+
+  /* 底部正中：轻盈半透明 QQ 飞车数字仪表条（略微收窄贴底，给内收后的左右拇指留足间距） */
+  #carStatusPanel {
+    left: 50% !important;
+    right: auto !important;
+    bottom: max(10px, env(safe-area-inset-bottom, 10px)) !important;
+    transform: translateX(-50%) skewX(-8deg) !important;
+    width: auto !important;
+    max-width: calc(100vw - 440px) !important;
+    padding: 4px 12px !important;
+    gap: 8px !important;
+    align-items: center !important;
+    border-radius: 10px !important;
+    background: rgba(8, 16, 32, 0.44) !important;
+    border: 1px solid rgba(255, 255, 255, 0.30) !important;
+    border-top: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28) !important;
+  }
+  #carStatusPanel > * { transform: skewX(8deg); }
+  #carStatusPanel .car-badge,
+  #carStatusPanel .g-box,
+  #carStatusPanel .cs-divider,
+  #carStatusPanel .tune-btn,
+  #carStatusPanel #tunePanel {
+    display: none !important;
+  }
+  #carStatusPanel .cs-pos {
+    min-width: auto !important;
+    padding: 2px 8px 2px 4px !important;
+    background: transparent !important;
+    border: none !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.22) !important;
+    border-radius: 0 !important;
+  }
+  #carStatusPanel .cs-pos small { font-size: 7px !important; color: rgba(255, 255, 255, 0.72) !important; }
+  #carStatusPanel .cs-pos b { font-size: 16px !important; color: #fde047 !important; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55); }
+  #carStatusPanel .speed-box {
+    min-width: 68px !important;
+    text-align: center;
+  }
+  #carStatusPanel .speed-box b {
+    font-size: 26px !important;
+    line-height: 1 !important;
+    font-style: italic;
+    color: #fff !important;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+  }
+  #carStatusPanel .speed-box .unit { font-size: 8px !important; color: rgba(255, 255, 255, 0.78) !important; }
+  #carStatusPanel .status-stats {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 1px !important;
+    padding-left: 8px;
+    border-left: 1px solid rgba(255, 255, 255, 0.22);
+    font-size: 9.5px !important;
+  }
+  #carStatusPanel .status-stats .row:nth-child(n+3) {
+    display: none !important;
+  }
+
+  /* 单人计时模式：右上轻盈计时 + 底部通透时速表 */
+  #stats {
+    left: auto !important;
+    right: var(--safe-r) !important;
+    top: calc(var(--safe-t) + 30px) !important;
+    width: auto !important;
+    min-width: 106px;
+    padding: 4px 8px !important;
+    border-radius: 6px !important;
+    font-size: 10px !important;
+    background: rgba(8, 16, 32, 0.44) !important;
+    border: 1px solid rgba(255, 255, 255, 0.28) !important;
+    border-top: 1.5px solid rgba(255, 255, 255, 0.52) !important;
+  }
+  #stats .panel-header,
+  #stats .solo-driver,
+  #stats .row:nth-child(n+5) {
+    display: none !important;
+  }
+  #speedo {
+    bottom: var(--safe-b) !important;
+    left: 50% !important;
+    right: auto !important;
+    transform: translateX(-50%) skewX(-10deg) !important;
+    padding: 5px 16px !important;
+    min-width: 96px;
+    border-radius: 10px !important;
+    background: rgba(8, 16, 32, 0.44) !important;
+    border: 1px solid rgba(255, 255, 255, 0.32) !important;
+    border-top: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+  }
+  #speedo > * { transform: skewX(10deg); }
+  #speedo b {
+    font-size: 26px !important;
+    font-style: italic;
+    line-height: 1 !important;
+  }
+
+  /* 冲出跑道警告与一键复位按钮（居中偏上，绝不与左右触控键或底部仪表盘重叠） */
+  .off-track-warn {
+    bottom: auto !important;
+    top: calc(var(--safe-t) + 32px) !important;
+    padding: 3px 12px !important;
+    font-size: 10px !important;
+  }
+  .recover-track-btn {
+    bottom: auto !important;
+    top: calc(var(--safe-t) + 60px) !important;
+    padding: 7px 18px !important;
+    font-size: 12.5px !important;
+  }
+
+  /* 手机端聊天窗：紧凑贴边，位于左方向键上方 */
+  #chatPanel {
+    width: min(210px, 52vw) !important;
+    max-height: 30vh !important;
+    left: var(--safe-l) !important;
+    bottom: calc(var(--safe-b) + 112px) !important;
+    font-size: 10.5px !important;
+  }
+
+  /* ================= 3. 选赛道 / 结算等全屏弹窗：QQ 飞车手游全屏无边框横滑重构 ================= */
+  .track-modal-overlay,
+  .results-overlay {
+    padding: 0 !important;
+  }
+  .track-modal-card,
+  .results-card {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l) !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: linear-gradient(155deg, #071024 0%, #050a18 100%) !important;
+  }
+  .track-modal-header {
+    height: 36px;
+    padding: 0 0 6px !important;
+    align-items: center !important;
+    flex-shrink: 0;
+  }
+  .f1-badge,
+  .track-modal-desc {
+    display: none !important;
+  }
+  .modal-title {
+    font-size: 14.5px !important;
+    font-style: italic;
+  }
+  .track-close-btn {
+    width: 28px !important;
+    height: 28px !important;
+    font-size: 13px !important;
+  }
+
+  /* 选赛道圈数选择栏：单行横向紧凑排布 */
+  #trackModal .laps-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 5px 0 !important;
+    margin: 0 !important;
+    flex-shrink: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  #trackModal .laps-label { font-size: 11px !important; flex-shrink: 0; }
+  #trackModal .laps-hint { display: none !important; }
+  #trackModal #lapChips {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    gap: 5px !important;
+  }
+
+  /* 选赛道主区域：QQ 飞车手游经典横向滑动海报条（一屏全览，绝不上下裁切） */
+  #trackModal #trackCardsGrid {
+    flex: 1 !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    gap: 10px !important;
+    padding: 6px 2px !important;
+    align-items: stretch !important;
+  }
+  #trackModal .track-card {
+    flex: 0 0 182px !important;
+    height: 100% !important;
+    scroll-snap-align: start;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    padding: 9px 10px !important;
+    border-radius: 10px !important;
+    background: linear-gradient(160deg, rgba(16, 30, 62, 0.9), rgba(8, 14, 30, 0.96)) !important;
+    border: 1px solid rgba(56, 189, 248, 0.24) !important;
+  }
+  #trackModal .track-card.active {
+    border-color: #ff2a4b !important;
+    box-shadow: 0 0 18px rgba(255, 42, 75, 0.32), inset 0 0 0 1px rgba(255, 42, 75, 0.4) !important;
+  }
+  #trackModal .track-card-top { margin-bottom: 4px !important; flex-shrink: 0; }
+  #trackModal .track-card-flag { font-size: 16px !important; }
+  #trackModal .track-card-len { font-size: 9.5px !important; padding: 1px 5px !important; }
+  #trackModal .track-thumb {
+    flex: 1;
+    min-height: 44px;
+    max-height: 88px;
+    object-fit: contain;
+    margin: 2px 0 !important;
+  }
+  #trackModal .track-card-title { font-size: 12.5px !important; margin: 2px 0 0 !important; }
+  #trackModal .track-card-en,
+  #trackModal .track-card-desc,
+  #trackModal .track-index {
+    display: none !important;
+  }
+  #trackModal .track-card-tag {
+    font-size: 9px !important;
+    margin: 2px 0 0 !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 底部发车操作栏：固定贴底，醒目发车按钮随时可点 */
+  #trackModal .track-modal-footer {
+    flex-shrink: 0;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 8px 0 0 !important;
+    margin: 0 !important;
+    border-top: 1px solid rgba(56, 189, 248, 0.16) !important;
+    gap: 10px !important;
+    font-size: 11px !important;
+  }
+  #trackModal .track-start-btn {
+    padding: 8px 20px !important;
+    font-size: 13px !important;
+    font-weight: 900 !important;
+    font-style: italic;
+    border-radius: 6px !important;
+    background: linear-gradient(90deg, #ff2a4b, #ff6b2b) !important;
+    box-shadow: 0 6px 18px rgba(255, 42, 75, 0.42) !important;
+    white-space: nowrap;
+  }
+
+  /* 赛后结算大屏 / 自动驾驶弹窗：全屏内平滑滚动 */
+  .results-card,
+  .autopilot-card {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .results-podium { gap: 6px !important; }
+  .results-table th,
+  .results-table td {
+    padding: 4px 5px !important;
+    font-size: 10.5px !important;
+  }
+  .results-btn {
+    padding: 6px 12px !important;
+    font-size: 11.5px !important;
+  }
+
+  /* 在线联机面板适配 */
+  .online-addr-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+  }
+  .online-addr-row input,
+  .online-addr-row button {
+    width: 100% !important;
+    font-size: 12px !important;
+  }
+
+  /* 手机横屏触屏控件：按双手横屏握持大拇指自然落点弧线向内、向上内收（符合手游人体工学） */
+  .tc-left {
+    left: calc(var(--safe-l) + clamp(16px, 3.4vw, 34px)) !important;
+    bottom: calc(var(--safe-b) + clamp(8px, 3vh, 18px)) !important;
+  }
+  .tc-steer-zone {
+    padding: 4px 4px 12px !important;
+    gap: 12px !important;
+  }
+  .tc-steer-btn {
+    width: clamp(78px, 12.2vw, 96px) !important;
+    height: clamp(70px, 18vh, 84px) !important;
+  }
+  .tc-svg-arrow { width: 36px !important; height: 36px !important; }
+
+  .tc-right {
+    right: calc(var(--safe-r) + clamp(16px, 3.4vw, 34px)) !important;
+    bottom: calc(var(--safe-b) + clamp(8px, 3vh, 18px)) !important;
+  }
+  /* 右手大拇指自然扇形弧线：外侧油门略抬高，内侧刹车略偏下，拇指内收即踩刹、外展即满油 */
+  .tc-pedals-wrap {
+    gap: 14px !important;
+    align-items: flex-end !important;
+  }
+  .tc-pedal {
+    width: 66px !important;
+    height: 120px !important;
+  }
+  .tc-pedal-throttle {
+    margin-bottom: 12px !important;
+  }
+  .tc-pedal-brake {
+    height: 102px !important;
+    margin-bottom: 0 !important;
+  }
+  .tc-svg-pedal { width: 28px !important; height: 38px !important; }
+  .tc-buttons-wrap {
+    gap: 12px !important;
+  }
+  .tc-btn-gas {
+    width: 74px !important;
+    height: 108px !important;
+    margin-bottom: 10px !important;
+  }
+  .tc-btn-light,
+  .tc-btn-heavy {
+    width: 64px !important;
+    height: 50px !important;
+  }
+}

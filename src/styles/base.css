@@ -19,8 +19,21 @@
   --font-num: "Bahnschrift", "DIN Alternate", "Segoe UI", "Courier New", monospace;
 }
 
-* { box-sizing: border-box; }
-html, body { height: 100%; }
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+html, body {
+  height: 100%;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+input, textarea {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
 
 /* 移动端内核（夸克/UC/部分安卓 Webview）backdrop-filter 每帧采样下层画布会造成闪烁：
    触屏设备统一禁用；面板本身带 0.9+ 不透明度渐变背景，可读性不受影响 */
@@ -76,9 +89,7 @@ canvas#cv {
 
 #vignette {
   position: absolute; inset: 0; pointer-events: none;
-  background:
-    radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,.36) 100%),
-    repeating-linear-gradient(to bottom, rgba(0,0,0,.05) 0 1px, rgba(0,0,0,0) 1px 3px);
+  background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 58%, rgba(0,0,0,.28) 100%);
 }
 
 #hud { position: absolute; inset: 0; pointer-events: none; }

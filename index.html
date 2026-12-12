@@ -2,7 +2,10 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>F1 3D GP · three.js 程序化赛道</title>
 <link rel="stylesheet" href="./src/style.css">
 </head>
@@ -197,6 +200,7 @@
     <div id="startLights" class="start-lights"></div>
     <div id="msg"><span id="msgMain"></span><span id="msgSub"></span></div>
     <div id="offTrackWarn" class="off-track-warn hidden">⚠ OFF TRACK</div>
+    <button id="recoverTrackBtn" class="recover-track-btn hidden" type="button" title="一键将赛车复位回赛道中心线">↩ 复位赛道</button>
     <div id="credits">Audio: engine loops by domasx2 (CC0) · F1 recordings by Edvvc (CC BY-SA 3.0) · tire squeal by audible-edge (CC BY 3.0)</div>
     <div id="fpsCounter" title="实时帧率"><span>FPS</span><b id="fpsValue">60</b></div>
   </div>
@@ -220,103 +224,8 @@
     </div>
   </div>
 
-  <!-- 开局流程弹窗：玩法模式 → 赛车选择 -->
-  <div id="startModal" class="track-modal-overlay">
-    <div class="track-modal-card start-modal-card">
-      <div class="track-modal-header">
-        <div class="modal-title-wrap">
-          <span class="f1-badge">FORMULA 1 · 3D GP</span>
-          <h2 class="modal-title" id="startTitle">选择玩法模式 (SELECT MODE)</h2>
-        </div>
-        <button id="backToModeBtn" class="track-close-btn start-back-btn hidden" title="返回上一步重新选模式">←</button>
-      </div>
-      <p class="track-modal-desc" id="startDesc">单人计时刷圈，还是与全场 AI 车手同场竞速？</p>
-
-      <div id="modeCards" class="mode-cards">
-        <div class="track-card mode-card" data-mode="solo" role="button" tabindex="0">
-          <span class="mode-index">01</span>
-          <div class="mode-icon">⏱</div>
-          <div class="mode-title">单人计时</div>
-          <div class="mode-en">TIME ATTACK</div>
-          <p class="mode-desc">独自上赛道，专心刷最快圈速。没有对手，只有你和计时器。</p>
-          <div class="mode-foot">
-            <span class="track-card-tag">无对手 · 自由练习</span>
-            <span class="mode-cta">进入 →</span>
-          </div>
-        </div>
-        <div class="track-card mode-card" data-mode="vs" role="button" tabindex="0">
-          <span class="mode-index">02</span>
-          <div class="mode-icon">🏁</div>
-          <div class="mode-title">和 AI 比</div>
-          <div class="mode-en">GRAND PRIX</div>
-          <p class="mode-desc">你选一台车，其余车手全部由 AI 驾驶。发车、缠斗、冲线，争夺冠军。</p>
-          <div class="mode-foot">
-            <span class="track-card-tag">同场竞速 · 争夺冠军</span>
-            <span class="mode-cta">进入 →</span>
-          </div>
-        </div>
-        <div class="track-card mode-card" data-mode="online" role="button" tabindex="0">
-          <span class="mode-index">03</span>
-          <div class="mode-icon">🌐</div>
-          <div class="mode-title">在线对战</div>
-          <div class="mode-en">ONLINE</div>
-          <p class="mode-desc">连接服务器，查看各赛道排行榜，创建房间与好友同场 PK。</p>
-          <div class="mode-foot">
-            <span class="track-card-tag">算法竞技 · 同车公平赛</span>
-            <span class="mode-cta">进入 →</span>
-          </div>
-        </div>
-      </div>
-
-      <div id="carSelectWrap" class="hidden">
-        <div class="car-grid-head">
-          <span>SELECT YOUR MACHINE</span>
-          <small id="carGridHint">点击赛车 → 下一步选择赛道与圈数</small>
-        </div>
-        <div id="carCardsGrid" class="track-cards-grid"></div>
-        <div class="autopilot-entry">
-          <button id="autopilotOpenBtn" class="vt-mini autopilot-open">🤖 自动驾驶：关闭</button>
-          <span class="autopilot-entry-hint">开启后由算法接管你的赛车 · 单人 / 在线 / 房间通用 · 算法可自定义</span>
-        </div>
-      </div>
-
-      <div class="start-footer" aria-hidden="true">
-        <span><b>J</b> 油门 <b>K</b> 轻刹 <b>L</b> 重刹/倒车</span>
-        <span><b>← →</b> 转向 <b>B</b> 自动驾驶 <b>T</b> 切换赛道</span>
-        <span class="start-footer-brand">F1 3D GP · 2026</span>
-        <span class="start-footer-credits">Audio: engine loops by domasx2 (CC0) · F1 recordings by Edvvc (CC BY-SA 3.0) · tire squeal by audible-edge (CC BY 3.0)</span>
-      </div>
-
-      <!-- 在线模式：服务器地址 → 大厅 → 房间 -->
-      <div id="onlineWrap" class="hidden">
-        <div id="onlineAddrStep">
-          <p class="track-modal-desc">输入服务器地址连接（服务端位于 server/ 目录，npm start 启动）</p>
-          <div class="online-addr-row">
-            <input id="nicknameInput" type="text" maxlength="12" placeholder="你的昵称（留空自动生成）" title="昵称将显示在房间与排行榜中">
-            <input id="serverAddrInput" type="text" spellcheck="false" placeholder="ws://localhost:8080">
-            <button id="serverConnectBtn" class="results-btn primary online-btn">连接服务器</button>
-          </div>
-          <div id="onlineStatus" class="online-status"></div>
-        </div>
-        <div id="onlineLobby" class="hidden">
-          <div class="online-lobby-head">
-            <span id="onlineConnInfo" class="online-conn-info"></span>
-            <span class="online-lobby-actions">
-              <button id="onlinePracticeBtn" class="results-btn primary online-btn" title="先进入练习房，选好赛道、圈数与赛车再开始">⏱ 单人在线练习</button>
-              <button id="onlineDisconnectBtn" class="vt-mini">断开</button>
-            </span>
-          </div>
-          <div class="online-tabs">
-            <button class="online-tab active" data-tab="rooms">房间 <small>ROOMS</small></button>
-            <button class="online-tab" data-tab="boards">排行榜 <small>LEADERBOARD</small></button>
-          </div>
-          <div id="lobbyBody"></div>
-        </div>
-        <div id="onlineRoom" class="hidden"></div>
-        <div id="onlinePracticeRoom" class="hidden"></div>
-      </div>
-    </div>
-  </div>
+  <!-- 开局大厅挂载点：由独立组件 src/ui/LobbyMenu.js 动态渲染（QQ 飞车手游风格） -->
+  <div id="startModal" class="lobby-overlay"></div>
 
   <!-- 赛道选择弹窗 (开局选择或点击切换赛道) -->
   <div id="trackModal" class="track-modal-overlay">

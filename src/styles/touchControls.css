@@ -1,0 +1,316 @@
+/* 手机端 QQ 飞车手游风格触屏操控层（左下双方向键 + 右下线性踏板 / 经典按键双模式） */
+.tc-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.tc-layer.hidden {
+  display: none !important;
+}
+
+/* ================= 左下角：QQ 飞车双斜切方向键 ================= */
+.tc-left {
+  position: absolute;
+  left: max(14px, env(safe-area-inset-left, 14px));
+  bottom: max(18px, env(safe-area-inset-bottom, 18px));
+  pointer-events: auto;
+}
+.tc-steer-zone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 4px 12px;
+  background: transparent;
+  border: none;
+  touch-action: none;
+}
+.tc-steer-btn {
+  width: clamp(78px, 12.5vw, 102px);
+  height: clamp(70px, 16vh, 88px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  /* QQ 飞车手游经典白透明不遮挡玻璃质感 */
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.08));
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  color: rgba(255, 255, 255, 0.90);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  transform: skewX(-10deg);
+  transition: transform 0.08s ease, background 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease;
+  pointer-events: none;
+}
+.tc-steer-btn > * { transform: skewX(10deg); }
+.tc-steer-btn.active {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.46), rgba(186, 230, 253, 0.28));
+  border-color: rgba(255, 255, 255, 0.92);
+  color: #fff;
+  transform: skewX(-10deg) scale(0.94);
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.55);
+}
+
+/* 底部极细白透明舵量指示条 */
+.tc-steer-meter {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 2px;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.20);
+  overflow: hidden;
+  pointer-events: none;
+}
+.tc-steer-meter i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  border-radius: 3px;
+}
+
+/* ================= 右下角：油门 & 刹车（替换 QQ 飞车氮气 & 漂移位） ================= */
+.tc-right {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right, 14px));
+  bottom: max(18px, env(safe-area-inset-bottom, 18px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+}
+/* 纯矢量 SVG 图标样式（零文本节点，彻底防长按选中） */
+.tc-svg {
+  display: block;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.55));
+}
+.tc-svg-arrow { width: 34px; height: 34px; }
+.tc-svg-pedal { width: 34px; height: 46px; }
+.tc-svg-sm    { width: 32px; height: 24px; }
+.tc-svg-ico   { width: 18px; height: 18px; display: block; pointer-events: none; }
+
+.tc-mode-toggle {
+  width: 34px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.90);
+  cursor: pointer;
+}
+.tc-mode-toggle:active {
+  transform: scale(0.92);
+  background: rgba(255, 255, 255, 0.34);
+}
+
+/* 踏板中部双区刻度线 + 居中图标 */
+.tc-pedal-divider {
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  top: 48%;
+  height: 1.5px;
+  background: rgba(255, 255, 255, 0.34);
+  transform: none !important;
+  pointer-events: none;
+  z-index: 2;
+}
+.tc-pedal-ico {
+  position: relative;
+  z-index: 3;
+  margin: auto;
+  color: #fff;
+  pointer-events: none;
+}
+
+/* 模式显隐切换 */
+.tc-layer[data-mode="pedal"] .tc-buttons-wrap { display: none; }
+.tc-layer[data-mode="buttons"] .tc-pedals-wrap { display: none; }
+
+/* ---- 模式 A：拟真线性踏板 ---- */
+.tc-pedals-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.tc-pedal {
+  position: relative;
+  width: clamp(70px, 10.5vw, 88px);
+  height: clamp(128px, 24vh, 170px);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px 8px;
+  /* 白透明通透踏板：不遮挡赛道草地，按压时浮现柔和霓虹液柱 */
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.07));
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  transform: skewX(-6deg);
+  touch-action: none;
+  transition: border-color 0.1s ease, box-shadow 0.1s ease, transform 0.08s ease;
+}
+.tc-pedal > * { transform: skewX(6deg); }
+
+.tc-pedal-brake {
+  height: clamp(112px, 20vh, 150px);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+.tc-pedal-throttle {
+  border-color: rgba(255, 255, 255, 0.48);
+}
+
+.tc-pedal-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  transform: none !important;
+  pointer-events: none;
+  transition: height 0.04s linear;
+}
+.tc-pedal-throttle .tc-pedal-fill {
+  background: linear-gradient(0deg, rgba(56, 189, 248, 0.42) 0%, rgba(255, 255, 255, 0.45) 100%);
+}
+.tc-pedal-brake .tc-pedal-fill {
+  background: linear-gradient(0deg, rgba(251, 146, 60, 0.42) 0%, rgba(255, 71, 87, 0.52) 100%);
+}
+
+.tc-pedal-throttle.active {
+  border-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.45);
+  transform: skewX(-6deg) scale(0.96);
+}
+.tc-pedal-brake.active {
+  border-color: rgba(255, 200, 150, 0.85);
+  box-shadow: 0 0 18px rgba(251, 146, 60, 0.42);
+  transform: skewX(-6deg) scale(0.96);
+}
+.tc-pedal-brake.heavy {
+  border-color: rgba(255, 110, 125, 0.95);
+  box-shadow: 0 0 24px rgba(255, 42, 75, 0.62);
+}
+
+.tc-pedal-zones {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 9px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+.tc-zone-line {
+  width: 78%;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.34);
+}
+.tc-pedal-label {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+.tc-pedal-label b {
+  font-size: 16px;
+  font-weight: 900;
+  font-style: italic;
+  color: #fff;
+  letter-spacing: 0.04em;
+}
+.tc-pedal-label em {
+  font-family: var(--font-num);
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+/* ---- 模式 B：经典按键模式 ---- */
+.tc-buttons-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.tc-btn-brakes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tc-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  transform: skewX(-8deg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  touch-action: none;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+.tc-btn > * { transform: skewX(8deg); pointer-events: none; }
+.tc-btn b {
+  font-size: 16px;
+  font-weight: 900;
+  font-style: italic;
+}
+.tc-btn small {
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.82;
+}
+.tc-btn-light {
+  width: clamp(72px, 10vw, 88px);
+  height: clamp(54px, 9.5vh, 68px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.07));
+  border-color: rgba(255, 255, 255, 0.44);
+}
+.tc-btn-heavy {
+  width: clamp(72px, 10vw, 88px);
+  height: clamp(54px, 9.5vh, 68px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.20), rgba(255, 110, 125, 0.14));
+  border-color: rgba(255, 180, 188, 0.52);
+}
+.tc-btn-gas {
+  width: clamp(82px, 11.5vw, 100px);
+  height: clamp(116px, 20.5vh, 144px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.08));
+  border-color: rgba(255, 255, 255, 0.48);
+}
+.tc-btn.active {
+  transform: skewX(-8deg) scale(0.94);
+  background: rgba(255, 255, 255, 0.42);
+  border-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.52);
+}
+
+/* ================= 手机端触控驾驶时 HUD 避让优化 ================= */
+body.touch-driving #help,
+body.touch-driving #credits {
+  display: none !important;
+}

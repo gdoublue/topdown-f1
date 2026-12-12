@@ -14,7 +14,7 @@ let _chainSeq = 0;
 // 两端共用同一高度会让远端扎进沥青（斯帕 14% 坡上 1m 段就差 14cm）。
 // 通过在端点对象 b 上挂载法向 (_nx/_ny) 与强度 (_i)，相邻帧自动共享接缝顶点与起止透明度，
 // 形成连续无接缝的丝带网格，彻底消除逐帧重叠黑节与阶梯断层。
-export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, intensityA = null) {
+export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, intensityA = null, meta = null) {
   const hw = Math.max(0.05, (width || 0.38) * 0.5) * 1.08;
   const dx = b.x - a.x, dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
@@ -30,7 +30,12 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     nyB = 0;
   }
 
-  const chained = !!(a && a._nx != null && len < 4.5);
+  const style = meta && meta.style != null ? meta.style : 0;
+  const chatter = meta && meta.chatter != null ? meta.chatter : 0.15;
+  const heat = meta && meta.heat != null ? meta.heat : Math.min(1, intensity);
+
+  // 同链续接要求：端点有法向、段长合理、且材质风格一致（沥青切草地自动断开新链，避免颜色跳变）
+  const chained = !!(a && a._nx != null && len < 4.5 && (a._style == null || a._style === style));
   const nxA = chained ? a._nx : nxB;
   const nyA = chained ? a._ny : nyB;
   const iB = Math.max(0.0, Math.min(1.0, intensity));
@@ -48,6 +53,7 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     b._i = iB;
     b._chainId = chainId;
     b._along = alongB;
+    b._style = style;
   }
 
   skids.push({
@@ -59,6 +65,9 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     chainId,
     alongA,
     alongB,
+    style,
+    chatter,
+    heat,
     life: 1,
     intensityA: iA,
     intensity: iB,
@@ -115,7 +124,8 @@ export function drawEffects(ctx, view) {
   // 四条痕迹（左前/右前/左后/右后）宽度各不相同、互不粘连。
   if (skids.length > 0) {
     const BUCKET_COUNT = 8;
-    const buckets = Array.from({ length: BUCKET_COUNT }, () => []);
+    const rubberBuckets = Array.from({ length: BUCKET_COUNT }, () => []);
+    const dirtBuckets = Array.from({ length: BUCKET_COUNT }, () => []);
 
     for (let i = 0; i < skids.length; i++) {
       const s = skids[i];
@@ -130,37 +140,42 @@ export function drawEffects(ctx, view) {
       const inten = ((s.intensityA ?? s.intensity ?? 0.5) + (s.intensity ?? 0.5)) * 0.5;
       const alpha = (0.12 + inten * 0.72) * s.life;
       const bIdx = Math.min(BUCKET_COUNT - 1, Math.max(0, Math.floor(alpha * BUCKET_COUNT)));
-      buckets[bIdx].push(s);
+      if (s.style === 3) dirtBuckets[bIdx].push(s);
+      else rubberBuckets[bIdx].push(s);
     }
 
-    for (let b = 0; b < BUCKET_COUNT; b++) {
-      const list = buckets[b];
-      if (list.length === 0) continue;
-      const alpha = ((b + 0.6) / BUCKET_COUNT).toFixed(3);
-      ctx.fillStyle = `rgba(16,18,22,${alpha})`;
-      ctx.beginPath();
-      for (let j = 0; j < list.length; j++) {
-        const s = list[j];
-        const hw = Math.max(0.05, (s.width || 0.38) * 0.5);
-        const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
-        const len = Math.hypot(dx, dy);
-        if (len < 1e-4) {
-          ctx.moveTo(s.a.x + hw, s.a.y);
-          ctx.arc(s.a.x, s.a.y, hw, 0, Math.PI * 2);
-          continue;
+    const drawBucketGroup = (buckets, rgb) => {
+      for (let b = 0; b < BUCKET_COUNT; b++) {
+        const list = buckets[b];
+        if (list.length === 0) continue;
+        const alpha = ((b + 0.6) / BUCKET_COUNT).toFixed(3);
+        ctx.fillStyle = `rgba(${rgb},${alpha})`;
+        ctx.beginPath();
+        for (let j = 0; j < list.length; j++) {
+          const s = list[j];
+          const hw = Math.max(0.05, (s.width || 0.38) * 0.5);
+          const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
+          const len = Math.hypot(dx, dy);
+          if (len < 1e-4) {
+            ctx.moveTo(s.a.x + hw, s.a.y);
+            ctx.arc(s.a.x, s.a.y, hw, 0, Math.PI * 2);
+            continue;
+          }
+          const nxA = s.nxA != null ? s.nxA : (-dy / len) * hw;
+          const nyA = s.nyA != null ? s.nyA : (dx / len) * hw;
+          const nxB = s.nxB != null ? s.nxB : nxA;
+          const nyB = s.nyB != null ? s.nyB : nyA;
+          ctx.moveTo(s.a.x + nxA, s.a.y + nyA);
+          ctx.lineTo(s.b.x + nxB, s.b.y + nyB);
+          ctx.lineTo(s.b.x - nxB, s.b.y - nyB);
+          ctx.lineTo(s.a.x - nxA, s.a.y - nyA);
+          ctx.closePath();
         }
-        const nxA = s.nxA != null ? s.nxA : (-dy / len) * hw;
-        const nyA = s.nyA != null ? s.nyA : (dx / len) * hw;
-        const nxB = s.nxB != null ? s.nxB : nxA;
-        const nyB = s.nyB != null ? s.nyB : nyA;
-        ctx.moveTo(s.a.x + nxA, s.a.y + nyA);
-        ctx.lineTo(s.b.x + nxB, s.b.y + nyB);
-        ctx.lineTo(s.b.x - nxB, s.b.y - nyB);
-        ctx.lineTo(s.a.x - nxA, s.a.y - nyA);
-        ctx.closePath();
+        ctx.fill();
       }
-      ctx.fill();
-    }
+    };
+    drawBucketGroup(dirtBuckets, "48,38,24");
+    drawBucketGroup(rubberBuckets, "16,18,22");
   }
 
   for (let i = 0; i < dust.length; i++) {

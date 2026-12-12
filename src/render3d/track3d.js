@@ -85,16 +85,17 @@ export function buildTrackScene(scene) {
   trackGroup.add(buildBridgePiers());
   trackGroup.add(buildKerbs());
   trackGroup.add(buildStartLine());
-  trackGroup.add(buildGrandstands());
+  if (!opts.customGrandstands) trackGroup.add(buildGrandstands());
   trackGroup.add(buildGantry());
-  trackGroup.add(buildPit());
-  trackGroup.add(buildTrees(opts));
-  trackGroup.add(buildBoards(opts));
+  if (!opts.customPit) trackGroup.add(buildPit());
+  if (!opts.customTrees) trackGroup.add(buildTrees(opts));
+  if (!opts.customBoards) trackGroup.add(buildBoards(opts));
   trackGroup.add(buildGuardrails());
   // 旧版假白云球体已移除，真实高空云层由 skySystem 程序化天穹实时驱动渲染
   if (skySystem) {
     const cover = opts.cloudCover ?? (opts.cloudCount ? Math.min(0.55, 0.22 + opts.cloudCount * 0.022) : 0.40);
     skySystem.setCloudCover(cover);
+    skySystem.setSunPosition(opts.sunElevation ?? 34, opts.sunAzimuth ?? 46);
   }
   scene.add(trackGroup);
 

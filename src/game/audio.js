@@ -33,35 +33,45 @@ let f1Shaper = null, f1HP = null, f1LP = null;
 let f1Formant1 = null, f1Formant2 = null, f1Formant3 = null;
 let f1DryGain = null, f1Convolver = null, f1WetGain = null;
 
-// 独立低频刹车磨盘声网络（纯程序化，低通 550Hz，温和碳陶摩擦质感）
+// 独立低频刹车磨盘声网络（纯程序化，低通 420Hz，温和阻尼质感）
 let brakeSource = null, brakeFilter = null, brakeGain = null;
 
-// 轮胎极限甩尾侧滑声（纯程序化，低通 1000Hz 橡胶搓地质感，绝无尖锐啸叫）
+// 急弯轮胎双层声：中频橡胶搓地噪声 + 受控柔和胎啸音色（绝不刺耳）
 let skidSource = null, skidFilter = null, skidGain = null;
+let squealOsc = null, squealFilter = null, squealGain = null;
 
-// 变速箱与回火放炮状态跟踪
+// 压路肩锯齿震动声（随车速变频的 FIA 路缘石哒哒震动）
+let kerbOsc = null, kerbFilter = null, kerbGain = null, kerbPhase = 0;
+
+// 冲出赛道草地/砂石沙沙声
+let grassSource = null, grassFilter = null, grassGain = null;
+
+// 高速气流风噪（>140km/h 渐入，营造极速速度感而不刺耳）
+let windSource = null, windFilter = null, windGain = null;
+
+// 变速箱与换挡状态跟踪
 let currentGear = 1;
 let shiftCutTimer = 0;
+let shiftCooldown = 0;
 let overrunActive = false;
 let overrunCooldown = 0;
 let overrunPopCount = 0;
 
 // ----------------------------------------------------
-// DSP 配方 1：圆润平滑软饱和曲线（极度温和，保留低频丰厚度，杜绝任何高频毛刺）
+// DSP 配方 1：极柔和温暖软限幅曲线（保留顺滑游戏声浪质感，彻底消除刺耳破音与毛刺）
 // ----------------------------------------------------
-function createWaveShaperCurve(amount = 1.3) {
+function createWaveShaperCurve(amount = 0.65) {
   const n_samples = 44100;
   const curve = new Float32Array(n_samples);
   for (let i = 0; i < n_samples; ++i) {
     const x = (i * 2) / n_samples - 1;
-    // 电子管非对称软饱和：赋予引擎深沉沙哑的赛车破音喉音质感，彻底消除电子数码单薄感
-    curve[i] = Math.tanh(amount * x) * 0.90 + Math.sin(x * Math.PI) * 0.08 + Math.tanh(amount * 0.4 * x * x) * 0.04;
+    curve[i] = Math.tanh(amount * x) / Math.tanh(amount);
   }
   return curve;
 }
 
 // ----------------------------------------------------
-// DSP 配方 2：真正雄浑低吼、排气管撕裂嘶吼的赛车内燃机做功波形（纯正机械轰鸣，彻底拔除蚊子音）
+// DSP 配方 2：顺滑耐听的游戏引擎声浪波形（圆润低频 + 干净乐感泛音，久听不累）
 // ----------------------------------------------------
 function generateEngineBuffer(actx, baseRpm, durTarget = 0.45) {
   const sr = actx.sampleRate;
@@ -70,58 +80,42 @@ function generateEngineBuffer(actx, baseRpm, durTarget = 0.45) {
   const nCycles = Math.max(1, Math.round(durTarget / cyclePeriod));
   const exactDur = nCycles * cyclePeriod;
   const nSamples = Math.round(exactDur * sr);
-  
+
   const buffer = actx.createBuffer(1, nSamples, sr);
   const data = buffer.getChannelData(0);
-  
-  // 经典 Crossplane V8 / 赛道 Flatplane 混合点火角度（0°, 90°, 270°, 180°, 450°, 540°, 360°, 630°）
-  // 赛车运动史上最富盛名、最雄浑澎湃的轰鸣做功间隔！
+
+  // 圆润平滑的 8 缸脉冲基底（去掉尖锐毛刺，仅保留柔和律动）
   const cylinders = 8;
   const fireDelays = [0.0, 0.125, 0.375, 0.250, 0.625, 0.750, 0.500, 0.875];
-  const cylJitter  = [-0.008, 0.012, -0.005, 0.010, -0.010, 0.008, -0.006, 0.007];
-  const cylGain    = [1.02, 0.98, 1.01, 0.97, 1.03, 0.98, 1.00, 0.99];
-  
   const w = cyclePeriod / cylinders;
   for (let c = 0; c < cylinders; c++) {
-    const tOff = (fireDelays[c] + cylJitter[c]) * cyclePeriod;
-    const g = cylGain[c];
-    
+    const tOff = fireDelays[c] * cyclePeriod;
     for (let i = 0; i < nSamples; i++) {
       const t = i / sr;
       const tau = ((t - tOff) % cyclePeriod + cyclePeriod) % cyclePeriod;
       const sub = (tau % w) / w;
-      
-      // 非对称真实排气做功气浪：冲击膨胀波 + 歧管回压真空抽吸
-      let pulse = 0;
-      if (sub < 0.26) {
-        pulse = 0.5 * (1 - Math.cos((sub / 0.26) * Math.PI));
-      } else {
-        const v = (sub - 0.26) / 0.74;
-        pulse = 0.5 * (1 + Math.cos(v * Math.PI)) - 0.16 * Math.sin(v * 2 * Math.PI);
-      }
-      data[i] += pulse * g;
+      const pulse = 0.5 * (1 - Math.cos(sub * 2 * Math.PI));
+      data[i] += pulse * 0.28;
     }
   }
-  
-  // 注入深沉有力的轰鸣做功阶数（主能量扎根在 60Hz ~ 450Hz 嘶吼咆哮区）
+
+  // 温润饱满的乐感谐波配比：主能量集中在舒适的中低频，高阶泛音极克制
   const orders = [
-    [0.5, 0.25], // 凸轮轴机械心跳（突突声的底气）
-    [1.0, 0.40], // 曲轴旋转重低音力量（体量感与惯性）
-    [2.0, 0.60], // 双侧排气歧管共鸣撕裂感（轰鸣厚度）
-    [4.0, 1.00], // 主点火咆哮基频（核心澎湃主音）
-    [6.0, 0.22], // 柔和二次谐波（赋予赛车金属质感，圆润不刺耳）
-    [8.0, 0.10]  // 微量高阶泛音
+    [1.0, 0.50], // 温厚底盘低频
+    [2.0, 0.72], // 饱满中低频主体
+    [3.0, 0.32], // 顺滑速度感泛音
+    [4.0, 0.58], // 主点火乐感基频
+    [6.0, 0.08], // 微量柔和空气感
   ];
   for (let k = 0; k < orders.length; k++) {
     const [order, amp] = orders[k];
-    const freq = crankF * order;
-    const omega = 2 * Math.PI * freq;
+    const omega = 2 * Math.PI * (crankF * order);
     for (let i = 0; i < nSamples; i++) {
       data[i] += amp * Math.sin(omega * (i / sr));
     }
   }
-  
-  // 去除直流偏移（DC Offset），确保波形零点对称，声压能量完全释放
+
+  // 去除直流偏移并柔和归一化
   let mean = 0;
   for (let i = 0; i < nSamples; i++) mean += data[i];
   mean /= nSamples;
@@ -129,14 +123,14 @@ function generateEngineBuffer(actx, baseRpm, durTarget = 0.45) {
 
   let maxVal = 0;
   for (let i = 0; i < nSamples; i++) {
-    const y = Math.tanh(1.25 * data[i]);
+    const y = Math.tanh(0.85 * data[i]);
     data[i] = y;
     if (Math.abs(y) > maxVal) maxVal = Math.abs(y);
   }
   if (maxVal > 0) {
-    for (let i = 0; i < nSamples; i++) data[i] = (data[i] / maxVal) * 0.92;
+    for (let i = 0; i < nSamples; i++) data[i] = (data[i] / maxVal) * 0.78;
   }
-  
+
   return buffer;
 }
 
@@ -197,9 +191,9 @@ function generateNoiseBuffer(actx, dur = 1.0) {
   let b0 = 0, b1 = 0;
   for (let i = 0; i < nSamples; i++) {
     const white = Math.random() * 2 - 1;
-    b0 = 0.95 * b0 + white * 0.05;
-    b1 = 0.90 * b1 + white * 0.10;
-    data[i] = (b0 + b1) * 2.8;
+    b0 = 0.96 * b0 + white * 0.04;
+    b1 = 0.92 * b1 + white * 0.08;
+    data[i] = (b0 + b1) * 1.15;
   }
   return buffer;
 }
@@ -215,8 +209,15 @@ async function start() {
     window.__carAudioCtx = actx;
     if (actx.state === "suspended") await actx.resume();
     master = actx.createGain();
-    master.gain.value = 0.85;
-    master.connect(actx.destination);
+    master.gain.value = 0.46; // 舒适耐听的游戏主音量，不轰头不刺耳
+    // 总线柔和动态压缩器：防止瞬态音效叠加过载或惊吓耳膜
+    const limiter = actx.createDynamicsCompressor();
+    limiter.threshold.value = -16;
+    limiter.knee.value = 18;
+    limiter.ratio.value = 6;
+    limiter.attack.value = 0.008;
+    limiter.release.value = 0.15;
+    master.connect(limiter).connect(actx.destination);
 
     // ==========================================
     // 搭建 F1 / 赛车 DSP 引擎总线
@@ -245,41 +246,41 @@ async function start() {
     f1MidLayer  = createLoopSource(midBuf);
     f1HighLayer = createLoopSource(highBuf);
 
-    // 2. 软饱和波形塑形饱和器
+    // 2. 极轻柔软限幅（保持干净圆润的游戏声浪）
     f1Shaper = actx.createWaveShaper();
-    f1Shaper.curve = createWaveShaperCurve(1.3);
+    f1Shaper.curve = createWaveShaperCurve(0.65);
     f1Shaper.oversample = "2x";
     f1MixBus.connect(f1Shaper);
 
-    // 3. 排气共振腔声学 Formant 滤波器网络（重塑低喉音轰鸣与撕裂排气质感）
+    // 3. 温和平衡的声场 EQ（消除轰头低频驻波与刺耳中高频峰）
     f1HP = actx.createBiquadFilter();
     f1HP.type = "highpass";
-    f1HP.frequency.value = 45; // 允许 50Hz~90Hz 深沉重低音轰鸣通过，切除超低频直流漂移
+    f1HP.frequency.value = 65;
     f1HP.Q.value = 0.7;
 
     f1Formant1 = actx.createBiquadFilter();
     f1Formant1.type = "peaking";
-    f1Formant1.frequency.value = 140; // 胸腔低沉重低音轰鸣体感 (Deep Chest Roar)
-    f1Formant1.Q.value = 1.3;
-    f1Formant1.gain.value = 4.0;
+    f1Formant1.frequency.value = 160;
+    f1Formant1.Q.value = 0.9;
+    f1Formant1.gain.value = 1.2;
 
     f1Formant2 = actx.createBiquadFilter();
     f1Formant2.type = "peaking";
-    f1Formant2.frequency.value = 280; // 排气管筒体共鸣撕裂感 (Exhaust Pipe Barrel Roar)
-    f1Formant2.Q.value = 1.4;
-    f1Formant2.gain.value = 3.6;
+    f1Formant2.frequency.value = 320;
+    f1Formant2.Q.value = 1.0;
+    f1Formant2.gain.value = 0.8;
 
     f1Formant3 = actx.createBiquadFilter();
     f1Formant3.type = "peaking";
-    f1Formant3.frequency.value = 650; // 机械做功喉音 (Throaty Mechanical Growl，远离 1600Hz 刺耳峰)
-    f1Formant3.Q.value = 1.5;
-    f1Formant3.gain.value = 2.0;
+    f1Formant3.frequency.value = 950;
+    f1Formant3.Q.value = 1.1;
+    f1Formant3.gain.value = -2.5; // 适度衰减易产生听觉疲劳的中高频区
 
-    // 动态低通滤波器：初始 1400Hz，随油门动态开合至 2200Hz
-    // 牢牢封死高频毛刺，彻底告别单薄尖刺的蚊子声！
+    // 顺滑动态低通滤波器：怠速 ~720Hz，全油门最高 ~1350Hz，丝滑不刺耳
     f1LP = actx.createBiquadFilter();
     f1LP.type = "lowpass";
-    f1LP.frequency.value = 1400;
+    f1LP.frequency.value = 900;
+    f1LP.Q.value = 0.55;
 
     // 串联滤波链
     f1Shaper.connect(f1HP);
@@ -310,25 +311,81 @@ async function start() {
     brakeSource.loop = true;
     brakeFilter = actx.createBiquadFilter();
     brakeFilter.type = "lowpass";
-    brakeFilter.frequency.value = 920; // 920Hz 清爽碳陶磨盘咬合感
+    brakeFilter.frequency.value = 420; // 低沉柔和的制动阻尼反馈，杜绝沙沙白噪感
     brakeGain = actx.createGain();
     brakeGain.gain.value = 0;
     brakeSource.connect(brakeFilter).connect(brakeGain).connect(master);
     brakeSource.start();
 
     // ==========================================
-    // 独立轮胎极限甩尾侧滑声（纯程序化粉红噪声 + 1000Hz 低通，无尖叫）
+    // 急弯轮胎双层声：中频橡胶搓地 + 受控柔和胎啸（清晰感知抓地极限，绝不尖锐刺耳）
     // ==========================================
     skidSource = actx.createBufferSource();
     skidSource.buffer = noiseBuf;
     skidSource.loop = true;
     skidFilter = actx.createBiquadFilter();
-    skidFilter.type = "lowpass";
-    skidFilter.frequency.value = 1000;
+    skidFilter.type = "bandpass";
+    skidFilter.frequency.value = 780;
+    skidFilter.Q.value = 1.35;
     skidGain = actx.createGain();
     skidGain.gain.value = 0;
     skidSource.connect(skidFilter).connect(skidGain).connect(master);
     skidSource.start();
+
+    squealOsc = actx.createOscillator();
+    squealOsc.type = "triangle";
+    squealOsc.frequency.value = 880;
+    squealFilter = actx.createBiquadFilter();
+    squealFilter.type = "bandpass";
+    squealFilter.frequency.value = 960;
+    squealFilter.Q.value = 2.2;
+    squealGain = actx.createGain();
+    squealGain.gain.value = 0;
+    squealOsc.connect(squealFilter).connect(squealGain).connect(master);
+    squealOsc.start();
+
+    // ==========================================
+    // 压路肩锯齿震动声（低沉有节奏的哒哒声，频率随车速变化）
+    // ==========================================
+    kerbOsc = actx.createOscillator();
+    kerbOsc.type = "triangle";
+    kerbOsc.frequency.value = 68;
+    kerbFilter = actx.createBiquadFilter();
+    kerbFilter.type = "lowpass";
+    kerbFilter.frequency.value = 260;
+    kerbGain = actx.createGain();
+    kerbGain.gain.value = 0;
+    kerbOsc.connect(kerbFilter).connect(kerbGain).connect(master);
+    kerbOsc.start();
+
+    // ==========================================
+    // 草地/砂石离路摩擦声（柔和低通沙沙声）
+    // ==========================================
+    grassSource = actx.createBufferSource();
+    grassSource.buffer = noiseBuf;
+    grassSource.loop = true;
+    grassFilter = actx.createBiquadFilter();
+    grassFilter.type = "lowpass";
+    grassFilter.frequency.value = 380;
+    grassGain = actx.createGain();
+    grassGain.gain.value = 0;
+    grassSource.connect(grassFilter).connect(grassGain).connect(master);
+    grassSource.start();
+
+    // ==========================================
+    // 高速气流风噪（>140km/h 平滑浮现，赋予直道极速空气流速感）
+    // ==========================================
+    windSource = actx.createBufferSource();
+    windSource.buffer = noiseBuf;
+    windSource.loop = true;
+    windFilter = actx.createBiquadFilter();
+    windFilter.type = "bandpass";
+    windFilter.frequency.value = 340;
+    windFilter.Q.value = 0.72;
+    windGain = actx.createGain();
+    windGain.gain.value = 0;
+    windSource.connect(windFilter).connect(windGain).connect(master);
+    windSource.start();
 
     // ==========================================
     // 纯电 / 越野 车型专属加载（含容错）
@@ -361,45 +418,101 @@ async function start() {
 }
 
 // ----------------------------------------------------
-// 触发减速滑行排气管清脆空腔回火放炮声（Overrun Backfire Pops）
-// 每次减速滑行连续有节奏地爆鸣（350Hz~580Hz 空腔爆裂音），清晰且富有力量感
+// 按速度与挡位区分的拟真换挡音效（升挡气动顿挫切火 / 降挡自动补油低吼）
+// ----------------------------------------------------
+function triggerGearShift(t, isUpshift, gear, spdNorm, electric) {
+  if (!actx || !ready) return;
+  try {
+    if (electric) {
+      // 纯电超跑两挡变速/逆变器切频：极轻微的未来感平滑音阶微闪
+      const o = actx.createOscillator();
+      const g = actx.createGain();
+      o.type = "sine";
+      const baseF = isUpshift ? (320 + spdNorm * 240) : (260 + spdNorm * 160);
+      o.frequency.setValueAtTime(baseF, t);
+      o.frequency.exponentialRampToValueAtTime(isUpshift ? baseF * 1.18 : baseF * 0.85, t + 0.065);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.032, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+      o.connect(g).connect(master);
+      o.start(t);
+      o.stop(t + 0.08);
+      return;
+    }
+
+    const gearRatio = clamp((gear - 1) / 6, 0, 1);
+    if (isUpshift) {
+      // 升挡：低挡位偏厚重机械顿挫（1→2→3），高挡位偏利落 F1 序列式气动“嘭嗒”声（4→5→6→7）
+      const dur = 0.065 - gearRatio * 0.018;
+      const thump = actx.createOscillator();
+      const tg = actx.createGain();
+      thump.type = "triangle";
+      const fStart = 125 + gearRatio * 85;
+      thump.frequency.setValueAtTime(fStart, t);
+      thump.frequency.exponentialRampToValueAtTime(52 + gearRatio * 20, t + dur);
+      const vol = 0.095 + spdNorm * 0.045;
+      tg.gain.setValueAtTime(0.001, t);
+      tg.gain.linearRampToValueAtTime(vol, t + 0.006);
+      tg.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      thump.connect(tg).connect(master);
+      thump.start(t);
+      thump.stop(t + dur + 0.015);
+
+      // 轻微拨片/气动执行器清脆质感
+      const click = actx.createOscillator();
+      const cg = actx.createGain();
+      click.type = "sine";
+      click.frequency.setValueAtTime(520 + gearRatio * 260, t);
+      click.frequency.exponentialRampToValueAtTime(240, t + 0.028);
+      cg.gain.setValueAtTime(0.001, t);
+      cg.gain.linearRampToValueAtTime(0.038, t + 0.004);
+      cg.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+      click.connect(cg).connect(master);
+      click.start(t);
+      click.stop(t + 0.035);
+    } else {
+      // 降挡自动补油（Downshift Auto-Blip）：重刹入弯 7→6→5→4→3→2 时的温润补油低吼
+      const dur = 0.085;
+      const blip = actx.createOscillator();
+      const lp = actx.createBiquadFilter();
+      const bg = actx.createGain();
+      blip.type = "sawtooth";
+      const fBase = 115 + gearRatio * 95 + spdNorm * 45;
+      blip.frequency.setValueAtTime(fBase * 0.86, t);
+      blip.frequency.exponentialRampToValueAtTime(fBase * 1.24, t + 0.026);
+      blip.frequency.exponentialRampToValueAtTime(fBase * 0.92, t + dur);
+      lp.type = "lowpass";
+      lp.frequency.value = 540 + gearRatio * 260;
+      const vol = 0.075 + spdNorm * 0.04;
+      bg.gain.setValueAtTime(0.001, t);
+      bg.gain.linearRampToValueAtTime(vol, t + 0.012);
+      bg.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      blip.connect(lp).connect(bg).connect(master);
+      blip.start(t);
+      blip.stop(t + dur + 0.015);
+    }
+  } catch (e) {}
+}
+
+// ----------------------------------------------------
+// 轻柔的松油排气低频气浪点缀（已大幅降噪柔化，去掉高频爆裂炸耳声）
 // ----------------------------------------------------
 function triggerOverrunCrackle(t, intensity = 1.0) {
   if (!actx || !ready) return;
   try {
-    const dur = 0.065 + Math.random() * 0.035;
-    const nSamples = Math.round(dur * actx.sampleRate);
-    const buf = actx.createBuffer(1, nSamples, actx.sampleRate);
-    const d = buf.getChannelData(0);
-    
-    const decay = 0.020 + Math.random() * 0.008;
-    for (let i = 0; i < nSamples; i++) {
-      const time = i / actx.sampleRate;
-      const env = Math.exp(-time / decay);
-      // 1. 点火爆燃瞬态高频碎裂感 (Transient Ignition Snap)
-      const snap = Math.sin(2 * Math.PI * 1450 * time) * Math.exp(-time / 0.006) * (Math.random() * 2 - 1) * 0.45;
-      // 2. 尾段排气管共鸣空腔音 (Hollow Exhaust Body Resonance)
-      const hollow = Math.sin(2 * Math.PI * (380 + Math.random() * 80) * time) * 0.55;
-      // 3. 气浪冲击重低音 (Sub-bass Thump)
-      const thump = Math.sin(2 * Math.PI * (150 - 70 * (time / dur)) * time) * 0.40;
-      const noise = (Math.random() * 2 - 1) * 0.25;
-      d[i] = Math.tanh(1.3 * (snap + hollow + thump + noise) * env);
-    }
-    
-    const src = actx.createBufferSource();
-    src.buffer = buf;
-    
-    const bp = actx.createBiquadFilter();
-    bp.type = "bandpass";
-    bp.frequency.value = 420 + Math.random() * 160;
-    bp.Q.value = 1.8;
-    
+    const dur = 0.055;
+    const o = actx.createOscillator();
     const g = actx.createGain();
-    const vol = (0.26 + Math.random() * 0.08) * clamp(intensity, 0.6, 1.25);
-    g.gain.setValueAtTime(vol, t);
-    
-    src.connect(bp).connect(g).connect(master);
-    src.start(t);
+    o.type = "sine";
+    o.frequency.setValueAtTime(145 + Math.random() * 25, t);
+    o.frequency.exponentialRampToValueAtTime(62, t + dur);
+    const vol = 0.045 * clamp(intensity, 0.5, 1.0);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(master);
+    o.start(t);
+    o.stop(t + dur + 0.01);
   } catch (e) {}
 }
 
@@ -411,7 +524,7 @@ export function setupAudio() {
   window.addEventListener("keydown", (e) => {
     if (e.key.length === 1 && e.key.toLowerCase() === "m" && actx) {
       muted = !muted;
-      master.gain.setTargetAtTime(muted ? 0 : 0.85, actx.currentTime, 0.05);
+      master.gain.setTargetAtTime(muted ? 0 : 0.46, actx.currentTime, 0.05);
     }
   });
 }
@@ -430,6 +543,10 @@ export function silenceAudio() {
   if (f1HighLayer) f1HighLayer.gain.gain.setTargetAtTime(0, t, 0.015);
   if (brakeGain)   brakeGain.gain.setTargetAtTime(0, t, 0.015);
   if (skidGain)    skidGain.gain.setTargetAtTime(0, t, 0.015);
+  if (squealGain)  squealGain.gain.setTargetAtTime(0, t, 0.015);
+  if (kerbGain)    kerbGain.gain.setTargetAtTime(0, t, 0.015);
+  if (grassGain)   grassGain.gain.setTargetAtTime(0, t, 0.015);
+  if (windGain)    windGain.gain.setTargetAtTime(0, t, 0.015);
   if (evLayer) evLayer.gain.gain.setTargetAtTime(0, t, 0.015);
   if (offroadLayer) offroadLayer.gain.gain.setTargetAtTime(0, t, 0.015);
 }
@@ -437,28 +554,31 @@ export function silenceAudio() {
 // ----------------------------------------------------
 // 7速序列式变速箱齿比模型
 // ----------------------------------------------------
+// 7速序列式变速箱齿比模型（带迟滞区间，防止临界速度反复跳挡）
 const GEAR_BOUNDS = [
-  [0.00, 0.22, 0.30, 1.00], // 1 挡
-  [0.18, 0.36, 0.55, 1.00], // 2 挡
-  [0.32, 0.50, 0.62, 1.00], // 3 挡
-  [0.46, 0.64, 0.68, 1.00], // 4 挡
-  [0.60, 0.77, 0.72, 1.00], // 5 挡
-  [0.74, 0.89, 0.76, 1.00], // 6 挡
-  [0.86, 1.05, 0.80, 1.00]  // 7 挡
+  [0.00, 0.21, 0.26, 1.00], // 1 挡 (~0-76 km/h)
+  [0.17, 0.35, 0.52, 1.00], // 2 挡 (~61-126 km/h)
+  [0.31, 0.49, 0.58, 1.00], // 3 挡 (~112-176 km/h)
+  [0.45, 0.63, 0.64, 1.00], // 4 挡 (~162-227 km/h)
+  [0.59, 0.76, 0.68, 1.00], // 5 挡 (~212-274 km/h)
+  [0.72, 0.88, 0.72, 1.00], // 6 挡 (~259-317 km/h)
+  [0.84, 1.05, 0.76, 1.00]  // 7 挡 (~302+ km/h)
 ];
 
-function calculateGearAndRpm(spdNorm) {
-  let targetGear = 0;
-  for (let i = GEAR_BOUNDS.length - 1; i >= 0; i--) {
-    if (spdNorm >= GEAR_BOUNDS[i][0]) {
-      targetGear = i;
-      break;
-    }
+function calculateGearAndRpm(spdNorm, prevGear) {
+  let gIdx = clamp((prevGear || 1) - 1, 0, GEAR_BOUNDS.length - 1);
+  // 升挡阈值：超过当前挡上限（略留余量）
+  while (gIdx < GEAR_BOUNDS.length - 1 && spdNorm >= GEAR_BOUNDS[gIdx][1] - 0.01) {
+    gIdx++;
   }
-  const [minS, maxS, minR, maxR] = GEAR_BOUNDS[targetGear];
-  const sFraction = clamp((spdNorm - minS) / (maxS - minS), 0, 1);
+  // 降挡阈值：低于当前挡下限（带迟滞，避免临界速度抖动换挡）
+  while (gIdx > 0 && spdNorm < GEAR_BOUNDS[gIdx][0] - 0.01) {
+    gIdx--;
+  }
+  const [minS, maxS, minR, maxR] = GEAR_BOUNDS[gIdx];
+  const sFraction = clamp((spdNorm - minS) / Math.max(0.01, maxS - minS), 0, 1);
   const inGearRpm = minR + sFraction * (maxR - minR);
-  return { gear: targetGear + 1, inGearRpm };
+  return { gear: gIdx + 1, inGearRpm };
 }
 
 const NO_CTRL = { up: false, brake: 0 };
@@ -481,87 +601,96 @@ export function updateAudio(car, input, dt, racing) {
   // 开赛状态处理
   const ctrl = input || NO_CTRL;
   const spd = Math.abs(car.speed || 0);
-  const vmax = PHYS.maxSpeed[0];
-  const spdNorm = clamp(spd / vmax, 0, 1);
+  const carVmax = (car.perf && car.perf.maxSpeed) ? car.perf.maxSpeed[0] : PHYS.maxSpeed[0];
+  const spdNorm = clamp(spd / Math.max(40, carVmax), 0, 1);
   const electric = ELECTRIC_LIVERIES.has(car.livery);
   const offroad = !electric && car.livery === "offroad";
   const throttle = Boolean(ctrl.up && ctrl.brake === 0);
   const braking = Boolean(car.braking || ctrl.brake > 0);
+  const surf = car.surf ?? 0;
 
-  // 齿比与挡内转速计算
-  const { gear: newGear, inGearRpm } = calculateGearAndRpm(spdNorm);
-  
-  // 换挡切火（Shift Cut）动作
+  // 齿比与挡内转速计算（按当前车型极速映射，带迟滞防抖）
+  const { gear: newGear, inGearRpm } = calculateGearAndRpm(spdNorm, currentGear);
+  if (shiftCooldown > 0) shiftCooldown -= dt;
+
+  // 换挡切火 / 降挡补油动作（不同速度与挡位音色不同，转速干脆阶跃）
   if (newGear !== currentGear) {
+    const isUpshift = newGear > currentGear;
     currentGear = newGear;
-    shiftCutTimer = 0.04;
-    triggerOverrunCrackle(t, 0.6);
+    shiftCutTimer = isUpshift ? 0.055 : 0.03;
+    if (shiftCooldown <= 0 && spd > 8) {
+      // 纯电车仅在 3/5 挡等效高速节点触发极轻逆变器切频，内燃机/越野全挡位触发
+      if (!electric || newGear === 3 || newGear === 5) {
+        triggerGearShift(t, isUpshift, newGear, spdNorm, electric);
+        shiftCooldown = 0.14;
+      }
+    }
+    // 升挡瞬间转速干脆回落、降挡瞬间自动补油拉高，呈现真实换挡节奏感
+    if (isUpshift) {
+      rpm = Math.min(rpm, inGearRpm + 0.04);
+    } else if (spd > 12) {
+      rpm = Math.min(0.96, Math.max(rpm, inGearRpm + 0.14));
+    }
   }
   if (shiftCutTimer > 0) {
     shiftCutTimer -= dt;
   }
 
   // 目标转速平滑逼近
-  const targetRpm = throttle ? inGearRpm : Math.max(0.08, inGearRpm * 0.78);
-  const rpmSpeed = throttle ? 5.2 : 3.4;
+  const targetRpm = throttle ? inGearRpm : Math.max(0.08, inGearRpm * 0.80);
+  const rpmSpeed = throttle ? 7.5 : 4.2;
   rpm += (targetRpm - rpm) * Math.min(1, dt * rpmSpeed);
 
-  // ----------------------------------------------------
-  // 连续有节奏的回火放炮逻辑（Overrun Crackle Sequence）
-  // 踩油门加速时激活充能；一旦松开油门（无论滑行还是刹车）且车速转速较高，持续放炮！
-  // ----------------------------------------------------
-  if (throttle && rpm > 0.40) {
+  // 克制的松油换挡低频余音（仅高转 F1 松油时最多 1~2 次柔和点缀，告别连珠炮炸耳）
+  if (!electric && !offroad && throttle && rpm > 0.65) {
     overrunActive = true;
     overrunPopCount = 0;
-    overrunCooldown = 0.05;
+    overrunCooldown = 0.12;
   } else if (overrunActive) {
-    if (spdNorm < 0.15 || rpm < 0.22 || overrunPopCount >= 6) {
+    if (electric || offroad || spdNorm < 0.25 || rpm < 0.35 || overrunPopCount >= 2) {
       overrunActive = false;
     } else {
       overrunCooldown -= dt;
       if (overrunCooldown <= 0) {
         overrunPopCount++;
-        triggerOverrunCrackle(t, clamp(rpm * 1.3, 0.6, 1.2));
-        overrunCooldown = 0.08 + Math.random() * 0.14;
+        triggerOverrunCrackle(t, clamp(rpm * 0.9, 0.45, 0.85));
+        overrunCooldown = 0.18 + Math.random() * 0.14;
       }
     }
   }
 
   if (electric) {
-    // 纯电车型：关闭内燃机，开启单层电动机加速
+    // 纯电车型：顺滑安静的电机加速声
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(0, t, 0.05);
     if (offroadLayer) offroadLayer.gain.gain.setTargetAtTime(0, t, 0.1);
     if (evLayer) {
-      const evVol = (0.05 + rpm * 0.15) * (throttle ? 1 : 0.45);
+      const evVol = (0.03 + rpm * 0.11) * (throttle ? 1 : 0.42);
       evLayer.gain.gain.setTargetAtTime(evVol, t, 0.06);
-      evLayer.src.playbackRate.setTargetAtTime(0.72 + rpm * 0.75, t, 0.05);
+      evLayer.src.playbackRate.setTargetAtTime(0.72 + rpm * 0.70, t, 0.05);
     }
   } else if (offroad) {
-    // 越野卡车：关闭内燃机，开启柴油机实录
+    // 越野卡车：克制的引擎声
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(0, t, 0.05);
     if (evLayer) evLayer.gain.gain.setTargetAtTime(0, t, 0.1);
     if (offroadLayer) {
-      const vol = 0.14 + rpm * 0.18;
+      const vol = (0.08 + rpm * 0.11) * (throttle ? 1 : 0.65);
       offroadLayer.gain.gain.setTargetAtTime(vol, t, 0.08);
-      offroadLayer.src.playbackRate.setTargetAtTime(0.78 + rpm * 0.65, t, 0.06);
+      offroadLayer.src.playbackRate.setTargetAtTime(0.78 + rpm * 0.60, t, 0.06);
     }
   } else {
     // ----------------------------------------------------
-    // F1 / 赛车温润澎湃男中音引擎声（大众化舒适耐听调校，唯一声浪）
+    // 游戏化顺滑引擎声浪（清澈温润、随油门轻盈呼吸、久玩不累）
     // ----------------------------------------------------
     if (evLayer) evLayer.gain.gain.setTargetAtTime(0, t, 0.08);
     if (offroadLayer) offroadLayer.gain.gain.setTargetAtTime(0, t, 0.08);
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(1.0, t, 0.04);
 
-    const shiftCutAttn = shiftCutTimer > 0 ? 0.50 : 1.0;
-    
-    // 【关键】没开/停在原地没踩油门时（spdNorm < 0.02 && !throttle），怠速音量保持轻柔极低的 0.035
-    // 踩下油门开走时才随转速澎湃轰鸣！
-    const isStationaryIdle = spdNorm < 0.02 && !throttle;
-    const throttleGain = throttle ? 1.0 : (isStationaryIdle ? 0.32 : 0.65);
-    const overallVol = (isStationaryIdle ? 0.045 : (0.13 + rpm * 0.16)) * throttleGain * shiftCutAttn;
+    const shiftCutAttn = shiftCutTimer > 0 ? 0.65 : 1.0;
 
-    // 三层波形平滑过渡
+    const isStationaryIdle = spdNorm < 0.02 && !throttle;
+    const throttleGain = throttle ? 1.0 : (isStationaryIdle ? 0.28 : 0.55);
+    const overallVol = (isStationaryIdle ? 0.032 : (0.085 + rpm * 0.105)) * throttleGain * shiftCutAttn;
+
     let wIdle = clamp(1.0 - rpm * 2.5, 0, 1);
     let wMid  = clamp(1.0 - Math.abs(rpm - 0.50) * 2.2, 0, 1);
     let wHigh = clamp((rpm - 0.38) * 1.8, 0, 1);
@@ -571,54 +700,115 @@ export function updateAudio(car, input, dt, racing) {
     wMid  /= wSum;
     wHigh /= wSum;
 
-    // 音高动态范围微调：自然随转速拉升，最高基频封顶在 ~480Hz（经典耐力赛/勒芒/V8 赛车撕裂嘶吼，绝对不是 800Hz 蚊子叫）
     if (f1IdleLayer) {
-      const idleRate = clamp(0.90 + rpm * 0.25, 0.85, 1.18);
-      f1IdleLayer.src.playbackRate.setTargetAtTime(idleRate, t, 0.03);
-      f1IdleLayer.gain.gain.setTargetAtTime(overallVol * wIdle * 1.0, t, 0.04);
+      const idleRate = clamp(0.88 + rpm * 0.24, 0.85, 1.16);
+      f1IdleLayer.src.playbackRate.setTargetAtTime(idleRate, t, 0.04);
+      f1IdleLayer.gain.gain.setTargetAtTime(overallVol * wIdle, t, 0.05);
     }
     if (f1MidLayer) {
-      const midRate = clamp(0.85 + rpm * 0.32, 0.82, 1.22);
-      f1MidLayer.src.playbackRate.setTargetAtTime(midRate, t, 0.03);
-      f1MidLayer.gain.gain.setTargetAtTime(overallVol * wMid * 1.0, t, 0.04);
+      const midRate = clamp(0.84 + rpm * 0.30, 0.82, 1.20);
+      f1MidLayer.src.playbackRate.setTargetAtTime(midRate, t, 0.04);
+      f1MidLayer.gain.gain.setTargetAtTime(overallVol * wMid, t, 0.05);
     }
     if (f1HighLayer) {
-      const highRate = clamp(0.82 + rpm * 0.38, 0.80, 1.25);
-      f1HighLayer.src.playbackRate.setTargetAtTime(highRate, t, 0.03);
-      f1HighLayer.gain.gain.setTargetAtTime(overallVol * wHigh * 1.05, t, 0.04);
+      const highRate = clamp(0.80 + rpm * 0.36, 0.80, 1.22);
+      f1HighLayer.src.playbackRate.setTargetAtTime(highRate, t, 0.04);
+      f1HighLayer.gain.gain.setTargetAtTime(overallVol * wHigh, t, 0.05);
     }
 
-    // 动态低通滤波器开度：怠速 1200Hz，全油门最高 2200Hz
-    // 温和厚实、饱满澎湃，彻底切除 2.4kHz 以上所有容易引起“蚊子在耳边”刺耳尖叫的频段
+    // 丝滑低通滤波器：怠速 ~720Hz，全油门最高 ~1350Hz，彻底杜绝尖刺嗡鸣
     if (f1LP) {
       const targetLpFreq = throttle
-        ? (1600 + rpm * 600)
-        : (1150 + rpm * 450);
-      f1LP.frequency.setTargetAtTime(targetLpFreq, t, 0.04);
+        ? (920 + rpm * 430)
+        : (680 + rpm * 260);
+      f1LP.frequency.setTargetAtTime(targetLpFreq, t, 0.05);
     }
   }
 
   // ----------------------------------------------------
-  // 【刹车声音】专业碳陶刹车盘机械摩擦（低通 550Hz，温和低沉咬合，绝无高频尖叫）
+  // 【刹车声音】极轻柔的低频制动阻尼反馈（不刺耳、无沙沙白噪）
   // ----------------------------------------------------
   if (brakeGain) {
-    const brakeIntensity = ctrl.brake || (braking ? 0.85 : 0);
-    const targetBrakeVol = (braking && spdNorm > 0.12)
-      ? clamp(spdNorm * brakeIntensity * 0.22, 0, 0.22)
+    const brakeIntensity = typeof ctrl.brakeAnalog === "number"
+      ? ctrl.brakeAnalog
+      : (ctrl.brake === 2 ? 1.0 : (ctrl.brake === 1 ? 0.5 : (braking ? 0.7 : 0)));
+    const targetBrakeVol = (braking && spdNorm > 0.10)
+      ? clamp(spdNorm * brakeIntensity * 0.055, 0, 0.055)
       : 0;
-    brakeGain.gain.setTargetAtTime(targetBrakeVol, t, braking ? 0.05 : 0.12);
+    brakeGain.gain.setTargetAtTime(targetBrakeVol, t, braking ? 0.06 : 0.14);
   }
 
   // ----------------------------------------------------
-  // 轮胎极限甩尾侧滑声（程序化低频粉红噪声，低通 1000Hz）
+  // 【急弯轮胎吃紧 + 侧滑胎啸双层声】（清晰反馈弯道抓地极限，顺滑不尖锐）
   // ----------------------------------------------------
-  if (skidGain) {
-    let severeSkid = 0;
-    if (Math.abs(car.steer) > 0.60 && spdNorm > 0.65) {
-      severeSkid = Math.min(1, (Math.abs(car.steer) - 0.60) * (spdNorm - 0.65) * 6.0);
+  const latGrip = (car.perf && car.perf.latGrip) ? car.perf.latGrip : PHYS.latGrip;
+  const latRatio = clamp((car.gLat || 0) / Math.max(0.5, latGrip / 9.81), 0, 1.2);
+  const absSlip = Math.abs(car.slipAngle || 0);
+  const skidVal = car.skidI || 0;
+
+  if (skidGain && skidFilter) {
+    // 弯道横向载荷超过 50% 或有明显侧偏角/抱死时，中频橡胶搓地声线性浮现
+    const cornerScrub = clamp((latRatio - 0.50) / 0.48, 0, 1);
+    const slipScrub = clamp((absSlip - 0.022) / 0.075, 0, 1);
+    const scrubAmt = surf === 2 ? 0 : Math.max(cornerScrub, slipScrub, skidVal * 0.9);
+    const spdFactor = clamp((spd - 6) / 26, 0, 1);
+    const targetSkidVol = scrubAmt > 0.02 ? clamp(scrubAmt * spdFactor * 0.15, 0, 0.15) : 0;
+    skidGain.gain.setTargetAtTime(targetSkidVol, t, targetSkidVol > 0 ? 0.05 : 0.14);
+    // 频率随速度与滑移平缓上扬（680Hz → 1120Hz），清晰听出过弯吃紧程度
+    skidFilter.frequency.setTargetAtTime(680 + spdNorm * 240 + scrubAmt * 220, t, 0.06);
+  }
+
+  if (squealGain && squealOsc && squealFilter) {
+    // 急弯高 G（>76% 极限）、明显甩尾或重刹抱死时叠加柔和受控的橡胶胎啸
+    const cornerBite = clamp((latRatio - 0.76) / 0.28, 0, 1);
+    const slipBite = clamp((absSlip - 0.042) / 0.065, 0, 1);
+    const lockBite = braking ? clamp((skidVal - 0.42) / 0.55, 0, 1) : 0;
+    const biteAmt = surf === 2 ? 0 : Math.max(cornerBite, slipBite, lockBite * 0.85);
+    const spdFactor = clamp((spd - 10) / 28, 0, 1);
+    const targetSqVol = biteAmt > 0.03 ? clamp(biteAmt * spdFactor * 0.058, 0, 0.058) : 0;
+    squealGain.gain.setTargetAtTime(targetSqVol, t, targetSqVol > 0 ? 0.06 : 0.16);
+    const sqFreq = 780 + spdNorm * 240 + biteAmt * 180;
+    squealOsc.frequency.setTargetAtTime(sqFreq, t, 0.05);
+    squealFilter.frequency.setTargetAtTime(sqFreq * 1.06, t, 0.05);
+  }
+
+  // ----------------------------------------------------
+  // 【压路肩锯齿震动声】压上 FIA 红白路缘石时按 1.2m 锯齿节拍哒哒震动
+  // ----------------------------------------------------
+  if (kerbGain && kerbOsc) {
+    if (surf === 1 && spd > 6) {
+      const toothHz = clamp(spd / 1.2, 8, 52);
+      kerbPhase = (kerbPhase + toothHz * dt * Math.PI * 2) % (Math.PI * 2);
+      const pulse = 0.55 + 0.45 * Math.sin(kerbPhase);
+      const targetKerbVol = clamp(spdNorm * 0.11, 0.03, 0.11) * pulse;
+      kerbGain.gain.setTargetAtTime(targetKerbVol, t, 0.02);
+      kerbOsc.frequency.setTargetAtTime(52 + spdNorm * 42, t, 0.03);
+    } else {
+      kerbGain.gain.setTargetAtTime(0, t, 0.05);
     }
-    const targetSkidVol = severeSkid > 0 ? (0.05 + severeSkid * 0.12) : 0;
-    skidGain.gain.setTargetAtTime(targetSkidVol, t, severeSkid > 0 ? 0.08 : 0.20);
+  }
+
+  // ----------------------------------------------------
+  // 【草地/砂石离路沙沙声】冲出赛道落草坪时柔和提示
+  // ----------------------------------------------------
+  if (grassGain && grassFilter) {
+    if (surf === 2 && (spd > 3 || Math.abs(car.slideV || 0) > 1)) {
+      const gAmt = clamp((spd + Math.abs(car.slideV || 0) * 2) / 30, 0.15, 1);
+      grassGain.gain.setTargetAtTime(gAmt * 0.11, t, 0.06);
+      grassFilter.frequency.setTargetAtTime(280 + gAmt * 180, t, 0.06);
+    } else {
+      grassGain.gain.setTargetAtTime(0, t, 0.08);
+    }
+  }
+
+  // ----------------------------------------------------
+  // 【高速气流风噪】>140km/h 平滑渐入，大直道极速冲刺沉浸感拉满而不吵耳
+  // ----------------------------------------------------
+  if (windGain && windFilter) {
+    const windAmt = clamp((spd - 38) / 62, 0, 1);
+    const targetWindVol = windAmt > 0 ? (windAmt * windAmt * 0.075) : 0;
+    windGain.gain.setTargetAtTime(targetWindVol, t, 0.10);
+    windFilter.frequency.setTargetAtTime(280 + windAmt * 440, t, 0.10);
   }
 }
 
@@ -629,61 +819,62 @@ export function syncCarAudio(car) {
   rpm = clamp(spd / PHYS.maxSpeed[0] * 0.85, 0, 1);
 }
 
-// 倒计时 / 提示蜂鸣（纯振荡器合成）
-export function beep(freq, dur, vol = 0.16) {
+// 倒计时 / 提示音（柔和包络，清爽悦耳不刺耳）
+export function beep(freq, dur, vol = 0.10) {
   if (!ready || !actx) return;
   try {
+    const t = actx.currentTime;
     const o = actx.createOscillator();
     const g = actx.createGain();
     o.type = "sine";
     o.frequency.value = freq;
-    g.gain.setValueAtTime(vol, actx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g).connect(master);
-    o.start();
-    o.stop(actx.currentTime + dur + 0.02);
+    o.start(t);
+    o.stop(t + dur + 0.02);
   } catch (e) {}
 }
 
 // ----------------------------------------------------
-// 纯数字程序化事件音（彻底抛弃旧实录文件，绝不播放任何过去的旧文件！）
+// 清爽游戏化事件提示音
 // ----------------------------------------------------
 export function startSound() {
-  // 发车信号提示音：清脆悦耳的双音上行鸣音
   if (!ready || !actx) return;
-  beep(880, 0.12, 0.18);
-  setTimeout(() => { beep(1320, 0.22, 0.20); }, 75);
+  beep(740, 0.11, 0.10);
+  setTimeout(() => { beep(1108, 0.20, 0.12); }, 75);
 }
 
 export function lapSound() {
-  // 过圈计时提示：清爽的双音电子钟鸣
   if (!ready || !actx) return;
-  beep(980, 0.10, 0.16);
-  setTimeout(() => { beep(1470, 0.18, 0.18); }, 65);
+  beep(880, 0.09, 0.09);
+  setTimeout(() => { beep(1320, 0.16, 0.10); }, 65);
 }
 
 export function finishSound() {
-  // 冲线完赛提示：欢快庆祝的胜利三连音
   if (!ready || !actx) return;
-  beep(784, 0.12, 0.18);
-  setTimeout(() => { beep(988, 0.14, 0.20); }, 85);
-  setTimeout(() => { beep(1318, 0.32, 0.22); }, 180);
+  beep(659, 0.11, 0.10);
+  setTimeout(() => { beep(880, 0.13, 0.11); }, 85);
+  setTimeout(() => { beep(1175, 0.28, 0.12); }, 180);
 }
 
-// 碰撞与擦碰音效（厚重阻尼撞击）
+// 碰撞与擦碰音效（柔和低沉阻尼感）
 export function bumpSound() {
   if (!ready || !actx) return;
   try {
+    const t = actx.currentTime;
     const o = actx.createOscillator();
     const g = actx.createGain();
-    o.type = "triangle";
-    o.frequency.setValueAtTime(120, actx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(30, actx.currentTime + 0.12);
-    g.gain.setValueAtTime(0.26, actx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + 0.12);
+    o.type = "sine";
+    o.frequency.setValueAtTime(110, t);
+    o.frequency.exponentialRampToValueAtTime(38, t + 0.11);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.14, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
     o.connect(g).connect(master);
-    o.start();
-    o.stop(actx.currentTime + 0.13);
+    o.start(t);
+    o.stop(t + 0.12);
   } catch (e) {}
 }
 

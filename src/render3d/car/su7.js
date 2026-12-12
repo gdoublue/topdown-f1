@@ -364,10 +364,23 @@ export function sync(root, car, ctx) {
   const u = root.userData;
   const dt = ctx.dt ?? 0.016;
 
-  // 滚动：按轮胎实测半径换算，避免固定 0.3 造成的滚动速度偏差
+  // 滚动：按轮胎实测半径换算，制动重锁时轮速明显下降呈现真实抱死/ABS感
   const r = u.wheelR || DEFAULT_WHEEL_R;
-  u.spinAngle = (u.spinAngle - ((car.speed || 0) * dt) / r) % (Math.PI * 2);
+  const lockSlow = (car.braking && (car.skidI || 0) > 0.42)
+    ? Math.max(0.18, 1 - ((car.skidI || 0) - 0.42) * 1.35)
+    : 1.0;
+  u.spinAngle = (u.spinAngle - ((car.speed || 0) * dt * lockSlow) / r) % (Math.PI * 2);
   for (const n of u.spinNodes) n.rotation.z = u.spinAngle;
+
+  // 2.3t 性能电车悬挂动态：重刹俯冲（Dive）、弹射抬头（Squat）与弯中侧倾（Roll）
+  const latG = Math.max(0, car.gLat || 0);
+  const rollTarget = -Math.sign(car.steer || 0) * Math.min(0.055, latG * 0.028);
+  const pitchTarget = Math.max(-0.036, Math.min(0.028, (car.accel || 0) * 0.0018));
+  const dk = Math.min(1, dt * 11);
+  u.dynRoll = (u.dynRoll || 0) + (rollTarget - (u.dynRoll || 0)) * dk;
+  u.dynPitch = (u.dynPitch || 0) + (pitchTarget - (u.dynPitch || 0)) * dk;
+  root.rotation.x += u.dynRoll;
+  root.rotation.z += u.dynPitch;
 
   // 转向：前轮绕轮毂中心的竖直轴，与 F1 / 仰望 U9 同增益并做轻度插值
   const target = -(car.steer || 0) * STEER_GAIN;

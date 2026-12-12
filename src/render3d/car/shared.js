@@ -338,15 +338,34 @@ export function syncCarPose(root, car, dt) {
   return { spd, surf, dt, stepDt, ghostA, kerbRumble };
 }
 
-// 四轮滚动与转向（F1 / 越野卡车共用；SU7 用车模节点自转，不经过这里）
+// 四轮滚动与转向（F1 / 越野卡车共用；支持单轮锁胎减速/抱死停转视觉反馈）
+const WHEEL_KEYS = ["fl", "fr", "rl", "rr"];
 export function syncWheels(root, car, ctx) {
   const u = root.userData;
   const spd = ctx.spd;
   const dt = ctx.dt ?? 0.016;
   const FALLBACK_WHEEL_R = 0.36;   // 未声明 wheelR 时按 F1 后胎半径计
-  const spin = (spd * dt) / (u.wheelR || FALLBACK_WHEEL_R) * (car.speed < 0 ? 1 : -1);
-  u.spinAngle = (u.spinAngle + spin) % (Math.PI * 2);
-  for (const s of u.wheels.spin) s.rotation.z = u.spinAngle;
+  const baseSpin = (spd * dt) / (u.wheelR || FALLBACK_WHEEL_R) * (car.speed < 0 ? 1 : -1);
+  if (!u.wheelSpins || u.wheelSpins.length !== u.wheels.spin.length) {
+    u.wheelSpins = new Array(u.wheels.spin.length).fill(u.spinAngle || 0);
+  }
+  const wSkid = car.wSkid;
+  for (let i = 0; i < u.wheels.spin.length; i++) {
+    let slipFactor = 1.0;
+    if (wSkid && i < 4) {
+      const ws = wSkid[WHEEL_KEYS[i]] || 0;
+      if (car.braking && ws > 0.35) {
+        // 制动锁胎时对应车轮明显降速直至抱死停转
+        slipFactor = Math.max(0.02, 1.0 - (ws - 0.35) * 1.55);
+      } else if (!car.braking && i >= 2 && ws > 0.15 && spd < 24) {
+        // 起步烧胎时后轮高速空转
+        slipFactor = 1.0 + ws * 0.85;
+      }
+    }
+    u.wheelSpins[i] = (u.wheelSpins[i] + baseSpin * slipFactor) % (Math.PI * 2);
+    u.wheels.spin[i].rotation.z = u.wheelSpins[i];
+  }
+  u.spinAngle = u.wheelSpins[0] || 0;
   // car.steer 经物理平滑后实际范围 ±0.55，视觉增益放大到满舵 ±27°
   const steerVis = -car.steer * 0.85;
   for (const s of u.wheels.steer) if (s.front) s.group.rotation.y = steerVis;

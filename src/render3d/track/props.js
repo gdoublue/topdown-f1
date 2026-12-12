@@ -70,7 +70,7 @@ export function buildGround() {
     const pos = g.attributes.position;
     const uv = g.attributes.uv;
     for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, (pos.getX(i) + x) / 9, (pos.getZ(i) + z) / 9);  // 世界坐标 UV → 拼缝处纹路连续
+      uv.setXY(i, (pos.getX(i) + x) / 24, (pos.getZ(i) + z) / 24);  // 世界坐标 UV → 拼缝处纹路连续
     }
     for (let i = 0; i < pos.count; i++) {
       const wy = groundAt(pos.getX(i) + x, pos.getZ(i) + z);
@@ -111,10 +111,10 @@ export function buildAsphalt() {
   const mat = new THREE.MeshStandardMaterial({
     map: tex.map,
     normalMap: tex.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.38, 0.38),
     roughnessMap: tex.roughnessMap,
-    roughness: 1.0,          // 粗糙度由贴图控制：赛车线橡胶 0.40，外侧干燥 0.86
-    metalness: 0.04,
+    roughness: 1.0,          // 粗糙度由贴图控制：赛车线柔和缎面 0.50，外侧干燥 0.87
+    metalness: 0.03,
   });
 
   const mesh = new THREE.Mesh(geo, mat);

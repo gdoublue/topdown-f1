@@ -2,8 +2,8 @@
 // 【3D 分支】画面层换成 three.js 程序化渲染（render3d/），物理/AI/比赛/联网与 main 分支完全一致
 import { TOTAL_LAPS, effectiveLaps, setRaceLaps, RACE_LAPS } from "./config.js";
 import { TRACKS, getTrack } from "./track/tracks.js";
-import { pts, N, switchTrack, currentTrack, currentTrackId } from "./track/geometry.js";
-import { createCar, stepCar, resolveCarCollisions, finishedCarInput } from "./car/physics.js";
+import { pts, tan, N, switchTrack, currentTrack, currentTrackId } from "./track/geometry.js";
+import { createCar, stepCar, resolveCarCollisions, finishedCarInput, nearestIndex, updateRoadProfile } from "./car/physics.js";
 import { getRandomPartLivery } from "./car/render.js";
 import { resetCamera, updateCamera, setZoomScale, cam } from "./game/camera.js";
 import { initInput, input, NO_INPUT } from "./game/input.js";
@@ -18,6 +18,7 @@ import {
   openStartModal, closeStartModal, renderCarCards
 } from "./ui/menuPanels.js";
 import { trackThumbUrl } from "./ui/trackThumb.js";
+import { initTouchControls, syncTouchControlsVisibility } from "./ui/TouchControls.js";
 import {
   initAutopilot, isAutopilotOn, getAutopilotDriver, openAutopilot, onAutopilotChange, toggleAutopilot
 } from "./ui/autopilot.js";
@@ -60,6 +61,7 @@ const SPECTATE = initHash === "#/spectate";
 
 const canvas = document.getElementById("cv");
 const offTrackWarnEl = document.getElementById("offTrackWarn");
+const recoverTrackBtn = document.getElementById("recoverTrackBtn");
 const fpsValueEl = document.getElementById("fpsValue");
 let fpsFrames = 0;
 let fpsWindowStart = 0;
@@ -934,6 +936,7 @@ function startGame({ skipTrackModal = false } = {}) {
   resultsShown = false;
   isModalOpen = false;
   offTrackWarnEl?.classList.add("hidden");
+  recoverTrackBtn?.classList.add("hidden");
   resetSimClock(0);
   firstFinishAt = 0;
   setTunerEnabled(mode !== "onlinerace");
@@ -1250,6 +1253,44 @@ function initStartFlow() {
   const autoPill = document.getElementById("autopilotPill");
   if (autoPill) autoPill.addEventListener("click", toggleAutopilotQuick);
 
+  // 冲出跑道一键复位到赛道中心线（仅 off-track 且玩家手动驾驶时显示）
+  if (recoverTrackBtn) {
+    const doRecover = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const car = cars[focusIndex];
+      if (!car || car.surf !== 2 || mode === "onlinerace" || mode === "spectate") return;
+      const near = nearestIndex(car.x, car.y, car.nearIdx);
+      const idx = near.i;
+      const p = pts[idx];
+      const t = tan[idx];
+      if (!p || !t) return;
+      car.x = p.x;
+      car.y = p.y;
+      car.angle = Math.atan2(t.y, t.x);
+      car.speed = Math.min(Math.max(car.speed || 0, 0), 14);
+      car.steer = 0;
+      car.steerCmd = 0;
+      car.yawRate = 0;
+      car.slipAngle = 0;
+      car.slideV = 0;
+      car.shake = 0;
+      car.lockShake = 0;
+      car.skidI = 0;
+      car.prevWheels = null;
+      car.surf = 0;
+      car.nearIdx = idx;
+      car.trackS = near.s;
+      updateRoadProfile(car);
+      recoverTrackBtn.classList.add("hidden");
+      offTrackWarnEl?.classList.add("hidden");
+  recoverTrackBtn?.classList.add("hidden");
+      showMsg("↩ 已复位至赛道", "", 900);
+    };
+    recoverTrackBtn.addEventListener("click", doRecover);
+    recoverTrackBtn.addEventListener("touchend", doRecover, { passive: false });
+  }
+
   // 在线模式退出/认输按钮
   const quitBtn = document.getElementById("quitOnlineBtn");
   if (quitBtn) {
@@ -1500,6 +1541,7 @@ function exitRaceFlow() {
   hideResults();
   hideMsg(true);
   offTrackWarnEl?.classList.add("hidden");
+  recoverTrackBtn?.classList.add("hidden");
   releaseFocusAutopilot(true);
   closeTrackModal();
   resetSimClock(0);
@@ -1731,6 +1773,7 @@ function initResultsModal() {
 function backToMainMenu() {
   hideResults();
   offTrackWarnEl?.classList.add("hidden");
+  recoverTrackBtn?.classList.add("hidden");
   playerCarId = null;
   finishAt = 0;
   winner = null;
@@ -2038,6 +2081,9 @@ function frame(ts) {
   // 冲出正常路线（车轮压在草地上）提示：不依赖背景明暗，直接闪红警告
   const offTrack = !isModalOpen && cars[focusIndex]?.surf === 2;
   offTrackWarnEl?.classList.toggle("hidden", !offTrack);
+  const canRecover = offTrack && started && race.state === "racing" && !resultsShown
+    && mode !== "spectate" && mode !== "onlinerace" && !isAIDriven(focusIndex);
+  recoverTrackBtn?.classList.toggle("hidden", !canRecover);
 
   // 全 AI 观战模式：全员完赛后自动重开（结算大屏弹出时暂停自动重开）
   if (mode === "spectate" && finishAt && !resultsShown && performance.now() - finishAt > AI_RESTART_DELAY) reset();
@@ -2056,6 +2102,9 @@ function frame(ts) {
   // 弹窗（赛道选择 / 开局重选 / 结算大屏）打开时引擎声回落怠速；
   // 在线退出确认是例外：自动驾驶仍在跑，引擎声继续
   const anyModalOpen = syncModalOpen();
+  const canTouchDrive = started && !anyModalOpen && !resultsShown
+    && mode !== "spectate" && !isSpectating() && !isAutopilotOn();
+  syncTouchControlsVisibility(canTouchDrive);
   const raceAudible = started && race.state === "racing" && !resultsShown && (!anyModalOpen || onlineQuitConfirmOpen);
   audio.updateAudio(activeCar, activeCtrl, dt, raceAudible);
   tickMsg(performance.now());
@@ -2080,6 +2129,7 @@ function frame(ts) {
 applyQuality3D(getQualityMode());
 resize();
 initInput(reset);
+initTouchControls();
 audio.setupAudio();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) audio.silenceAudio();

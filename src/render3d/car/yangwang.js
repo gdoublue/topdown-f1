@@ -256,10 +256,23 @@ export function sync(root, car, ctx) {
   const u = root.userData;
   const dt = ctx.dt ?? 0.016;
 
-  // 滚动：绕车轴（pivot.z），按轮胎实际半径换算
+  // 滚动：绕车轴（pivot.z），按轮胎实际半径换算；制动重锁时轮速下降
   const r = u.wheelR || DEFAULT_WHEEL_R;
-  u.spinAngle = (u.spinAngle - ((car.speed || 0) * dt) / r) % (Math.PI * 2);
+  const lockSlow = (car.braking && (car.skidI || 0) > 0.42)
+    ? Math.max(0.18, 1 - ((car.skidI || 0) - 0.42) * 1.35)
+    : 1.0;
+  u.spinAngle = (u.spinAngle - ((car.speed || 0) * dt * lockSlow) / r) % (Math.PI * 2);
   for (const p of u.spinNodes) p.rotation.z = u.spinAngle;
+
+  // 云辇超跑主动悬架微动态：克制的制动俯冲、弹射抬头与过弯侧倾
+  const latG = Math.max(0, car.gLat || 0);
+  const rollTarget = -Math.sign(car.steer || 0) * Math.min(0.042, latG * 0.022);
+  const pitchTarget = Math.max(-0.030, Math.min(0.024, (car.accel || 0) * 0.0015));
+  const dk = Math.min(1, dt * 12);
+  u.dynRoll = (u.dynRoll || 0) + (rollTarget - (u.dynRoll || 0)) * dk;
+  u.dynPitch = (u.dynPitch || 0) + (pitchTarget - (u.dynPitch || 0)) * dk;
+  root.rotation.x += u.dynRoll;
+  root.rotation.z += u.dynPitch;
 
   // 转向：绕轮毂中心的竖直轴（pivot.y），与 F1 同一增益并做轻度插值
   const target = -(car.steer || 0) * STEER_GAIN;

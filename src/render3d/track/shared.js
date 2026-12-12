@@ -183,72 +183,80 @@ export function asphaltTextures() {
   const heightField = new Float32Array(S * S);
 
   const nLow = latticeNoise(6, 0x9e3779b9);
-  const nMid = latticeNoise(24, 0x85ebca6b);
-  const nFine = latticeNoise(80, 0xc2b2ae35);
+  const nMid = latticeNoise(20, 0x85ebca6b);
+  const nFine = latticeNoise(64, 0xc2b2ae35);
+  const nMicro = latticeNoise(128, 0x27d4eb2d);
 
   for (let y = 0; y < S; y++) {
     const v = y / S;
     for (let x = 0; x < S; x++) {
       const u = x / S;
+      const midVal = nMid(u, v);
       const fineVal = nFine(u, v);
+      const microVal = nMicro(u, v);
       const grainRand = Math.random();
       let lum = 0.5
         + (nLow(u, v) - 0.5) * 0.13
-        + (nMid(u, v) - 0.5) * 0.17
-        + (fineVal - 0.5) * 0.22
-        + (grainRand - 0.5) * 0.28;
+        + (midVal - 0.5) * 0.15
+        + (fineVal - 0.5) * 0.17
+        + (microVal - 0.5) * 0.12
+        + (grainRand - 0.5) * 0.08;
 
       // 赛车线与双轮迹橡胶沉积深色带（Rubbered-in Racing Line）
       const bandCenter = Math.exp(-((u - 0.5) * (u - 0.5)) / (2 * 0.11 * 0.11));
       const bandL = Math.exp(-((u - 0.38) * (u - 0.38)) / (2 * 0.048 * 0.048));
       const bandR = Math.exp(-((u - 0.62) * (u - 0.62)) / (2 * 0.048 * 0.048));
       const rubberBand = Math.min(1.0, bandCenter * 0.65 + (bandL + bandR) * 0.60);
-      lum -= rubberBand * 0.16;
+      lum -= rubberBand * 0.15;
 
-      // 摊铺机纵向接缝微痕（u ≈ 0.25 / 0.50 / 0.75）
-      const seam = Math.exp(-Math.pow((u * 4 - Math.round(u * 4)) * 36, 2));
-      lum -= seam * 0.04;
+      // 柔和的摊铺机纵向接缝微痕（加宽高斯避免掠射角产生摩尔纹细线）
+      const seam = Math.exp(-Math.pow((u * 4 - Math.round(u * 4)) * 14, 2));
+      lum -= seam * 0.022;
 
       // 路面最外侧积灰与胎屑（marbles），略微灰白
       const outerDust = Math.min(1, Math.max(0, (Math.abs(u - 0.5) - 0.42) / 0.08));
-      lum += outerDust * 0.07;
+      lum += outerDust * 0.065;
 
-      // 存入高度场供 Sobel 法线贴图计算
+      // 频带受限高度场（杜绝单像素白噪声在法线贴图上产生高光摩尔纹闪烁）
       const idx = y * S + x;
-      heightField[idx] = (fineVal * 0.55 + grainRand * 0.45) * 0.8 + (1.0 - rubberBand) * 0.2;
+      heightField[idx] = (midVal * 0.30 + fineVal * 0.48 + microVal * 0.22) * 0.85 + (1.0 - rubberBand) * 0.15;
 
-      // 漫反射真实大奖赛沥青基础调色（清晰高辨识度深灰玄武岩与石灰石碎石基底）
-      const d = (lum - 0.5) * 38;
+      // 漫反射真实大奖赛沥青基础调色
+      const d = (lum - 0.5) * 34;
       const p = idx * 4;
       const baseR = 76, baseG = 80, baseB = 86;
-      cd[p] = Math.min(255, Math.max(0, baseR + d - rubberBand * 24 + outerDust * 15));
-      cd[p + 1] = Math.min(255, Math.max(0, baseG + d - rubberBand * 24 + outerDust * 15));
-      cd[p + 2] = Math.min(255, Math.max(0, baseB + d - rubberBand * 20 + outerDust * 14));
+      cd[p] = Math.min(255, Math.max(0, baseR + d - rubberBand * 22 + outerDust * 14));
+      cd[p + 1] = Math.min(255, Math.max(0, baseG + d - rubberBand * 22 + outerDust * 14));
+      cd[p + 2] = Math.min(255, Math.max(0, baseB + d - rubberBand * 19 + outerDust * 13));
       cd[p + 3] = 255;
 
-      // 粗糙度：主赛车线橡胶强磨光抛光（0.40~0.46 阳光下产生绝美缎面丝绸高光），外侧干燥多孔（0.84~0.92）
-      const baseRoughness = Math.max(0.38, Math.min(0.94, 0.86 + (lum - 0.5) * 0.15 - rubberBand * 0.44));
+      // 粗糙度：赛车线柔和缎面质感（0.50~0.58），外侧干燥多孔（0.84~0.92），抑制远景高光走样
+      const baseRoughness = Math.max(0.48, Math.min(0.94, 0.87 + (lum - 0.5) * 0.12 - rubberBand * 0.35));
       const rByte = Math.floor(baseRoughness * 255);
       rd[p] = rByte; rd[p + 1] = rByte; rd[p + 2] = rByte; rd[p + 3] = 255;
     }
   }
 
-  // 零星微观反光石料晶体（Tiny aggregate chips）
-  for (let i = 0; i < 14000; i++) {
-    const rx = (Math.random() * S) | 0;
-    const ry = (Math.random() * S) | 0;
-    const p = (ry * S + rx) * 4;
-    const lift = 16 + Math.random() * 26;
-    cd[p] = Math.min(255, cd[p] + lift);
-    cd[p + 1] = Math.min(255, cd[p + 1] + lift);
-    cd[p + 2] = Math.min(255, cd[p + 2] + lift);
-    // 亮石粒粗糙度低，产生微弱矿物晶体反光
-    rd[p] = Math.max(50, rd[p] - 70);
-    rd[p + 1] = rd[p]; rd[p + 2] = rd[p];
+  // 柔和的 2×2 矿物骨料微点（避免 1px 尖锐高光针点引起远景闪烁）
+  for (let i = 0; i < 4500; i++) {
+    const rx = (Math.random() * (S - 1)) | 0;
+    const ry = (Math.random() * (S - 1)) | 0;
+    const lift = 10 + Math.random() * 14;
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        const w = (dx === 0 && dy === 0) ? 1.0 : 0.5;
+        const p = ((ry + dy) * S + (rx + dx)) * 4;
+        cd[p] = Math.min(255, cd[p] + lift * w);
+        cd[p + 1] = Math.min(255, cd[p + 1] + lift * w);
+        cd[p + 2] = Math.min(255, cd[p + 2] + lift * w);
+        rd[p] = Math.max(100, rd[p] - 24 * w);
+        rd[p + 1] = rd[p]; rd[p + 2] = rd[p];
+      }
+    }
   }
 
-  // 计算 Sobel 切线空间法线贴图（Normal Map）
-  const bumpK = 2.4;
+  // 计算 Sobel 切线空间法线贴图（温和梯度，消除高速掠射角条纹）
+  const bumpK = 1.15;
   for (let y = 0; y < S; y++) {
     const yP = (y - 1 + S) % S, yN = (y + 1) % S;
     for (let x = 0; x < S; x++) {
@@ -275,79 +283,80 @@ export function asphaltTextures() {
   const map = new THREE.CanvasTexture(colorCv);
   map.wrapS = THREE.ClampToEdgeWrapping;
   map.wrapT = THREE.RepeatWrapping;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAniso;
 
   const roughnessMap = new THREE.CanvasTexture(roughCv);
   roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
   roughnessMap.anisotropy = maxAniso;
 
   const normalMap = new THREE.CanvasTexture(normalCv);
   normalMap.wrapS = THREE.ClampToEdgeWrapping;
   normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
   normalMap.anisotropy = maxAniso;
 
   _cachedAsphaltTex = { map, normalMap, roughnessMap };
   return _cachedAsphaltTex;
 }
 
-/* ================= 高写实草地纹理（漫反射颜色 + 粗糙度贴图） ================= */
+/* ================= 高写实草地纹理（无缝多尺度有机草坪，彻底消除高频修剪条纹摩尔纹） ================= */
 export function grassTextures() {
   const S = 512;
   const colCv = document.createElement("canvas");
   colCv.width = S; colCv.height = S;
   const cc = colCv.getContext("2d");
+  const colImg = cc.createImageData(S, S);
+  const cd = colImg.data;
 
   const roughCv = document.createElement("canvas");
   roughCv.width = S; roughCv.height = S;
   const rc = roughCv.getContext("2d");
+  const roughImg = rc.createImageData(S, S);
+  const rd = roughImg.data;
 
-  // 8条多层次自然修剪带（交替模拟赛道修剪机压痕）
-  const baseTones = ["#3a6b33", "#325c2b", "#3d7036", "#36632f"];
-  for (let i = 0; i < 8; i++) {
-    cc.fillStyle = baseTones[i % 4];
-    cc.fillRect(0, (i * S) / 8, S, S / 8);
-    rc.fillStyle = (i % 2 === 0) ? "#dfdfdf" : "#cfcfcf";
-    rc.fillRect(0, (i * S) / 8, S, S / 8);
-  }
+  const nLow = latticeNoise(4, 0x1b873593);
+  const nMid = latticeNoise(14, 0x85ebca6b);
+  const nFine = latticeNoise(48, 0xc2b2ae35);
 
-  // 自然草丛纤维细微噪点（6000 丛细叶）
-  for (let i = 0; i < 6000; i++) {
-    const x = Math.random() * S, y = Math.random() * S;
-    const rnd = Math.random();
-    if (rnd < 0.35) {
-      cc.fillStyle = "rgba(78, 126, 62, 0.45)"; // 嫩草亮绿
-    } else if (rnd < 0.7) {
-      cc.fillStyle = "rgba(38, 72, 34, 0.5)";   // 深草荫
-    } else if (rnd < 0.9) {
-      cc.fillStyle = "rgba(102, 118, 58, 0.35)"; // 微黄枯叶
-    } else {
-      cc.fillStyle = "rgba(68, 52, 38, 0.32)";  // 泥土颗粒
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    // 极柔和的宽幅单周期草坪明暗起伏（替代旧版 8 条硬切细条纹，彻底杜绝远景摩尔纹）
+    const softMow = Math.sin(v * Math.PI * 2) * 0.032;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      const low = nLow(u, v) - 0.5;
+      const mid = nMid(u, v) - 0.5;
+      const fine = nFine(u, v) - 0.5;
+      const shade = low * 0.24 + mid * 0.16 + fine * 0.10 + softMow;
+      const dry = Math.max(0, low * 0.8 + mid * 0.4); // 微量自然枯黄草斑
+
+      const p = (y * S + x) * 4;
+      cd[p] = Math.min(255, Math.max(0, 56 + shade * 58 + dry * 28));
+      cd[p + 1] = Math.min(255, Math.max(0, 102 + shade * 78 + dry * 12));
+      cd[p + 2] = Math.min(255, Math.max(0, 48 + shade * 42));
+      cd[p + 3] = 255;
+
+      const rByte = Math.min(255, Math.max(175, Math.floor((0.86 - shade * 0.18) * 255)));
+      rd[p] = rByte; rd[p + 1] = rByte; rd[p + 2] = rByte; rd[p + 3] = 255;
     }
-    cc.fillRect(x, y, 1.5 + Math.random() * 2.5, 1 + Math.random() * 2.5);
-    rc.fillStyle = "rgba(180, 180, 180, 0.25)";
-    rc.fillRect(x, y, 2, 2);
   }
 
-  // 大范围自然土壤与潮湿微斑驳
-  for (let i = 0; i < 14; i++) {
-    const x = Math.random() * S, y = Math.random() * S;
-    const r = 40 + Math.random() * 90;
-    const g = cc.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, Math.random() > 0.5 ? "rgba(42, 78, 38, 0.26)" : "rgba(82, 114, 60, 0.22)");
-    g.addColorStop(1, "rgba(0, 0, 0, 0)");
-    cc.fillStyle = g;
-    cc.fillRect(x - r, y - r, r * 2, r * 2);
-  }
+  cc.putImageData(colImg, 0, 0);
+  rc.putImageData(roughImg, 0, 0);
 
   const map = new THREE.CanvasTexture(colCv);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAniso;
 
   const roughnessMap = new THREE.CanvasTexture(roughCv);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
   roughnessMap.anisotropy = maxAniso;
 
   return { map, roughnessMap };
@@ -538,12 +547,14 @@ export function kerbTextures() {
   const map = new THREE.CanvasTexture(colCv);
   map.wrapS = THREE.ClampToEdgeWrapping;
   map.wrapT = THREE.RepeatWrapping;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAniso;
 
   const bumpMap = new THREE.CanvasTexture(bumpCv);
   bumpMap.wrapS = THREE.ClampToEdgeWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.minFilter = THREE.LinearMipmapLinearFilter;
   bumpMap.anisotropy = maxAniso;
 
   return { map, bumpMap };

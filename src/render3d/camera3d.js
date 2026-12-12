@@ -71,6 +71,8 @@ function modeSpec(m) {
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 let _heading = 0;
+let _surge = 0;
+let _apexShift = 0;
 let _initialized = false;
 let _lastFov = 0;
 let camera3D = null;
@@ -115,12 +117,15 @@ export function snapCamera3D(car) {
   _pos.set(cam.x, Math.max(ry + m.height, floor), cam.y);
   _look.set(car.x, ry + 1.1, car.y);
   _heading = car.angle;
+  _surge = 0;
+  _apexShift = 0;
   _initialized = true;
 }
 
 export function update3DCamera(car, dt) {
   if (!camera3D) return;
   const m = modeSpec(CAMERA_MODES[modeIdx]);
+  const isChase = m.id === "chase";
   const zoom = clamp(cam.zoomScale || 1, 0.4, 3);
   const s = 1 / Math.pow(zoom, 0.75);   // 手动视野缩放：越大越近
 
@@ -130,22 +135,41 @@ export function update3DCamera(car, dt) {
     snapCamera3D(car);
   }
 
-  // 航向平滑（最短弧插值），避免过弯时镜头横甩
-  _heading += shortestArc(car.angle - _heading) * Math.min(1, dt * 6.5);
+  // 航向平滑（最短弧插值）：追尾视角混合 60% 速度矢量方向（car.angle - slipAngle），
+  // 过弯侧滑时镜头略滞后于车头，让玩家清晰看见并感知车尾外摆，反打救车更直觉！
+  const slipBlend = isChase ? (car.slipAngle || 0) * 0.62 : 0;
+  const targetHeading = car.angle - slipBlend;
+  _heading += shortestArc(targetHeading - _heading) * Math.min(1, dt * (isChase ? 7.2 : 6.5));
   const yawRad = (m.id === "top" ? (topYawDeg * Math.PI) / 180 : 0);
   const viewHeading = _heading + yawRad;
   const hx = Math.cos(viewHeading), hz = Math.sin(viewHeading);
+  const rx = -hz, rz = hx;
+
+  // 纵向 G 惯性伸缩（重刹镜头微前倾贴近、大油门略后拉）+ 弯心微侧移前瞻
+  const gLon = clamp(car.gLon || 0, -5.5, 2.0);
+  const surgeTarget = isChase ? clamp(gLon * 0.24, -0.85, 0.55) : 0;
+  _surge += (surgeTarget - _surge) * Math.min(1, dt * 6.5);
+
+  const yawSign = Math.sign(car.yawRate || car.steer || 0);
+  const apexTarget = isChase ? yawSign * clamp((car.gLat || 0) * 0.22, 0, 0.95) : 0;
+  _apexShift += (apexTarget - _apexShift) * Math.min(1, dt * 5.0);
 
   const roadY = car.visY ?? car.roadY ?? 0;
+  // 手机端追尾视角自动拉近且压低机位（车体更饱满、速度感更强，贴近 QQ 飞车手游镜头比例）
+  const isMobileView = typeof document !== "undefined"
+    && (document.body.classList.contains("is-mobile") || window.innerWidth <= 960);
+  const mobileDistScale = (isChase && isMobileView) ? 0.65 : 1.0;
+  const mobileHeightScale = (isChase && isMobileView) ? 0.70 : 1.0;
+  const effDist = (m.dist * mobileDistScale + _surge) * s;
   const want = new THREE.Vector3(
-    cam.x - hx * m.dist * s,
-    roadY + m.height * s,                 // 相对路面抬高：真实 100m 落差下不悬空/贴地
-    cam.y - hz * m.dist * s
+    cam.x - hx * effDist,
+    roadY + m.height * mobileHeightScale * s, // 相对路面抬高：真实 100m 落差下不悬空/贴地
+    cam.y - hz * effDist
   );
   const wantLook = new THREE.Vector3(
-    cam.x + hx * m.look * s,
+    cam.x + hx * m.look * s + rx * _apexShift,
     roadY + 1.1,
-    cam.y + hz * m.look * s
+    cam.y + hz * m.look * s + rz * _apexShift
   );
   if (_pitchDirty) {
     // 俯视角度滑杆：玩家拖动的就是"相机角度"，必须立刻到位；
@@ -154,31 +178,35 @@ export function update3DCamera(car, dt) {
     _look.copy(wantLook);
     _pitchDirty = false;
   } else {
-    _pos.lerp(want, Math.min(1, dt * 4.5));
-    _look.lerp(wantLook, Math.min(1, dt * 7));
+    _pos.lerp(want, Math.min(1, dt * (isChase ? 5.6 : 4.5)));
+    _look.lerp(wantLook, Math.min(1, dt * (isChase ? 8.2 : 7.0)));
   }
   const gFloor = sampleGroundMeshY(_pos.x, _pos.z);
   const tFloor = terrainAt ? terrainAt(_pos.x, _pos.z) : -Infinity;
   const camFloor = Math.max(gFloor, tFloor) + 1.2;
   _pos.y = Math.max(_pos.y, roadY + 1.15, camFloor);
 
-  // 草地/碰撞抖动
-  if (car.shake > 0.2) {
+  // 草地/碰撞抖动 + 重刹锁胎与压路肩高频微震反馈
+  const spd = Math.abs(car.speed || 0);
+  const lockVib = isChase ? (car.lockShake || 0) * 0.28 : 0;
+  const kerbVib = (isChase && car.surf === 1 && spd > 18) ? 0.14 * Math.min(1, spd / 55) : 0;
+  const totalShake = (car.shake > 0.2 ? car.shake : 0) + lockVib + kerbVib;
+  if (totalShake > 0.04) {
     camera3D.position.set(
-      _pos.x + (Math.random() - 0.5) * car.shake * 0.12,
-      _pos.y + (Math.random() - 0.5) * car.shake * 0.05,
-      _pos.z + (Math.random() - 0.5) * car.shake * 0.12
+      _pos.x + (Math.random() - 0.5) * totalShake * 0.11,
+      _pos.y + (Math.random() - 0.5) * totalShake * 0.055,
+      _pos.z + (Math.random() - 0.5) * totalShake * 0.11
     );
   } else {
     camera3D.position.copy(_pos);
   }
   camera3D.lookAt(_look);
 
-  // 速度感 FOV：追尾机位随速度轻微拉广
-  const spd = Math.abs(car.speed);
-  const fovTarget = m.fov + (m.id === "chase" ? 9 * Math.min(1, spd / 95) : 0);
+  // 速度感 + 加减速 G 值动态 FOV：加速略拉广，重刹略收束聚焦弯心
+  const accelFov = isChase ? clamp(gLon * 1.15, -2.8, 2.2) : 0;
+  const fovTarget = m.fov + (isChase ? 9.5 * Math.min(1, spd / 95) + accelFov : 0);
   if (Math.abs(fovTarget - _lastFov) > 0.05) {
-    camera3D.fov += (fovTarget - camera3D.fov) * Math.min(1, dt * 3);
+    camera3D.fov += (fovTarget - camera3D.fov) * Math.min(1, dt * 4.0);
     if (Math.abs(fovTarget - camera3D.fov) < 0.05) camera3D.fov = fovTarget;
     camera3D.updateProjectionMatrix();
     _lastFov = camera3D.fov;

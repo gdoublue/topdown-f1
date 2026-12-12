@@ -617,6 +617,38 @@ body.ai-mode #help { bottom: 104px; }
   50% { opacity: 1; transform: translateX(-50%) scale(1); }
 }
 
+/* 冲出跑道一键复位按钮（仅冲出赛道时浮现） */
+.recover-track-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 146px;
+  transform: translateX(-50%) skewX(-10deg);
+  padding: 8px 20px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(0, 198, 255, 0.92), rgba(37, 99, 235, 0.94));
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  box-shadow: 0 6px 24px rgba(0, 198, 255, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 48;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.recover-track-btn:hover {
+  box-shadow: 0 8px 28px rgba(0, 229, 255, 0.65);
+  transform: translateX(-50%) skewX(-10deg) translateY(-1px);
+}
+.recover-track-btn:active {
+  transform: translateX(-50%) skewX(-10deg) scale(0.94);
+}
+.recover-track-btn.hidden {
+  display: none !important;
+}
+
 /* 自动驾驶开关：顶栏第三行 */
 .panel.autopilot-pill {
   top: 100px;

@@ -8,13 +8,14 @@ const MAX_SKIDS = 9000;   // 与 effects.js 的池子上限一致
 const MAX_DUST = 240;
 const MAX_SPARKS = 320;   // F1 底板钛合金火花粒子上限
 
-/* ================= 刹车痕：连续无缝丝带网格（共享接缝顶点 + 首尾梭形插值） ================= */
+/* ================= 刹车痕：连续无缝丝带网格（多胎型花纹 + 沥青颗粒穿透 + 热融渐变 + ABS颤振） ================= */
 const skidGeo = new THREE.BufferGeometry();
 {
   const pos = new Float32Array(MAX_SKIDS * 4 * 3);
   const alpha = new Float32Array(MAX_SKIDS * 4);
   const side = new Float32Array(MAX_SKIDS * 4);
   const along = new Float32Array(MAX_SKIDS * 4);
+  const meta = new Float32Array(MAX_SKIDS * 4 * 3); // x: style, y: chatter, z: heat
   const idx = new Uint32Array(MAX_SKIDS * 6);
   for (let i = 0; i < MAX_SKIDS; i++) {
     const b = i * 4, j = i * 6;
@@ -29,6 +30,7 @@ const skidGeo = new THREE.BufferGeometry();
   skidGeo.setAttribute("aAlpha", new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
   skidGeo.setAttribute("aSide", new THREE.BufferAttribute(side, 1));
   skidGeo.setAttribute("aAlong", new THREE.BufferAttribute(along, 1).setUsage(THREE.DynamicDrawUsage));
+  skidGeo.setAttribute("aMeta", new THREE.BufferAttribute(meta, 3).setUsage(THREE.DynamicDrawUsage));
   skidGeo.setIndex(new THREE.BufferAttribute(idx, 1));
   skidGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);   // 永不剔除
 }
@@ -39,46 +41,123 @@ const skidMat = new THREE.ShaderMaterial({
   polygonOffset: true,
   polygonOffsetFactor: -4,
   polygonOffsetUnits: -4,
-  uniforms: { uColor: { value: new THREE.Color(0.028, 0.030, 0.036) } },
   vertexShader: `
     attribute float aAlpha;
     attribute float aSide;
     attribute float aAlong;
+    attribute vec3 aMeta;
     varying float vA;
     varying float vSide;
     varying float vAlong;
+    varying vec3 vMeta;
     varying vec2 vWorldXZ;
     void main() {
       vA = aAlpha;
       vSide = aSide;
       vAlong = aAlong;
+      vMeta = aMeta;
       vWorldXZ = position.xz;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     }`,
   fragmentShader: `
-    uniform vec3 uColor;
     varying float vA;
     varying float vSide;
     varying float vAlong;
+    varying vec3 vMeta;
     varying vec2 vWorldXZ;
 
     float hash21(vec2 p) {
-      p = fract(p * vec2(123.34, 456.21));
-      p += dot(p, p + 45.32);
+      p = fract(p * vec2(127.1, 311.7));
+      p += dot(p, p + 34.345);
       return fract(p.x * p.y);
     }
 
+    // 连续平滑值噪声：彻底替代块状 floor() 像素格，还原真实沥青骨料颗粒与橡胶拉丝质感
+    float vnoise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+        u.y
+      );
+    }
+
     void main() {
-      // 胎肩边缘柔和羽化 + 胎冠纵向受力双峰纹理（消除硬边色块感）
-      float across = 1.0 - abs(vSide);
-      float edgeFeather = smoothstep(0.0, 0.24, across);
-      float treadRib = 0.86 + 0.14 * cos(vSide * 7.2);
-      // 沿世界坐标连续采样的沥青微颗粒 + 纵向连续摩擦波纹（跨段 100% 连续，无分段跳变）
-      float grain = 0.86 + 0.14 * hash21(floor(vWorldXZ * 14.0));
-      float streak = 0.94 + 0.06 * sin(vAlong * 2.4 + vSide * 3.1);
-      float a = vA * edgeFeather * treadRib * grain * streak;
+      float absS = abs(vSide);
+      float across = 1.0 - absS;
+      float style = vMeta.x;
+      float chatter = vMeta.y;
+      float heat = clamp(vMeta.z, 0.0, 1.0);
+
+      // 屏幕空间导数抗锯齿（fwidth）：当高频纹理接近像素采样极限时平滑淡出，彻底杜绝远景与掠射角摩尔纹
+      float fwAlong = fwidth(vAlong);
+      float fwSide  = fwidth(vSide);
+      float fwXZ    = max(fwidth(vWorldXZ.x), fwidth(vWorldXZ.y));
+      float alongDetail = 1.0 - smoothstep(0.08, 0.32, fwAlong);
+      float fineDetail  = 1.0 - smoothstep(0.018, 0.085, fwXZ);
+      float grooveAA    = max(0.045, fwSide * 1.45);
+
+      // 双尺度连续世界空间噪声：宏观压力不均 + 微观沥青石子骨料透底（按视距自动滤除高频）
+      float nMacro = vnoise(vWorldXZ * 3.8);
+      float nFine = mix(0.5, vnoise(vWorldXZ * 22.0), fineDetail);
+      float nStreak = mix(0.5, vnoise(vec2(vAlong * 1.6, vSide * 7.0)), alongDetail);
+
+      // 边缘柔和羽化 + 轻微有机毛边（消除硬切丝带边缘）
+      float edgeNoise = (nMacro - 0.5) * 0.08 * fineDetail;
+      float edgeFeather = smoothstep(0.0, max(0.24, fwSide * 1.2), across + edgeNoise);
+
+      // 胎型接地压力与花纹分布
+      float tread = 1.0;
+      vec3 col;
+      if (style > 2.5) {
+        // 3: 草地/泥土车辙（深棕泥土 + 被翻开的草皮边缘）
+        float rutProfile = 0.78 + 0.22 * smoothstep(0.2, 0.85, absS);
+        float clods = 0.76 + 0.24 * nFine;
+        tread = rutProfile * clods;
+        col = mix(vec3(0.115, 0.088, 0.052), vec3(0.062, 0.048, 0.028), clamp(vA * 1.15 + nMacro * 0.25, 0.0, 1.0));
+      } else {
+        if (style < 0.5) {
+          // 0: F1 宽光头胎：重刹/弯中胎肩双峰承压（|vSide|≈0.62 处最浓），胎冠细腻纵向橡胶拉丝
+          float shoulderPeak = 0.84 + 0.22 * exp(-pow((absS - 0.62) / 0.25, 2.0));
+          float centerRib = 0.94 + 0.06 * cos(vSide * 6.0) * (1.0 - smoothstep(0.12, 0.45, fwSide));
+          tread = shoulderPeak * centerRib * (0.91 + 0.12 * nStreak);
+        } else if (style < 1.5) {
+          // 1: 高性能街车/超跑电车（SU8 / U9）：四道纵向排水沟槽（带 fwidth 抗锯齿，远景平滑融合）
+          float g1 = smoothstep(0.024, 0.024 + grooveAA, abs(absS - 0.21));
+          float g2 = smoothstep(0.024, 0.024 + grooveAA, abs(absS - 0.56));
+          float grooveVis = 1.0 - smoothstep(0.14, 0.42, fwSide);
+          float grooves = mix(1.0, mix(0.32, 1.0, g1 * g2), grooveVis);
+          float shoulder = 0.88 + 0.14 * smoothstep(0.45, 0.78, absS);
+          tread = grooves * shoulder * (0.91 + 0.10 * nStreak);
+        } else {
+          // 2: 越野大花纹胎：粗犷横向块状胎齿交替印迹（带 fwidth 衰减，远景无条纹走样）
+          float lugPhase = sin(vAlong * 9.5 + (vSide > 0.0 ? 0.0 : 1.45));
+          float lugs = mix(0.84, 0.64 + 0.36 * smoothstep(-0.25, 0.45, lugPhase), alongDetail);
+          float centerGap = mix(1.0, mix(0.48, 1.0, smoothstep(0.04, 0.04 + grooveAA, absS)), 1.0 - smoothstep(0.14, 0.42, fwSide));
+          tread = lugs * centerGap;
+        }
+
+        // 制动颤振 / ABS 脉动：仅在近中景清晰呈现，远景自动平滑，杜绝周期条纹摩尔纹
+        float pulse = 1.0 - chatter * 0.22 * alongDetail * (0.5 + 0.5 * sin(vAlong * 11.5 + vSide * 1.1));
+        tread *= pulse;
+
+        // 沥青骨料颗粒穿透：轻搓时仅挂在沥青石子顶面（显颗粒感），炽热锁胎时融胶填满缝隙变实
+        float aggBreak = mix(0.72 + 0.28 * nFine, 0.92 + 0.08 * nFine, heat);
+        tread *= aggBreak;
+
+        // 热融色温分级：轻度冷搓呈灰炭色，重刹炽热核心呈深焦黑，胎肩羽化边缘带极细微暗暖棕橡胶底色
+        vec3 coldScrub = vec3(0.088, 0.092, 0.102);
+        vec3 hotRubber = vec3(0.015, 0.016, 0.020);
+        vec3 warmEdge  = vec3(0.048, 0.040, 0.034);
+        col = mix(coldScrub, hotRubber, clamp(heat * 0.85 + vA * 0.35, 0.0, 1.0));
+        col = mix(warmEdge, col, smoothstep(0.05, 0.38, across));
+      }
+
+      float a = vA * edgeFeather * tread;
       if (a < 0.004) discard;
-      gl_FragColor = vec4(uColor, a);
+      gl_FragColor = vec4(col, min(0.92, a));
     }`,
 });
 const skidMesh = new THREE.Mesh(skidGeo, skidMat);
@@ -88,6 +167,7 @@ skidMesh.renderOrder = 2;
 const _sp = skidGeo.getAttribute("position");
 const _sa = skidGeo.getAttribute("aAlpha");
 const _sal = skidGeo.getAttribute("aAlong");
+const _sm = skidGeo.getAttribute("aMeta");
 
 // 分段稳定 ID：同条连续轮胎印共享同一个 chainId，处于完全相同的高度层
 let _skidSeq = 0;
@@ -100,12 +180,15 @@ function skidChainLayer(s) {
 function intensityToAlpha(inten, life) {
   const v = Math.max(0, Math.min(1, inten || 0));
   if (v <= 0.002) return 0;
-  return Math.min(0.88, Math.pow(v, 0.78) * 0.90) * Math.max(0, life);
+  // 非线性留存衰减：前 70% 生命周期保持清晰锐利，尾段自然柔和淡出
+  const l = Math.max(0, Math.min(1, life));
+  const lifeFade = l < 0.35 ? (l / 0.35) * (l / 0.35) * (3 - 2 * (l / 0.35)) : (0.85 + 0.15 * ((l - 0.35) / 0.65));
+  return Math.min(0.90, Math.pow(v, 0.76) * 0.92) * lifeFade;
 }
 
 function updateSkids() {
   const n = Math.min(skids.length, MAX_SKIDS);
-  const p = _sp.array, a = _sa.array, al = _sal.array;
+  const p = _sp.array, a = _sa.array, al = _sal.array, m = _sm.array;
   for (let i = 0; i < n; i++) {
     const s = skids[i];
     const hw = Math.max(0.05, (s.width || 0.38) * 0.5) * 1.08;
@@ -119,7 +202,7 @@ function updateSkids() {
       nyA = nyB = nz;
     }
     // 同一条连续轮胎痕共享同一高度偏移，相邻段严格共面且共享顶点，绝不重叠出深色横杠
-    const yOff = 0.058 + (skidChainLayer(s) % 4) * 0.0009;
+    const yOff = 0.056 + (skidChainLayer(s) % 4) * 0.0008;
     const ya = (s.ya != null ? s.ya : s.y || 0) + yOff;
     const yb = (s.yb != null ? s.yb : s.ya || 0) + yOff;
     const iA = s.intensityA != null ? s.intensityA : (s.intensity || 0.5);
@@ -128,6 +211,9 @@ function updateSkids() {
     const alphaB = intensityToAlpha(iB, s.life);
     const alongA = s.alongA || 0;
     const alongB = s.alongB != null ? s.alongB : alongA + 1;
+    const st = s.style || 0;
+    const ch = s.chatter != null ? s.chatter : 0.15;
+    const ht = s.heat != null ? s.heat : iB;
 
     const b = i * 12, ba = i * 4;
     // 顶点 0, 3 为段首 (s.a ± nA)，顶点 1, 2 为段尾 (s.b ± nB)
@@ -137,12 +223,17 @@ function updateSkids() {
     p[b + 9] = s.a.x - nxA; p[b + 10] = ya; p[b + 11] = s.a.y - nyA;
     a[ba] = alphaA; a[ba + 1] = alphaB; a[ba + 2] = alphaB; a[ba + 3] = alphaA;
     al[ba] = alongA; al[ba + 1] = alongB; al[ba + 2] = alongB; al[ba + 3] = alongA;
+    m[b]     = st; m[b + 1]  = ch; m[b + 2]  = ht;
+    m[b + 3] = st; m[b + 4]  = ch; m[b + 5]  = ht;
+    m[b + 6] = st; m[b + 7]  = ch; m[b + 8]  = ht;
+    m[b + 9] = st; m[b + 10] = ch; m[b + 11] = ht;
   }
   skidGeo.setDrawRange(0, n * 6);
   if (n > 0) {
     _sp.needsUpdate = true;
     _sa.needsUpdate = true;
     _sal.needsUpdate = true;
+    _sm.needsUpdate = true;
   }
 }
 
@@ -304,14 +395,36 @@ function stepAndEmitCarEffects(cars, dt) {
     const car = cars[c];
     if (!car || car.retired || car.finished || car.ghostHidden) continue;
     const spd = Math.abs(car.speed || 0);
-    if (spd < 18) continue;
+    if (spd < 2.0) continue;
 
     const roadY = (car.roadY || 0) + 0.052;
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
     const nx = -sa, nz = ca;
 
-    // 1. 重刹锁胎白烟（前轮锁死滑移时产生短促的浅灰白橡胶青烟）
-    if (car.braking && (car.skidI || 0) > 0.36 && spd > 24 && Math.random() < stepDt * 28) {
+    // 1. 精准单轮锁胎 / 极限侧滑 / 起步烧胎青白烟（严格从正在抱死或打滑的那颗车轮冒出）
+    if (car.surf !== 2 && car.wSkid && car.wheelPos) {
+      const wheelKeys = ["fl", "fr", "rl", "rr"];
+      for (let wi = 0; wi < 4; wi++) {
+        const k = wheelKeys[wi];
+        const ws = car.wSkid[k] || 0;
+        const isRear = wi >= 2;
+        const minSpd = (isRear && !car.braking) ? 2.5 : 14;
+        if (ws > 0.34 && spd > minSpd) {
+          const emitProb = stepDt * (16 + ws * 26) * (car.braking ? 1.15 : 0.72);
+          if (Math.random() < emitProb) {
+            const wp = car.wheelPos[k];
+            const driftLag = car.braking ? 0.22 : 0.14;
+            addDust(
+              wp.x, wp.y,
+              car.speed * ca * driftLag + (Math.random() - 0.5) * 3.2,
+              car.speed * sa * driftLag + (Math.random() - 0.5) * 3.2,
+              wp.h != null ? wp.h : (car.roadY || 0),
+              true
+            );
+          }
+        }
+      }
+    } else if (car.braking && (car.skidI || 0) > 0.36 && spd > 24 && Math.random() < stepDt * 28) {
       const side = Math.random() > 0.5 ? 0.77 : -0.77;
       const wx = car.x + ca * 1.65 + nx * side;
       const wz = car.y + sa * 1.65 + nz * side;
@@ -323,6 +436,8 @@ function stepAndEmitCarEffects(cars, dt) {
         true
       );
     }
+
+    if (spd < 18) continue;
 
     // 2. F1 赛车底板钛合金滑块摩擦火花（越野车与街车底盘高、无钛合金底板，跳过）
     const isF1 = car.livery !== "offroad" && car.livery !== "su7ultra" && car.livery !== "yangwang";

@@ -245,8 +245,8 @@ export class ProceduralSkySystem {
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 880;
     this.sunLight.shadow.camera.updateProjectionMatrix();
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.036;
     this.sunLight.shadow.radius = 2.2;
     this.sunLight.shadow.intensity = 0.82;
     this.scene.add(this.sunLight);
