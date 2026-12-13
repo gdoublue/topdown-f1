@@ -1,3 +1,6 @@
+import { surfaceAt } from "../track/surface.js";
+import { chassisFor, wheelContacts } from "../car/handling.js";
+import { resolvePitContact } from "../car/pitDriving.js";
 // 在线竞速客户端（QQ飞车式高帧率连续插值 + 零延迟本地非对称碰撞模型）
 //
 // 1. 自车：完全本地 60fps 模拟（与单机同款物理），零网络延迟——手感与单机一致
@@ -20,7 +23,7 @@
 //    - 后车追尾前车时，后车承担动量损失，前车速度保持（公平无穿车漏洞、不被后方顶飞）
 //    - 远端车受击时叠加微量平滑弹性排斥（Visual Pushback），带接触火花扬尘、车身震动与碰撞音效
 // 4. 比赛时钟（倒计时/开赛/结束）由服务器权威驱动
-import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance, hw, kerbFlag } from "../track/geometry.js";
+import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance } from "../track/geometry.js";
 import { setRaceLaps, PHYS } from "../config.js";
 import { createCar, stepCar, finishedCarInput, getCarDistance, nearestIndex, updateRoadProfile } from "../car/physics.js";
 import { getRandomPartLivery } from "../car/render.js";
@@ -253,6 +256,7 @@ export function startNetRace(msg, mySessionId) {
     car.name = c.nickname || c.shortName;
     car.nickname = c.nickname;
     car.isPlayer = c.id === myId;
+    car.isRemote = !car.isPlayer;
     car.sessionId = c.id;
 
     // 涂装规则：
@@ -560,12 +564,9 @@ function onSnapshot(msg) {
  *     否则闸门会比车身早关 80ms，把印子的尾巴削掉一截。
  *   · 横向：阈值抬到本车侧向极限的 95%，且必须弯中带刹或压路肩才起印（纯转向过弯不留印），
  *     并要求连续 2 帧成立，消掉单帧噪声的假印。
- * 落印点用与 physics.js 完全相同的轴距/轮距/阿克曼半径差几何，
+ * 落印点与 physics.js 共用同一套底盘尺寸和轮心坐标，
  * 因此四条痕迹与"画出来的车轮"严格重合（车和印都由同一个位姿得出，视觉不会错位）。
  */
-const SKID_HALF_BASE = 1.75;   // 半轴距（m），与 physics.js stepCar 保持一致
-const SKID_TRACK_F = 0.77;     // 前半轮距（m）
-const SKID_TRACK_R = 0.79;     // 后半轮距（m）
 const SKID_STEP_MIN = 0.12;    // 落印位移门限下限（m）：小于它先攒着，避免高帧率把印子切成零长段
 const SKID_STEP_SEC = 0.016;   // 目标段长 = 1/60s 的行程：与本地 stepCar"每帧一段"的密度对齐，
                                // 否则高速时远端印子会比自车的密好几倍，段数直接翻倍、挤爆池子
@@ -573,17 +574,6 @@ const SKID_MAX_SEG = 4.0;      // 单帧连线超过它 = 位姿跳变，重新�
 const SKID_HOLD_S = 0.12;      // 条件消失后继续留印的时长（s），消掉"一帧有一帧无"的断点
 const SKID_ACCEL_TAU = 0.05;   // 纵向加速度平滑常数（s）
 const SKID_GLAT_TAU = 0.035;   // 横向 G 平滑常数（s）
-
-// 远端车的路面判定：逻辑与 physics.js stepCar 内联的那段严格一致（0 沥青 / 1 路肩 / 2 草地）。
-// 只在地面判定为"要落印"时才调用，频率极低，不用担心 nearestIndex 的窗口扫描开销。
-function remoteSurface(c) {
-  const near = nearestIndex(c.x, c.y, c.nearIdx);
-  const hwHere = hw[near.i];
-  const d = near.d;
-  if (d < hwHere) return 0;
-  if (isLinear || kerbFlag[near.i] === 1) return d < hwHere + 1.5 ? 1 : 2;
-  return d < hwHere + 0.4 ? 0 : 2;
-}
 
 function emitRemoteSkid(e, dt, fx) {
   const c = e.car;
@@ -631,7 +621,7 @@ function emitRemoteSkid(e, dt, fx) {
     if (target === 0 && sk.glat > scrubG) {
       // 2. 极限侧滑搓胎：与本地同源 —— 转向之外还要有额外负载（弯中带刹 / 压路肩），
       //    纯转向过弯不留印，避免远端车每个弯都拖四条深印
-      if (c.inBrake > 0 || remoteSurface(c) === 1) {
+      if (c.inBrake > 0 || c.surf === 1) {
         target = clamp((sk.glat - scrubG) / Math.max(0.05, latLimitG * 0.15), 0.10, 0.32);
         frontBias = 0.86; rearBias = 1.0;
       }
@@ -655,47 +645,31 @@ function emitRemoteSkid(e, dt, fx) {
   const want = active ? (target > 0 ? target : (sk.last || 0.2) * 0.7) : 0;
   sk.i += (want - sk.i) * Math.min(1, dt * 20);
 
-  // 四轮几何（含阿克曼半径差与极限滑移外扩，公式照抄 physics.js stepCar）
-  const cosA = Math.cos(c.angle), sinA = Math.sin(c.angle);
-  const pxPerp = -sinA, pyPerp = cosA;
-  const turnSign = yawRate >= 0 ? 1 : -1;
-  const kappa = spd > 3 ? Math.abs(yawRate) / spd : 0;
-  const radiusGap = clamp(0.5 * (2 * SKID_HALF_BASE) * (2 * SKID_HALF_BASE) * kappa, 0, 0.45);
-  const slip = clamp((sk.glat - 2.0) / 2.6, 0, 1);
-  const outDir = -turnSign;
-  const offF = outDir * clamp(radiusGap + slip * 0.40, 0, 0.45);
-  const offR = -outDir * clamp(radiusGap + slip * 0.10, 0, 0.28);
-  const bx = cosA * SKID_HALF_BASE, by = sinA * SKID_HALF_BASE;
-  const latFL = SKID_TRACK_F + offF, latFR = -SKID_TRACK_F + offF;
-  const latRL = SKID_TRACK_R + offR, latRR = -SKID_TRACK_R + offR;
-  // 各轮路面高度（与 physics.js 同式：中心 + 纵坡×轴距 + 横坡×轮距）
-  const wY = (along, lat) => (c.roadY || 0) + (c.roadPitch || 0) * along + (c.roadRoll || 0) * lat;
-  const fl = { x: c.x + bx + pxPerp * latFL, y: c.y + by + pyPerp * latFL, h: wY(SKID_HALF_BASE, latFL) };
-  const fr = { x: c.x + bx + pxPerp * latFR, y: c.y + by + pyPerp * latFR, h: wY(SKID_HALF_BASE, latFR) };
-  const rl = { x: c.x - bx + pxPerp * latRL, y: c.y - by + pyPerp * latRL, h: wY(-SKID_HALF_BASE, latRL) };
-  const rr = { x: c.x - bx + pxPerp * latRR, y: c.y - by + pyPerp * latRR, h: wY(-SKID_HALF_BASE, latRR) };
-
+  const chassis = chassisFor(c);
+  const { frontW, rearW } = chassis;
+  const wheels = wheelContacts(c, chassis);
+  const { fl, fr, rl, rr } = wheels;
   const prev = sk.wheels;
   if (!prev) {
-    sk.wheels = { fl, fr, rl, rr };   // 起印基准，不连线
+    sk.wheels = wheels;   // 起印基准，不连线
     return;
   }
 
   // 位移门限：不足"一帧的行程"就先攒着（prevWheels 不动），攒够了再一次性连过去
   const moved = Math.hypot(rl.x - prev.rl.x, rl.y - prev.rl.y);
   if (moved > SKID_MAX_SEG) {
-    sk.wheels = { fl, fr, rl, rr };   // 跳变：断开重起，绝不拉长线
+    sk.wheels = wheels;   // 跳变：断开重起，绝不拉长线
     return;
   }
   if (moved < Math.max(SKID_STEP_MIN, spd * SKID_STEP_SEC)) return;
 
-  if (active && sk.i > 0.06 && fx && typeof fx.addSkid === "function" && remoteSurface(c) !== 2) {
-    fx.addSkid(prev.fl, fl, sk.i * frontBias, 0.32, prev.fl.h, fl.h);
-    fx.addSkid(prev.fr, fr, sk.i * frontBias, 0.32, prev.fr.h, fr.h);
-    fx.addSkid(prev.rl, rl, sk.i * rearBias, 0.42, prev.rl.h, rl.h);
-    fx.addSkid(prev.rr, rr, sk.i * rearBias, 0.42, prev.rr.h, rr.h);
+  if (active && sk.i > 0.06 && fx && typeof fx.addSkid === "function" && c.surf !== 2) {
+    fx.addSkid(prev.fl, fl, sk.i * frontBias, frontW, prev.fl.h, fl.h);
+    fx.addSkid(prev.fr, fr, sk.i * frontBias, frontW, prev.fr.h, fr.h);
+    fx.addSkid(prev.rl, rl, sk.i * rearBias, rearW, prev.rl.h, rl.h);
+    fx.addSkid(prev.rr, rr, sk.i * rearBias, rearW, prev.rr.h, rr.h);
   }
-  sk.wheels = { fl, fr, rl, rr };
+  sk.wheels = wheels;
 }
 
 // 远端车辆：在"最新时刻 − REMOTE_DELAY_MS"处采样（固定延时缓冲），
@@ -891,6 +865,7 @@ function interpolateRemoteCars(dt, fx) {
     // ---- 4. 路面高度 + 轮胎印：用最终显示位姿本地推算（必须在微平滑/弹开之后，否则印子会离车轮几厘米）----
     // roadY / roadPitch / roadRoll 每帧刷新：3D 车模与刹车印都靠它贴合起伏路面，
     // 否则有真实落差的赛道（斯帕 102m）上远端车会整场贴在 y=0 平面。
+    c.surf = surfaceAt(nearestIndex(c.x, c.y, c.nearIdx), c.x, c.y);
     updateRoadProfile(c);
     emitRemoteSkid(e, dt, fx);
   }
@@ -939,8 +914,10 @@ function resolveClientCarCollisions(meCar, fx, dt) {
     const now2 = performance.now();
 
     // 1. 本地自车位移硬分离（自车后退避开，绝不穿模）
+    const oldX = meCar.x, oldY = meCar.y;
     meCar.x -= nx * push;
     meCar.y -= ny * push;
+    resolvePitContact(meCar,oldX,oldY);
 
     // 2. 远端车叠加本地弹性视觉排斥（有形受击弹动，随插值平滑恢复）
     e.pushX = (e.pushX || 0) + nx * push * 0.5;
@@ -1035,12 +1012,8 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
         driveAI(c, me.aiInput, dt, autoOthers);
         ctrl = me.aiInput;
       } else {
-        ctrl = {
-          up: !!localInput.up,
-          brake: localInput.brake | 0,
-          steer: (localInput.right ? 1 : 0) - (localInput.left ? 1 : 0),
-          left: !!localInput.left, right: !!localInput.right,
-        };
+        // 联机自车也在本机积分，保留模拟量和键盘转向模式。
+        ctrl = localInput;
       }
       stepCar(c, dt, ctrl, fx);
       const ev = updateCarLap(c, simClock);

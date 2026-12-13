@@ -1,3 +1,4 @@
+import { setRaceLaps } from "../src/config.js";
 import { createCar, stepCar, resolveCarCollisions, nearestIndex, finishedCarInput } from "../src/car/physics.js";
 import { AI_CONFIGS, buildGridSlots, applyCarConfig, createAIInput, driveAI } from "../src/game/ai.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../src/game/race.js";
@@ -32,6 +33,7 @@ const fx = { addSkid() {}, addDust() {}, clearEffects() {} };
 // 单场大奖赛物理仿真执行器
 function runGrandPrix(trackObj, laps, verbose = true) {
   switchTrack(trackObj.id);
+  setRaceLaps(laps);
 
   // 发车位：AI_CONFIGS 中 gridPos 指定的杆位优先，其余随机（--fixed 时按配置顺序）
   const carGrid = buildGridSlots(AI_CONFIGS, !isFixed);
@@ -103,6 +105,7 @@ function runGrandPrix(trackObj, laps, verbose = true) {
 
       stepCar(car, dt, car.finished ? finishedCarInput(car) : ai, fx);
 
+      if (car.finished) continue;  // 冲线后的随机巡航不计入比赛统计
       st.frames++;
       const speedKmH = Math.abs(car.speed) * 3.6;
       if (speedKmH > st.maxSpeed) st.maxSpeed = speedKmH;
@@ -111,7 +114,7 @@ function runGrandPrix(trackObj, laps, verbose = true) {
       const near = nearestIndex(car.x, car.y, car.nearIdx);
       const excess = near.d - hw[near.i];
       if (excess > st.maxExcess) st.maxExcess = excess;
-      if (excess > 1.5) st.grassFrames++;
+      if (car.surf === 2) st.grassFrames++;
 
       const ev = updateCarLap(car, simTime);
       if (ev === "lap") {

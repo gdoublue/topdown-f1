@@ -316,11 +316,36 @@ function attemptReconnect() {
 }
 
 // ---- 视图切换 ----
+let activeOnlineView = "addr";
+
 function switchView(v) {
+  activeOnlineView = v;
   el.addrStep.classList.toggle("hidden", v !== "addr");
   el.lobby.classList.toggle("hidden", v !== "lobby");
   el.roomView.classList.toggle("hidden", v !== "room");
   el.practiceView?.classList.toggle("hidden", v !== "practice");
+  cb.onViewChange?.(v);
+}
+
+// 统一左上角逐级返回：
+//   · 在多人房间 → 离开房间回到联机大厅（返回 true 表示本层已消费）
+//   · 在单人练习房 → 回到联机大厅（返回 true）
+//   · 在联机大厅 / 连接页 → 返回 false，交由主流程退回竞速主大厅
+export function handleOnlineBack() {
+  if (activeOnlineView === "room" && room) {
+    leaveOnlineRoom();
+    return true;
+  }
+  if (activeOnlineView === "practice") {
+    if (conn.isOpen()) {
+      renderLobby();
+      switchView("lobby");
+    } else {
+      showAddr();
+    }
+    return true;
+  }
+  return false;
 }
 
 export function showOnline() {
@@ -377,10 +402,9 @@ function renderPracticeRoom() {
       <label>赛车 <select id="practiceCarSel">${carOpts}</select></label>
     </div>
     <div class="online-room-actions">
-      <button class="results-btn primary online-btn" id="practiceStartBtn">🏁 开始比赛</button>
-      <button class="results-btn online-btn ${isAutopilotOn() ? "on" : ""}" id="practiceAutopilotBtn"
+      <button class="qq-cta-btn qq-cta-fire online-btn" id="practiceStartBtn" type="button"><span>🏁 立即发车</span><em>▸</em></button>
+      <button class="qq-pill-btn online-btn ${isAutopilotOn() ? "on" : ""}" id="practiceAutopilotBtn" type="button"
         title="开启后由算法驾驶你的赛车（本地运行，支持自定义算法）">🤖 自动驾驶：${isAutopilotOn() ? "开" : "关"}</button>
-      <button class="results-btn online-btn" id="practiceBackBtn">← 返回大厅</button>
     </div>`;
 }
 
@@ -839,11 +863,10 @@ function renderRoom() {
         title="${startReason}（${startBtnHint}）">${canStart
       ? `🏁 开始比赛${autoStartText}`
       : "⏳ " + startReason}</button>` : ""}
-      ${iAmSpectating ? "" : `<button class="results-btn online-btn ${isAutopilotOn() ? "on" : ""}" id="roomAutopilotBtn"
+      ${iAmSpectating ? "" : `<button class="qq-pill-btn online-btn ${isAutopilotOn() ? "on" : ""}" id="roomAutopilotBtn" type="button"
         title="开启后由算法驾驶你的赛车（本地运行，支持自定义算法）">🤖 自动驾驶：${isAutopilotOn() ? "开" : "关"}</button>`}
-      <button class="results-btn online-btn" id="roomShareBtn"
-        title="生成邀请链接：好友点开自动连接本服务器并加入这个房间">🔗 分享房间</button>
-      <button class="results-btn online-btn" id="roomLeaveBtn">← 离开房间</button>
+      <button class="qq-pill-btn qq-pill-ghost online-btn" id="roomShareBtn" type="button"
+        title="生成邀请链接：好友点开自动连接本服务器并加入这个房间">🔗 邀请好友</button>
     </div>`;
 }
 

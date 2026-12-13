@@ -1,0 +1,402 @@
+/* 全游戏统一的 QQ 飞车手游视觉主题（覆盖二级弹窗、结算领奖台、自动驾驶中心、联机大厅与轻量对话框）
+   彻底消除旧版 F1 红黑管理表割裂感，所有面板风格、斜切按钮与左上角返回交互 100% 统一。 */
+
+/* ================= 1. 二级全屏面板 & 居中对话框外壳 ================= */
+.qq-modal-overlay {
+  background:
+    radial-gradient(circle at 20% 15%, rgba(0, 229, 255, 0.16), transparent 52%),
+    radial-gradient(circle at 82% 85%, rgba(255, 59, 92, 0.14), transparent 52%),
+    rgba(4, 9, 22, 0.88) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.qq-modal-overlay::before {
+  background: repeating-linear-gradient(-24deg, rgba(0, 229, 255, 0.024) 0 2px, transparent 2px 28px) !important;
+}
+
+.qq-subpage-card {
+  background: linear-gradient(165deg, rgba(11, 22, 46, 0.95) 0%, rgba(6, 12, 26, 0.98) 100%) !important;
+  border: 1px solid rgba(56, 189, 248, 0.34) !important;
+  border-top: 2.5px solid #00e5ff !important;
+  border-radius: 14px !important;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.82), 0 0 38px rgba(0, 229, 255, 0.12) !important;
+  padding: 0 24px 20px !important;
+}
+
+.qq-subpage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 0 12px !important;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.18) !important;
+}
+.qq-header-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.qq-kicker-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  margin-bottom: 3px;
+  border-radius: 3px;
+  background: rgba(0, 229, 255, 0.16);
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  color: #7dd3fc;
+  font-family: var(--font-num);
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  transform: skewX(-12deg);
+}
+.qq-kicker-tag.gold {
+  background: rgba(251, 191, 36, 0.18);
+  border-color: rgba(251, 191, 36, 0.48);
+  color: #fde047;
+}
+.qq-kicker-tag.danger {
+  background: rgba(255, 59, 92, 0.2);
+  border-color: rgba(255, 82, 104, 0.5);
+  color: #fda4af;
+}
+.qq-subpage-header .modal-title,
+.qq-dialog-head .modal-title {
+  font-style: italic;
+  letter-spacing: 0.03em;
+}
+
+/* 轻量居中对话框（退出确认 / 昵称 / 分享）：即使在手机横屏上也保持精致居中弹窗而非全屏拉伸 */
+.qq-dialog-card {
+  width: min(440px, 92vw) !important;
+  height: auto !important;
+  max-height: 88dvh !important;
+  padding: 20px 22px 18px !important;
+  border-radius: 14px !important;
+  background: linear-gradient(165deg, rgba(13, 25, 54, 0.97) 0%, rgba(6, 12, 26, 0.99) 100%) !important;
+  border: 1px solid rgba(56, 189, 248, 0.38) !important;
+  border-top: 2.5px solid #00e5ff !important;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85), 0 0 32px rgba(0, 229, 255, 0.16) !important;
+}
+.qq-dialog-head {
+  margin-bottom: 8px;
+}
+.qq-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+/* 统一斜切次级/危险按钮 */
+.qq-btn-secondary {
+  height: 40px;
+  padding: 0 20px !important;
+  border-radius: 7px !important;
+  border: 1px solid rgba(148, 163, 184, 0.35) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #e2e8f0 !important;
+  font-weight: 800 !important;
+  transform: skewX(-10deg);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.qq-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.5) !important;
+  color: #fff !important;
+}
+.qq-btn-danger {
+  height: 40px;
+  padding: 0 22px !important;
+  border-radius: 7px !important;
+  border: 1px solid rgba(255, 110, 125, 0.55) !important;
+  background: linear-gradient(135deg, #e11d48 0%, #be123c 100%) !important;
+  color: #fff !important;
+  font-weight: 900 !important;
+  font-style: italic;
+  transform: skewX(-10deg);
+  box-shadow: 0 6px 20px rgba(225, 29, 72, 0.38);
+  cursor: pointer;
+}
+
+/* ================= 2. 比赛中快捷换赛道面板 (#trackModal) 主题对齐 ================= */
+#trackModal .laps-row {
+  background: rgba(12, 24, 52, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-left: 3px solid #00e5ff;
+  border-radius: 8px;
+}
+#trackModal .track-card {
+  background: linear-gradient(160deg, rgba(14, 26, 54, 0.8), rgba(8, 15, 32, 0.9));
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 10px;
+}
+#trackModal .track-card:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+#trackModal .track-card.active {
+  border-color: #00e5ff;
+  background: linear-gradient(155deg, rgba(0, 198, 255, 0.2), rgba(10, 22, 48, 0.94));
+  box-shadow: 0 0 22px rgba(0, 229, 255, 0.25);
+}
+#trackModal .active-badge {
+  background: linear-gradient(90deg, #00c6ff, #2563eb);
+}
+#trackModal .online-chip.active {
+  background: linear-gradient(135deg, #00c6ff, #2563eb) !important;
+  border-color: #bae6fd !important;
+  box-shadow: 0 0 12px rgba(0, 198, 255, 0.4) !important;
+}
+
+/* ================= 3. 赛后结算领奖台 (#resultsModal) QQ 飞车风格 ================= */
+.qq-results-card .results-track {
+  background: rgba(0, 229, 255, 0.12);
+  border-color: rgba(0, 229, 255, 0.36);
+  color: #bae6fd;
+  border-radius: 6px;
+  transform: skewX(-10deg);
+}
+.qq-results-card .result-row {
+  background: rgba(15, 28, 56, 0.62);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+  border-radius: 7px;
+}
+.qq-results-card .result-row.result-head {
+  background: transparent;
+  border: none;
+  color: #7dd3fc;
+}
+.qq-results-card .result-row.p1 {
+  border-left: 3px solid #fde047;
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.2), rgba(15, 28, 56, 0.65) 60%);
+}
+.qq-results-card .result-row.p2 {
+  border-left: 3px solid #e2e8f0;
+  background: linear-gradient(90deg, rgba(226, 232, 240, 0.15), rgba(15, 28, 56, 0.65) 60%);
+}
+.qq-results-card .result-row.p3 {
+  border-left: 3px solid #fb923c;
+  background: linear-gradient(90deg, rgba(251, 146, 60, 0.16), rgba(15, 28, 56, 0.65) 60%);
+}
+.qq-results-card .result-row.player {
+  border-color: rgba(0, 229, 255, 0.6);
+  box-shadow: 0 0 16px rgba(0, 229, 255, 0.18), inset 0 0 0 1px rgba(0, 229, 255, 0.25);
+}
+.qq-results-card .rr-you {
+  background: linear-gradient(90deg, #00c6ff, #2563eb);
+  border-radius: 3px;
+}
+.qq-results-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+/* 在线/练习结算只剩一个动作：返回键升级为醒目主按钮 */
+.qq-results-actions .qq-btn-secondary.primary {
+  min-width: 200px;
+  height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.35) !important;
+  background: linear-gradient(135deg, #ff3b5c 0%, #ff7a18 70%, #fbbf24 100%) !important;
+  color: #fff !important;
+  font-style: italic;
+  font-weight: 900 !important;
+  box-shadow: 0 6px 20px rgba(255, 59, 92, 0.4);
+}
+.qq-results-actions .qq-cta-btn.hidden { display: none !important; }
+.qq-results-card .results-upload { color: #7dd3fc; }
+
+/* ================= 4. 自动驾驶中心 (#autopilotModal) QQ 飞车科技蓝风格 ================= */
+#autopilotModal .autopilot-top-row,
+#autopilotModal .autopilot-selector-bar,
+#autopilotModal .autopilot-builtin-card {
+  background: rgba(12, 24, 52, 0.68) !important;
+  border: 1px solid rgba(56, 189, 248, 0.24) !important;
+  border-radius: 10px !important;
+}
+#autopilotModal .builtin-badge {
+  background: linear-gradient(90deg, #00c6ff, #2563eb) !important;
+  color: #fff !important;
+}
+#autopilotModal .autopilot-algo-select,
+#autopilotModal .autopilot-code {
+  background: rgba(5, 11, 26, 0.88) !important;
+  border-color: rgba(56, 189, 248, 0.32) !important;
+  border-radius: 7px !important;
+}
+
+/* ================= 5. 在线联机大厅 / 房间 / 排行榜 (#onlineWrap) 全面主题化 ================= */
+.qq-online-card {
+  max-width: 680px;
+  margin: 16px auto;
+  padding: 24px 26px;
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(15, 28, 58, 0.88), rgba(7, 14, 30, 0.94));
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.qq-online-card-head h3 {
+  margin: 10px 0 4px;
+  font-size: 20px;
+  font-weight: 900;
+  font-style: italic;
+  color: #fff;
+}
+.qq-online-card-head p {
+  margin: 0 0 16px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+#onlineWrap input[type="text"],
+#onlineWrap select,
+.nick-input,
+.share-link {
+  background: rgba(5, 11, 26, 0.86) !important;
+  border: 1px solid rgba(56, 189, 248, 0.32) !important;
+  border-radius: 7px !important;
+  color: #f1f5f9 !important;
+}
+#onlineWrap input[type="text"]:focus,
+#onlineWrap select:focus,
+.nick-input:focus {
+  border-color: #00e5ff !important;
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
+}
+#onlineWrap .online-tabs {
+  border-bottom: 1px solid rgba(56, 189, 248, 0.2);
+}
+#onlineWrap .online-tab.active {
+  color: #fff;
+  border-bottom-color: #00e5ff;
+}
+#onlineWrap .online-tab.active::before {
+  background: #00e5ff;
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.7);
+}
+#onlineWrap .online-tab.active small {
+  color: #7dd3fc;
+}
+#onlineWrap .online-create,
+#onlineWrap .practice-preview {
+  background: rgba(12, 24, 52, 0.66) !important;
+  border: 1px solid rgba(56, 189, 248, 0.22) !important;
+  border-radius: 10px !important;
+}
+#onlineWrap .online-row {
+  background: rgba(14, 26, 54, 0.65) !important;
+  border: 1px solid rgba(56, 189, 248, 0.14) !important;
+  border-radius: 8px !important;
+}
+#onlineWrap .online-row.online-head {
+  background: transparent !important;
+  border: none !important;
+  color: #7dd3fc !important;
+}
+#onlineWrap .online-row.is-me {
+  border-color: rgba(0, 229, 255, 0.55) !important;
+  background: linear-gradient(90deg, rgba(0, 198, 255, 0.18), rgba(14, 26, 54, 0.7)) !important;
+}
+#onlineWrap .online-chip {
+  border-radius: 5px;
+  border-color: rgba(56, 189, 248, 0.25);
+  background: rgba(14, 26, 54, 0.75);
+  transform: skewX(-8deg);
+}
+#onlineWrap .online-chip.active {
+  background: linear-gradient(135deg, #00c6ff, #2563eb) !important;
+  border-color: #bae6fd !important;
+  color: #fff !important;
+}
+#onlineWrap .results-btn.primary {
+  background: linear-gradient(135deg, #ff3b5c 0%, #ff7a18 70%, #fbbf24 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.35) !important;
+  border-radius: 7px !important;
+  font-weight: 900 !important;
+  font-style: italic;
+  transform: skewX(-10deg);
+  box-shadow: 0 6px 20px rgba(255, 59, 92, 0.4) !important;
+}
+#onlineWrap .results-btn:not(.primary) {
+  background: rgba(14, 165, 233, 0.16) !important;
+  border: 1px solid rgba(56, 189, 248, 0.4) !important;
+  border-radius: 6px !important;
+  color: #e0f2fe !important;
+  transform: skewX(-10deg);
+}
+#onlineWrap .online-error {
+  border-color: rgba(56, 189, 248, 0.4);
+  border-left: 3px solid #00e5ff;
+  background: rgba(0, 198, 255, 0.12);
+  color: #e0f2fe;
+  border-radius: 6px;
+}
+
+/* 比赛加载遮罩也同步 QQ 飞车赛博蓝风格 */
+.race-loading-card {
+  background: linear-gradient(165deg, rgba(11, 22, 46, 0.96), rgba(6, 12, 26, 0.98)) !important;
+  border: 1px solid rgba(56, 189, 248, 0.36) !important;
+  border-top: 2.5px solid #00e5ff !important;
+  border-radius: 14px !important;
+}
+.race-progress-fill {
+  background: linear-gradient(90deg, #00c6ff, #38bdf8, #fde047) !important;
+}
+
+/* 手机端轻量对话框保持精致居中尺寸，不被全屏面板规则撑大 */
+@media (max-width: 960px), (max-height: 540px) and (pointer: coarse) {
+  .qq-dialog-overlay {
+    padding: var(--safe-t, 12px) var(--safe-r, 22px) var(--safe-b, 18px) var(--safe-l, 22px) !important;
+  }
+  .qq-dialog-card {
+    width: min(420px, 88vw) !important;
+    height: auto !important;
+    max-height: 88dvh !important;
+    padding: 16px 18px !important;
+    border: 1px solid rgba(56, 189, 248, 0.42) !important;
+    border-top: 2px solid #00e5ff !important;
+    border-radius: 12px !important;
+    overflow-y: auto !important;
+  }
+  .qq-online-card {
+    margin: 4px auto;
+    padding: 14px 16px;
+  }
+
+  /* 手机横屏结算：紧凑 5 列（名次 / 色条 / 车手 / 总用时 / 最快圈），隐藏车型与差距，杜绝横向溢出 */
+  .qq-results-card .qq-subpage-header { padding: 0 0 6px !important; }
+  .qq-results-card .track-modal-desc { display: block !important; margin: 2px 0 4px; font-size: 11px; }
+  .qq-results-card .results-table { margin: 4px 0 8px; gap: 2px; }
+  .qq-results-card .result-row {
+    grid-template-columns: 26px 3px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) !important;
+    gap: 6px !important;
+    padding: 5px 8px !important;
+    font-size: 11px !important;
+  }
+  .qq-results-card .result-row > :nth-child(4),
+  .qq-results-card .result-row > :nth-child(7) { display: none !important; }
+  .qq-results-card .rr-rank { font-size: 14px; }
+  .qq-results-card .rr-color { height: 18px; }
+  .qq-results-card .results-upload { margin: 0 0 6px; font-size: 10.5px; }
+  .qq-results-actions {
+    flex-direction: row !important;
+    gap: 12px;
+    margin-top: auto;
+    padding-top: 6px;
+    flex-shrink: 0;
+  }
+  .qq-results-actions .results-btn { width: auto !important; flex: 0 0 auto; }
+  .qq-results-actions .qq-btn-secondary,
+  .qq-results-actions .qq-cta-btn { height: 38px; }
+
+  /* 手机端自动驾驶中心：全屏内纵向滚动，返回键固定可见 */
+  #autopilotModal .qq-subpage-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #071024;
+  }
+  #autopilotModal .autopilot-code { min-height: 180px; }
+}

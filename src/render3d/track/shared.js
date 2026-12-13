@@ -145,19 +145,7 @@ function latticeNoise(size, seed) {
   };
 }
 
-/* ================= 沥青贴图（颜色 + 粗糙度） =================
-   旧版 256px 贴图靠十几个大半径径向渐变做"斑驳"，平铺到路面上就是一块块深色云团，
-   远看/俯视都像洒了一路影子。新版改成多尺度值噪声叠加：
-     低频 = 含油量/压实度差异，中频 = 补丁与摊铺接缝，高频 = 骨料团，像素级 = 砂粒；
-   再在 u=0.5（正好是路面中线）叠一条柔和的中央车辙，两端积灰略发白。
-   同时输出粗糙度贴图：骨料处更涩、车辙被轮胎磨光更亮一点，阳光下有轻微反光变化。
-   返回 { map, roughnessMap } —— u 横向 0..1 铺满整幅路宽，v 沿赛道每 16m 循环一次。 */
-/* ================= 高写实沥青贴图系统（参考 Saltline：漫反射 + 切线法线 + 抛光粗糙度） =================
-   生成三张严格对齐的高精度贴图：
-     1. map：深灰微暖基底、双车辙橡胶胶质沉积深色带、外侧积灰发白、零星矿物骨料微亮点
-     2. normalMap：Sobel 梯度碎石骨料微法线凹凸，阳光斜射时碎石立体感极强
-     3. roughnessMap：主赛车线橡胶强抛光（0.32~0.46 油润光泽）、外侧干燥粗糙（0.82~0.92）
-   返回 { map, normalMap, roughnessMap } */
+// 程序化骨料、纵向摊铺接缝、粗糙度和法线。积胶深浅由路面网格控制。
 let _cachedAsphaltTex = null;
 export function asphaltTextures() {
   if (_cachedAsphaltTex) return _cachedAsphaltTex;
@@ -194,20 +182,13 @@ export function asphaltTextures() {
       const midVal = nMid(u, v);
       const fineVal = nFine(u, v);
       const microVal = nMicro(u, v);
-      const grainRand = Math.random();
+      const grainRand = hash01(x, y);
       let lum = 0.5
         + (nLow(u, v) - 0.5) * 0.13
         + (midVal - 0.5) * 0.15
         + (fineVal - 0.5) * 0.17
         + (microVal - 0.5) * 0.12
-        + (grainRand - 0.5) * 0.08;
-
-      // 赛车线与双轮迹橡胶沉积深色带（Rubbered-in Racing Line）
-      const bandCenter = Math.exp(-((u - 0.5) * (u - 0.5)) / (2 * 0.11 * 0.11));
-      const bandL = Math.exp(-((u - 0.38) * (u - 0.38)) / (2 * 0.048 * 0.048));
-      const bandR = Math.exp(-((u - 0.62) * (u - 0.62)) / (2 * 0.048 * 0.048));
-      const rubberBand = Math.min(1.0, bandCenter * 0.65 + (bandL + bandR) * 0.60);
-      lum -= rubberBand * 0.15;
+        + (grainRand - 0.5) * 0.36;
 
       // 柔和的摊铺机纵向接缝微痕（加宽高斯避免掠射角产生摩尔纹细线）
       const seam = Math.exp(-Math.pow((u * 4 - Math.round(u * 4)) * 14, 2));
@@ -219,19 +200,19 @@ export function asphaltTextures() {
 
       // 频带受限高度场（杜绝单像素白噪声在法线贴图上产生高光摩尔纹闪烁）
       const idx = y * S + x;
-      heightField[idx] = (midVal * 0.30 + fineVal * 0.48 + microVal * 0.22) * 0.85 + (1.0 - rubberBand) * 0.15;
+      heightField[idx] = (midVal * 0.30 + fineVal * 0.48 + microVal * 0.22) * 0.85;
 
       // 漫反射真实大奖赛沥青基础调色
-      const d = (lum - 0.5) * 34;
+      const d = (lum - 0.5) * 42;
       const p = idx * 4;
-      const baseR = 76, baseG = 80, baseB = 86;
-      cd[p] = Math.min(255, Math.max(0, baseR + d - rubberBand * 22 + outerDust * 14));
-      cd[p + 1] = Math.min(255, Math.max(0, baseG + d - rubberBand * 22 + outerDust * 14));
-      cd[p + 2] = Math.min(255, Math.max(0, baseB + d - rubberBand * 19 + outerDust * 13));
+      const baseR = 71, baseG = 72, baseB = 74;
+      cd[p] = Math.min(255, Math.max(0, baseR + d + outerDust * 14));
+      cd[p + 1] = Math.min(255, Math.max(0, baseG + d + outerDust * 14));
+      cd[p + 2] = Math.min(255, Math.max(0, baseB + d + outerDust * 13));
       cd[p + 3] = 255;
 
-      // 粗糙度：赛车线柔和缎面质感（0.50~0.58），外侧干燥多孔（0.84~0.92），抑制远景高光走样
-      const baseRoughness = Math.max(0.48, Math.min(0.94, 0.87 + (lum - 0.5) * 0.12 - rubberBand * 0.35));
+      // 路面边缘积灰抬高粗糙度，抑制远景高光走样。
+      const baseRoughness = Math.max(0.48, Math.min(0.94, 0.78 + (lum - 0.5) * 0.24 + outerDust * 0.10));
       const rByte = Math.floor(baseRoughness * 255);
       rd[p] = rByte; rd[p + 1] = rByte; rd[p + 2] = rByte; rd[p + 3] = 255;
     }
@@ -241,7 +222,7 @@ export function asphaltTextures() {
   for (let i = 0; i < 4500; i++) {
     const rx = (Math.random() * (S - 1)) | 0;
     const ry = (Math.random() * (S - 1)) | 0;
-    const lift = 10 + Math.random() * 14;
+    const lift = 4 + hash01(i, 34) * 6;
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const w = (dx === 0 && dy === 0) ? 1.0 : 0.5;
@@ -335,9 +316,9 @@ export function grassTextures() {
       const dry = Math.max(0, low * 0.8 + mid * 0.4); // 微量自然枯黄草斑
 
       const p = (y * S + x) * 4;
-      cd[p] = Math.min(255, Math.max(0, 56 + shade * 58 + dry * 28));
-      cd[p + 1] = Math.min(255, Math.max(0, 102 + shade * 78 + dry * 12));
-      cd[p + 2] = Math.min(255, Math.max(0, 48 + shade * 42));
+      cd[p] = Math.min(255, Math.max(0, 76 + shade * 48 + dry * 28));
+      cd[p + 1] = Math.min(255, Math.max(0, 95 + shade * 62 + dry * 12));
+      cd[p + 2] = Math.min(255, Math.max(0, 46 + shade * 38));
       cd[p + 3] = 255;
 
       const rByte = Math.min(255, Math.max(175, Math.floor((0.86 - shade * 0.18) * 255)));

@@ -5,7 +5,7 @@
 // 赛道几何一律 import 自 src/track/geometry.js 权威数据（与物理判定同源）。
 import * as THREE from "three";
 import {
-  pts, N, nor, tan, hw, kerbFlag, cumDist, curvS, currentTrackId,
+  pts, N, nor, tan, hw, kerbFlag, cumDist, curvS, currentTrackId, pitLane,
   h, bank, bridges, roadElev, roadAt, indexAtDistance, isLinear, LAP_LENGTH, terrainAt,
 } from "../track/geometry.js";
 import {
@@ -56,16 +56,34 @@ export function createSky(scene, renderer = null) {
 
 /* ================= 赛道场景组装（换赛道时调用） ================= */
 let trackGroup = null;
+const overhead = [];
+const sightLine = new THREE.Ray();
+const target = new THREE.Vector3(), hit = new THREE.Vector3();
+
+// 当俯瞰镜头与焦点车之间有跨线建筑时，临时隐藏挡住视线的这一座。
+export function updateTrackVisibility(camera, car) {
+  if (!overhead.length) return;
+  target.set(car.x, (car.visY ?? car.roadY ?? 0) + 0.55, car.y);
+  sightLine.origin.copy(camera.position);
+  sightLine.lookAt(target);
+  const distance = camera.position.distanceToSquared(target);
+  for (const { object, bounds } of overhead) {
+    object.visible = !sightLine.intersectBox(bounds, hit) || camera.position.distanceToSquared(hit) >= distance;
+  }
+}
 
 export function buildTrackScene(scene) {
+  overhead.length = 0;
   if (trackGroup) {
     scene.remove(trackGroup);
     trackGroup.traverse(o => {
+      if (o.isInstancedMesh) o.dispose();
       if (o.geometry) o.geometry.dispose();
       if (o.material) {
         (Array.isArray(o.material) ? o.material : [o.material]).forEach(mm => {
           if (mm.map) mm.map.dispose();
           if (mm.bumpMap) mm.bumpMap.dispose();
+          if (mm.normalMap) mm.normalMap.dispose();
           if (mm.roughnessMap) mm.roughnessMap.dispose();
           mm.dispose();
         });
@@ -79,8 +97,14 @@ export function buildTrackScene(scene) {
   const opts = { treeDensity: 1, cloudCount: 0, ...(mod && mod.options) };
 
   trackGroup = new THREE.Group();
-  trackGroup.add(buildGround());
-  trackGroup.add(buildAsphalt());
+  const ground = buildGround();
+  trackGroup.add(ground);
+  const asphalt = buildAsphalt();
+  if (opts.damp) {
+    asphalt.material.color.set(0xb1b8c1);
+    asphalt.material.roughness = 0.73;
+  }
+  trackGroup.add(asphalt);
   trackGroup.add(buildEdgeLines());
   trackGroup.add(buildBridgePiers());
   trackGroup.add(buildKerbs());
@@ -90,12 +114,19 @@ export function buildTrackScene(scene) {
   if (!opts.customPit) trackGroup.add(buildPit());
   if (!opts.customTrees) trackGroup.add(buildTrees(opts));
   if (!opts.customBoards) trackGroup.add(buildBoards(opts));
-  trackGroup.add(buildGuardrails());
+  if (!opts.customGuardrails) trackGroup.add(buildGuardrails());
   // 旧版假白云球体已移除，真实高空云层由 skySystem 程序化天穹实时驱动渲染
   if (skySystem) {
+    const light = skySystem.sunLight;
+    const radius = opts.shadowRadius ?? 175;
+    Object.assign(light.shadow.camera, { left: -radius, right: radius, top: radius, bottom: -radius });
+    light.shadow.camera.updateProjectionMatrix();
+    light.shadow.bias = opts.shadowRadius ? -0.00006 : -0.0004;
+    light.shadow.radius = opts.shadowRadius ? 1.2 : 2.2;
+    [skySystem.fog.near, skySystem.fog.far] = opts.fogRange ?? [2400, 7200];
     const cover = opts.cloudCover ?? (opts.cloudCount ? Math.min(0.55, 0.22 + opts.cloudCount * 0.022) : 0.40);
     skySystem.setCloudCover(cover);
-    skySystem.setSunPosition(opts.sunElevation ?? 34, opts.sunAzimuth ?? 46);
+    skySystem.setSunPosition(opts.sunElevation ?? 34, opts.sunAzimuth ?? 46, opts.weather);
   }
   scene.add(trackGroup);
 
@@ -105,6 +136,8 @@ export function buildTrackScene(scene) {
       mod.decorate({
         THREE,
         group: trackGroup,
+        pit: pitLane,
+        ground,
         opts,
         pts, N, nor, tan, hw, kerbFlag, cumDist, curvS,
         h, bank, bridges, roadElev, roadAt, indexAtDistance, isLinear, LAP_LENGTH,
@@ -114,6 +147,11 @@ export function buildTrackScene(scene) {
     } catch (e) {
       console.error("[track3d] decorate 钩子异常 (" + currentTrackId + ")", e);
     }
+  }
+  for (const object of trackGroup.children) {
+    if (!object.userData.overhead) continue;
+    object.updateWorldMatrix(true, false);
+    overhead.push({ object, bounds: object.userData.overhead.clone().applyMatrix4(object.matrixWorld) });
   }
   return trackGroup;
 }

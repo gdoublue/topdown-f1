@@ -1,3 +1,4 @@
+import { yawLimit } from "../car/handling.js";
 // 自动驾驶算法集合：支持多车同场竞技与多算法对比
 // 包含：
 // 1. Apex Hunter（新一代算法：双前瞻曲率融合 + 循迹刹车 Trail-Braking + Apex 弹射出弯）
@@ -418,7 +419,7 @@ export function driveApexHunter(car, out, dt, otherCars) {
   const dist = (Math.hypot(dxF, dyF) + Math.hypot(dxN, dyN)) * 0.5 || 1;
 
   const kappa = 2 * Math.sin(alpha) / dist;
-  const omegaMax = Math.min(latGrip / Math.max(v, 1), maxOmega) * Math.min(1, v / 3);
+  const omegaMax = yawLimit(car, v, latGrip, maxOmega);
   const dutyRaw = Math.max(-1, Math.min(1, (v * kappa) / (omegaMax || 1)));
 
   const duty = clamp(dutyRaw + tr.steerBias, -1, 1);
@@ -483,7 +484,7 @@ export function driveVectorPursuit(car, out, dt, otherCars) {
   const alpha = wrapAngle(Math.atan2(dy, dx) - car.angle);
 
   const kappa = 2 * Math.sin(alpha) / Math.max(dist, 1);
-  const omegaMax = Math.min(maxOmega, latGrip / Math.max(v, 1)) * Math.min(1, v / 3);
+  const omegaMax = yawLimit(car, v, latGrip, maxOmega);
   const omegaDes = clamp(v * kappa, -omegaMax, omegaMax);
   const dutyRaw = omegaMax > 1e-4 ? omegaDes / omegaMax : 0;
 
@@ -549,7 +550,7 @@ export function driveClassicBaseline(car, out, dt, otherCars) {
   const alpha = wrapAngle(Math.atan2(dy, dx) - car.angle);
 
   const kappa = 2 * Math.sin(alpha) / Math.max(dist, 1);
-  const omegaMax = Math.min(maxOmega, latGrip / Math.max(v, 1)) * Math.min(1, v / 3);
+  const omegaMax = yawLimit(car, v, latGrip, maxOmega);
   const omegaDes = clamp(v * kappa, -omegaMax, omegaMax);
   const duty = clamp((omegaMax > 1e-4 ? omegaDes / omegaMax : 0) + tr.steerBias, -1, 1);
 
@@ -1027,7 +1028,7 @@ export function driveSmoothCruiser(car, out, dt, otherCars) {
   const alpha = aF * 0.55 + aN * 0.45;
   const dist = (Math.hypot(dxF, dyF) + Math.hypot(dxN, dyN)) * 0.5 || 1;
   const kappa = 2 * Math.sin(alpha) / dist;
-  const omegaMax = Math.min(latGrip / Math.max(v, 1), maxOmega) * Math.min(1, v / 3);
+  const omegaMax = yawLimit(car, v, latGrip, maxOmega);
   let duty = clamp((v * kappa) / (omegaMax || 1), -1, 1);
 
   /* ---- 主动侧向防撞（第二道防线）：与任意车并排过近时向空侧弹开 ---- */
@@ -1771,7 +1772,7 @@ export function superDriver(car, out, dt, otherCars) {
   const kappa = 2 * Math.sin(alpha) / dist;
   // 循迹刹车摩擦圆转向补偿：制动中可用横向抓地力略降，提前放大目标转向角防入弯推头
   const effGrip = latGrip * (car.braking ? 0.94 : 1.0);
-  const omegaMax = Math.min(effGrip / Math.max(v, 1), maxOmega) * Math.min(1, v / 3);
+  const omegaMax = yawLimit(car, v, effGrip, maxOmega);
   let duty = clamp((v * kappa) / (omegaMax || 1), -1, 1);
 
   /* ---- 主动侧向防撞（第二道防线，含赛道边界防推入草地约束） ---- */

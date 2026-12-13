@@ -1,6 +1,7 @@
 // 左上角小地图：统一固定尺寸、自适应等比例居中、镜头视野框、赛车位置
 import { HW } from "../config.js";
-import { WORLD, pts, N, nor, currentTrack, isLinear } from "../track/geometry.js";
+import { WORLD, pts, N, nor, currentTrack, isLinear, pitLane } from "../track/geometry.js";
+import { pitWorld } from "../track/pitLane.js";
 import { cam } from "./camera.js";
 
 export const MINI_W = 210;
@@ -71,6 +72,18 @@ export function initMinimap() {
   m.strokeStyle = "rgba(255,255,255,0.22)";
   m.lineWidth = 1.2;
   loop(); m.stroke();
+
+  // 进站支路在小比例尺下至少保留一个像素。
+  if (pitLane) {
+    m.strokeStyle = "#ffbd34";
+    m.lineWidth = Math.max(4, 1/miniScale);
+    m.beginPath();
+    for (const row of pitLane.rows) {
+      const p = pitWorld(pitLane,row.u,row.path);
+      m.lineTo(p.x,p.y);
+    }
+    m.stroke();
+  }
 
   // 起终点线
   m.strokeStyle = "#f8fafc";

@@ -1,6 +1,9 @@
+import { RUNOFF, surfaceAt } from "../track/surface.js";
+import { limitPitSpeed, resolvePitContact, updatePitProfile } from "./pitDriving.js";
 // 赛车物理：加减速、转向（抓地极限模型）、路面判定、轮胎印与粒子
+import { chassisFor, wheelContacts, ROAD_EV, SPORT_EV, TRUCK, steeringCommand, integrateSteering, yawLimit } from "./handling.js";
 import { PHYS } from "../config.js";
-import { WORLD, pts, N, nor, tan, hw, cumDist, LAP_LENGTH, isLinear, kerbFlag, roadAt, terrainAt } from "../track/geometry.js";
+import { WORLD, pts, N, nor, tan, hw, cumDist, LAP_LENGTH, isLinear, roadAt, terrainAt } from "../track/geometry.js";
 import { clamp } from "../utils.js";
 
 // 沿赛道中心线计算发车格精确坐标：
@@ -246,6 +249,7 @@ export function estimateStraightTimeMs(perf, distance) {
    出界后与地面采样器同口径：草肩 (hw+7) 内保持路面高度，40m 内落到
    真实 DEM 地形；无地形数据的赛道落到 0。 */
 export function updateRoadProfile(car) {
+  if (updatePitProfile(car)) return car;
   if (car.trackS == null) { car.roadY = 0; car.roadPitch = 0; car.roadRoll = 0; return car; }
   const prof = roadAt(car.trackS);
   const i = prof.i;
@@ -283,7 +287,7 @@ export function updateRoadProfile(car) {
 
 export function stepLongitudinal(car, dt, input, surf) {
   const perf = car.perf || {};
-  const maxSpeed = perf.maxSpeed ? perf.maxSpeed[surf] : PHYS.maxSpeed[surf];
+  const maxSpeed = (perf.maxSpeed ?? PHYS.maxSpeed)[surf === RUNOFF ? 0 : surf];
   const accelMult = perf.accelMult ?? 1.0;
   const brakeMult = perf.brakeMult ?? 1.0;
   const up = input.up;
@@ -296,7 +300,7 @@ export function stepLongitudinal(car, dt, input, surf) {
     ? clamp(input.brakeAnalog, 0, 1)
     : (brake === 2 ? 1.0 : (brake === 1 ? PHYS.lightBrakeFactor : 0));
   const bRate = targetBrake > (car.brakePress || 0) ? 20 : 28;
-  car.brakePress = (car.brakePress || 0) + (targetBrake - (car.brakePress || 0)) * Math.min(1, dt * bRate);
+  car.brakePress = (car.brakePress || 0) + (targetBrake - (car.brakePress || 0)) * -Math.expm1(-dt * bRate * 1.2);
   if (targetBrake === 0 && car.brakePress < 0.015) car.brakePress = 0;
 
   const hasThrottleAnalog = typeof input.throttle === "number";
@@ -304,24 +308,27 @@ export function stepLongitudinal(car, dt, input, surf) {
     ? (hasThrottleAnalog ? clamp(input.throttle, 0, 1) : 1.0)
     : 0.0;
   const tRate = targetThrottle > (car.throttlePress || 0) ? (isEV ? 30 : 22) : 28;
-  car.throttlePress = (car.throttlePress || 0) + (targetThrottle - (car.throttlePress || 0)) * Math.min(1, dt * tRate);
+  car.throttlePress = (car.throttlePress || 0) + (targetThrottle - (car.throttlePress || 0)) * -Math.expm1(-dt * tRate * 1.2);
   if (targetThrottle === 0 && car.throttlePress < 0.015) car.throttlePress = 0;
 
   const prev = car.speed;
   car.braking = false;
+  if (brake !== 2 || prev > 0) car.reverseHold = 0;
   if (brake > 0 || hasBrakeAnalog || (car.brakePress > 0.04 && !up)) {
     const baseBrake = PHYS.brake * brakeMult;
     const minLight = (!hasBrakeAnalog && brake === 1) ? PHYS.lightBrakeFactor * 0.55 : 0;
     const strength = baseBrake * Math.max(car.brakePress, minLight);
-    if (car.speed > 1) {
-      car.speed -= strength * dt;
+    if (car.speed > 0) {
+      car.speed = Math.max(0, car.speed - strength * dt);
       car.braking = brake > 0 || hasBrakeAnalog || car.brakePress > 0.12;
     } else if (brake === 2) {
-      // 重刹停稳后倒车；轻刹只保持停止
-      car.speed -= PHYS.reverseAccel * dt;
-      if (car.speed < -PHYS.maxReverse) car.speed = -PHYS.maxReverse;
+      // 重刹停稳后短暂停留，避免压线刹停时误倒车。
+      car.reverseHold = (car.reverseHold || 0) + dt;
+      if ((!input.manual && typeof input.steer === "number") || prev < 0 || car.reverseHold >= 0.32) {
+        car.speed = Math.max(-PHYS.maxReverse, car.speed - PHYS.reverseAccel * dt);
+      }
     } else {
-      car.speed = Math.max(0, car.speed - strength * dt);
+      car.speed = Math.min(0, car.speed + strength * dt);
     }
   } else if (up || car.throttlePress > 0.04) {
     // 电车（配置 powerKW）走功率限制模型；F1 走经验衰减曲线
@@ -349,9 +356,11 @@ export function stepLongitudinal(car, dt, input, surf) {
   // 坡度重力（P2）：roadPitch = 沿车头方向的等效坡度（+ = 上坡），上坡减速/下坡加速。
   // 解析式赛道 ≤4% → ±0.4 m/s²；斯帕真实 DEM 最大 ~15% → ±1.5 m/s²，
   // 下坡制动距离明显变长（AI 的刹车规划已按 grade 同步修正）。
-  car.speed -= 9.81 * (car.roadPitch || 0) * dt;
+  if (!(brake && car.speed === 0)) car.speed -= 9.81 * (car.roadPitch || 0) * dt;
 
+  if (surf === RUNOFF) car.speed *= Math.exp(-0.055 * dt);
   if (car.speed > maxSpeed) car.speed = Math.max(maxSpeed, car.speed - 120 * dt);
+  if (car.pit) limitPitSpeed(car, dt, prev);
 
   // 实际纵向加速度（m/s²，轮胎印判定用）
   car.accel = dt > 0 ? (car.speed - prev) / dt : 0;
@@ -363,7 +372,6 @@ export function stepLongitudinal(car, dt, input, surf) {
 // - 玩家车：无 AI 输入时沿赛道中心线纯追踪自行巡航
 export const FINISH_CRUISE_KMH_MIN = 60;
 export const FINISH_CRUISE_KMH_MAX = 100;
-const CRUISE_STEER_GAIN = 1.8;                     // 航向误差 → 方向盘 duty 增益
 
 // 每辆车在本场比赛中抽取一次巡航速度（60~100km/h 随机），完赛期间保持不变
 function getCruiseSpeed(car) {
@@ -397,15 +405,25 @@ export function finishedCarInput(car, aiCtrl) {
   let hErr = Math.atan2(pts[j].y - car.y, pts[j].x - car.x) - car.angle;
   while (hErr > Math.PI) hErr -= Math.PI * 2;
   while (hErr < -Math.PI) hErr += Math.PI * 2;
-  const steer = clamp(hErr * CRUISE_STEER_GAIN, -1, 1);
+  const omega = yawLimit(car, v, car.perf?.latGrip ?? PHYS.latGrip, car.perf?.maxOmega ?? PHYS.maxOmega);
+  const distance = Math.max(1, Math.hypot(pts[j].y - car.y, pts[j].x - car.x));
+  const steer = clamp(2 * v * Math.sin(hErr) / (distance * Math.max(0.01, omega)), -1, 1);
 
-  // 极高速时用轻刹（45% 制动力）先把尾速收下来，避免以 300km/h 滑行冲出弯道；
-  // 接近巡航速度后改为纯滑行，平顺收油到巡航速度
-  const brake = v > cruiseV * 1.8 ? 1 : 0;
-  return { up: v < cruiseV && brake === 0, brake, steer };
+  // 慢速巡航也要按本车的弯道限速提前收油。
+  const cap = isLinear ? Infinity : (car.vTarget?.[i] ?? Infinity);
+  const target = Math.min(cruiseV, cap);
+  const brake = v > cap + 0.8 ? 2 : v > target + 2 ? 1 : 0;
+  return { up: v < target && brake === 0, brake, steer };
 }
 
 export function stepCar(car, dt, input, fx) {
+  // 手动驾驶最多每 1/120 秒积分一次。AI 的控制周期由仿真器决定。
+  const manual = input.manual || typeof input.steer !== "number";
+  const steps = manual ? Math.min(12, Math.max(1, Math.ceil(dt * 120 - 1e-7))) : 1;
+  for (let n = 0; n < steps; n++) stepVehicle(car, dt / steps, input, fx);
+}
+
+function stepVehicle(car, dt, input, fx) {
   // 记录本步原始控制量：对手算法可据此判断前车是否在刹车 / 给油（模拟真实赛道信息），
   // 渲染层也用它点亮刹车灯；在线对战由服务器快照中继。
   car.inUp = !!input.up;
@@ -415,59 +433,17 @@ export function stepCar(car, dt, input, fx) {
     : (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
   const near = nearestIndex(car.x, car.y, car.nearIdx);
-  const d = near.d;
-  const hwHere = hw[near.i];
-  // 0 沥青 1 路肩 2 草地：判定与画面严格对应
-  // · 白线以内：沥青
-  // · 只有画了红白路缘石的路段（kerbFlag，直线冲刺赛道全程）才有路肩带，宽 1.5m
-  // · 其余位置出白线 0.4m 容差后立刻是草地（不再有"说不出是什么"的过渡带）
-  const kerbHere = isLinear || kerbFlag[near.i] === 1;
-  let surf;
-  if (d < hwHere) surf = 0;
-  else if (kerbHere) surf = d < hwHere + 1.5 ? 1 : 2;
-  else surf = d < hwHere + 0.4 ? 0 : 2;
-  car.surf = surf;   // 供 HUD 判断是否冲出赛道
-
+  const surf = car.surf = surfaceAt(near, car.x, car.y);
   stepLongitudinal(car, dt, input, surf);
 
   const perf = car.perf || {};
   const latGrip = perf.latGrip ?? PHYS.latGrip;
   const maxOmega = perf.maxOmega ?? PHYS.maxOmega;
-  const steerRate = perf.steerRate ?? 11;
-  const liv = car.livery || "";
-  const isRoadEV = liv === "su7ultra" || liv === "yangwang";
-  const isOffroad = liv === "offroad";
-
+  const chassis = chassisFor(car);
+  const isRoadEV = chassis === ROAD_EV || chassis === SPORT_EV;
+  const isOffroad = chassis === TRUCK;
   const spd = Math.abs(car.speed);
-  const isAnalogSteer = typeof input.steer === "number";
-  const steerIn = isAnalogSteer
-    ? clamp(input.steer, -1, 1)
-    : (input.right ? 1 : 0) - (input.left ? 1 : 0);
-
-  // 渐进物理转向执行器（Steering Actuator）：
-  // · 键盘离散输入：低速敏捷打满、高速前段更细腻（小轻点不猛甩），反打救车 1.85× 加速，松手随车速自动回正
-  // · 模拟量 / AI 连续输入：高带宽跟手，同时保留真实的转向机械平滑
-  const speedFrac = clamp(spd / 95, 0, 1);
-  const prevSteerCmd = car.steerCmd || 0;
-  let steerActRate;
-  if (isAnalogSteer) {
-    steerActRate = Math.max(20, steerRate * 2.0);
-  } else if (steerIn === 0) {
-    // 随车速增强的主销后倾角自动回正（Caster Self-Centering）
-    steerActRate = steerRate * (1.25 + 0.55 * speedFrac);
-  } else {
-    const isCounter = (prevSteerCmd !== 0 && Math.sign(steerIn) !== Math.sign(prevSteerCmd))
-      || (Math.abs(car.slipAngle || 0) > 0.03 && Math.sign(steerIn) !== Math.sign(car.slipAngle));
-    const baseRate = steerRate * (0.86 - 0.34 * speedFrac);
-    steerActRate = isCounter ? baseRate * 1.85 : baseRate;
-  }
-  car.steerCmd = prevSteerCmd + (steerIn - prevSteerCmd) * Math.min(1, dt * steerActRate);
-  if (steerIn === 0 && Math.abs(car.steerCmd) < 0.008) car.steerCmd = 0;
-
-  // 键盘高速微调曲线：小舵量更精准，满舵依然 100% 释放极限抓地
-  const effSteer = isAnalogSteer
-    ? car.steerCmd
-    : Math.sign(car.steerCmd) * Math.pow(Math.abs(car.steerCmd), 1 + 0.24 * speedFrac);
+  const effSteer = steeringCommand(car, dt, typeof input.steer === "number");
 
   // 摩擦圆（椭圆）+ 循迹刹车重心前移：
   // · 轻/中度带刹入弯（usedLong ∈ 0.15~0.55）重心前移压紧前胎，给前轴约 +4% 切弯咬地感
@@ -483,22 +459,13 @@ export function stepCar(car, dt, input, fx) {
   // 弯道横坡（banking）：路面沿车侧倾斜时，重力有一个沿路面向下的分量。
   const bankSlope = surf === 2 ? 0 : clamp(car.roadRoll || 0, -0.28, 0.28);
   const bankCos = 1 / Math.sqrt(1 + bankSlope * bankSlope);
-  const steerSide = (effSteer >= 0 ? 1 : -1) * (car.speed < -1 ? -1 : 1);
+  const steerSide = (effSteer >= 0 ? 1 : -1) * (car.speed < 0 ? -1 : 1);
   const latAvail = Math.max(
     latGrip * 0.5,
     latFriction * bankCos - steerSide * 9.81 * bankSlope
   );
 
-  // 抓地极限转向 + 车身转动惯量（Yaw Inertia）：
-  // F1 极轻高下压力响应锐利；2.3t 超跑电车与高底盘越野车带明显车体质量惯性
-  const omega = Math.min(maxOmega, latAvail / Math.max(spd, 1))
-    * Math.min(1, spd / 3)
-    * (surf === 2 ? 0.74 : 1);
-  const targetYaw = effSteer * omega * (car.speed < -1 ? -1 : 1);
-  const yawStiff = isOffroad ? 16 : (isRoadEV ? 19 : 26);
-  car.yawRate = (car.yawRate || 0) + (targetYaw - (car.yawRate || 0)) * Math.min(1, dt * yawStiff);
-  car.angle += car.yawRate * dt;
-  car.steer += (car.steerCmd * 0.55 - car.steer) * Math.min(1, dt * Math.max(14, steerRate * 1.3));
+  integrateSteering(car, dt, effSteer, latAvail, maxOmega, surf === 2 ? 0.74 : surf === RUNOFF ? 0.88 : surf === 1 ? 0.96 : 1);
 
   // 物理车身侧偏角 β（Body Slip Angle）：
   // 真实轮胎峰值抓地侧偏角：F1 光头胎 ~3.5°、高性能街车/超跑电车 ~5.5°、越野胎 ~6.5°；
@@ -552,16 +519,19 @@ export function stepCar(car, dt, input, fx) {
 
   // 真实速度矢量沿 (angle - slipAngle) 积分（车头切向弯心，车尾自然外滑）
   const moveAngle = car.angle - (car.slipAngle || 0);
+  const oldX = car.x, oldY = car.y;
   car.x += Math.cos(moveAngle) * car.speed * dt - Math.sin(car.angle) * (car.slideV || 0) * dt;
   car.y += Math.sin(moveAngle) * car.speed * dt + Math.cos(car.angle) * (car.slideV || 0) * dt;
   car.x = clamp(car.x, 10, WORLD.w - 10);
   car.y = clamp(car.y, 10, WORLD.h - 10);
+  resolvePitContact(car, oldX, oldY);
 
   // 严格更新赛道连续物理米数里程（米，彻底消除发车与弯道处离散索引跳变颠倒）
   const nearNow = nearestIndex(car.x, car.y, near.i);
   car.nearIdx = nearNow.i;
   car.trackS = nearNow.s;
   updateRoadProfile(car);   // roadY / roadPitch / roadRoll（下一帧坡度重力与本帧渲染用）
+  if (car.pit) car.surf = 0;
 
   if (isLinear) {
     // 线性赛道：里程就是沿直线的物理进度，无圈数/半程概念
@@ -570,8 +540,9 @@ export function stepCar(car, dt, input, fx) {
     let effLap = car.lap || 1;
     let s = nearNow.s;
     const lapLen = LAP_LENGTH || 5000;
-    if (effLap === 1 && !car.half && s > lapLen * 0.7) {
-      s -= lapLen; // 发车格线后方阶段为负里程
+    if (!car.half && s > lapLen * 0.7) {
+      // 发车格或刚过线又倒回线前的车库，均归于上一次过线之前的里程。
+      s -= lapLen;
     } else if (car.half && s < lapLen * 0.3) {
       // 已经物理越过起终点线，但 updateCarLap 尚未执行圈数跃迁
       effLap += 1;
@@ -579,33 +550,7 @@ export function stepCar(car, dt, input, fx) {
     car.raceDist = (effLap - 1) * lapLen + s;
   }
 
-  /* 四轮独立精确几何位置（按车型轴距/轮距精准对齐 3D 车轮，结合真实侧偏角自然分轨） */
-  const cosA = Math.cos(car.angle), sinA = Math.sin(car.angle);
-  const pxPerp = -sinA, pyPerp = cosA;              // 车身法向（+ 侧）
-  const HALF_BASE = isRoadEV ? 1.56 : (isOffroad ? 1.62 : 1.75);
-  const TRACK_F   = isRoadEV ? 0.82 : (isOffroad ? 0.90 : 0.77);
-  const TRACK_R   = isRoadEV ? 0.83 : (isOffroad ? 0.90 : 0.79);
-  const TIRE_W_F  = isRoadEV ? 0.28 : (isOffroad ? 0.38 : 0.33);
-  const TIRE_W_R  = isRoadEV ? 0.32 : (isOffroad ? 0.38 : 0.43);
-
-  const yawRate = car.yawRate || 0;
-  const turnSign = yawRate >= 0 ? 1 : -1;
-  const kappa = spd > 3 ? Math.abs(yawRate) / spd : 0;
-  // 真实车身已有侧偏角 slipAngle，仅叠加细微胎壁弹性形变偏移即可自然形成四条独立轮辙
-  const radiusGap = clamp(0.35 * (2 * HALF_BASE) * (2 * HALF_BASE) * kappa, 0, 0.22);
-  const outDir = -turnSign;
-  const offF = outDir * clamp(radiusGap * 0.65, 0, 0.16);
-  const offR = -outDir * clamp(radiusGap * 0.35, 0, 0.12);
-
-  const fxBase = cosA * HALF_BASE, fyBase = sinA * HALF_BASE;
-  const latFL = TRACK_F + offF, latFR = -TRACK_F + offF;
-  const latRL = TRACK_R + offR, latRR = -TRACK_R + offR;
-  const wY = (along, lat) => car.roadY + (car.roadPitch || 0) * along + (car.roadRoll || 0) * lat;
-  const fl = { x: car.x + fxBase + pxPerp * latFL, y: car.y + fyBase + pyPerp * latFL, h: wY(HALF_BASE, latFL) };
-  const fr = { x: car.x + fxBase + pxPerp * latFR, y: car.y + fyBase + pyPerp * latFR, h: wY(HALF_BASE, latFR) };
-  const rl = { x: car.x - fxBase + pxPerp * latRL, y: car.y - fyBase + pyPerp * latRL, h: wY(-HALF_BASE, latRL) };
-  const rr = { x: car.x - fxBase + pxPerp * latRR, y: car.y - fyBase + pyPerp * latRR, h: wY(-HALF_BASE, latRR) };
-
+  const turnSign = car.yawRate >= 0 ? 1 : -1;
   /* 四轮独立物理滑移与热惯性留印系统（制动锁胎 / 极限侧滑搓胎 / 弹射烧胎 / 草地车辙）：
      1. 纵/横耦合摩擦圆（Trail Braking）：直道需重刹锁胎；弯中横向载荷已占用抓地时阈值自动降低，
         弯内侧前轮因重心前移+外倾卸载最先抱死留深印，重刹到底四轮全面抱死。
@@ -698,7 +643,7 @@ export function stepCar(car, dt, input, fx) {
     car.wPeak = { fl: 0, fr: 0, rl: 0, rr: 0 };
   }
   const wSkid = car.wSkid, wHold = car.wHold, wPeak = car.wPeak;
-  const curWheels = { fl, fr, rl, rr };
+  const curWheels = wheelContacts(car, chassis);
   let maxWheelSkid = 0;
 
   // 轮胎印风格：0=F1光头胎 1=性能街车沟槽胎 2=越野块状胎 3=草地泥土车辙
@@ -730,7 +675,7 @@ export function stepCar(car, dt, input, fx) {
 
     // 只要上一帧或本帧有滑移（prevI > 0 或 nextI > 0），就补全过渡段（确保收印末端平滑归零）
     if ((nextI > 0 || prevI > 0) && car.prevWheels && spd > 1) {
-      const baseW = (k === "fl" || k === "fr") ? TIRE_W_F : TIRE_W_R;
+      const baseW = (k === "fl" || k === "fr") ? chassis.frontW : chassis.rearW;
       const w = baseW * slipWidthBoost;
       const pw = car.prevWheels[k];
       const cw = curWheels[k];
@@ -832,10 +777,13 @@ export function resolveCarCollisions(cars) {
       // 分离量：沿中心连线的较小穿透分量，比例递减保证收敛；上限防止单帧过冲
       const pen = Math.min(-geo.gapFrontRear, -geo.gapLateral);
       const push = Math.min(0.6, Math.max(0.04, pen * 0.6)) * 0.5;
+      const ax = a.x, ay = a.y, bx = b.x, by = b.y;
       b.x += nx * push;
       b.y += ny * push;
       a.x -= nx * push;
       a.y -= ny * push;
+      resolvePitContact(a, ax, ay);
+      resolvePitContact(b, bx, by);
 
       if (Math.abs(geo.sLon) >= Math.abs(geo.dLat)) {
         // 前后接触（追尾/顶撞）：动量损失全部由更快的一方（后车）承担

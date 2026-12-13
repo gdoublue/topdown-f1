@@ -5,13 +5,16 @@ const room = { trackId: "dragstrip", laps: 1, sameCar: true, fillAI: true, maxPl
 const humans = [{ sid: "s1", nickname: "Tester", carId: "mercedes-w15" }];
 const sim = new RaceSim(room, humans);
 
-// 模拟人类上报完赛（1s 后）
-sim.reportFinish("s1", { totalMs: 68000, bestLapMs: 68000, laps: 1 });
+// 直测没有 gateway，手动模拟全员加载完成。
+sim.race.state = "countdown";
 
 const dt = 1 / 30;
 let now = 1000;
 for (let i = 0; i < 30 * 100; i++) {   // 模拟 100 秒
   now += dt * 1000;
+  if (sim.race.state === "racing" && !sim.finishReports.has("s1") && now - sim.race.raceStart >= 68000) {
+    sim.reportFinish("s1", { totalMs: 68000, bestLapMs: 68000, laps: 1 });
+  }
   sim.tick(dt, now);
   if (i % 300 === 0) {
     const ai = sim.aiEntries[0]?.car;
@@ -21,3 +24,4 @@ for (let i = 0; i < 30 * 100; i++) {   // 模拟 100 秒
 }
 if (!sim.ended) console.log("NOT ENDED after 100s");
 console.log("results:", sim.results().map(r => `P${r.rank} ${r.nickname} fin=${r.finished} total=${(r.totalMs/1000).toFixed(1)}`).join(" | "));
+if (!sim.ended || sim.aiEntries.some(e => !e.car.finished)) process.exitCode = 1;

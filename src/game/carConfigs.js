@@ -165,6 +165,7 @@ export const AI_CONFIGS = [
     },
     driver: geminiDriver,
     perf: {
+      chassis: "roadEV",
       maxSpeed: [133.2, 88.0, 63.6],
       latGrip: 16.2,
       maxOmega: 3.50,
@@ -196,6 +197,7 @@ export const AI_CONFIGS = [
     },
     driver: geminiDriver,
     perf: {
+      chassis: "sportEV",
       maxSpeed: [137.8, 124.0, 33.6],
       latGrip: 17.0,
       maxOmega: 2.60,
@@ -230,6 +232,7 @@ export const AI_CONFIGS = [
     },
     driver: geminiDriver,
     perf: {
+      chassis: "truck",
       maxSpeed: [63.0, 52.0, 38.0],
       latGrip: 16.8,
       maxOmega: 2.90,

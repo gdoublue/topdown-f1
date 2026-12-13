@@ -1,15 +1,15 @@
 // 斯帕-弗朗科尔尚（Circuit de Spa-Francorchamps）—— 专属 3D 阿登森林与比利时大奖赛景观系统
 // 真实还原 7004m / 102m 落差阿登高地赛道氛围：
-//   1. 真实三层叠塔欧洲云杉 / 冷杉阿登密林（近林 + 远山深色林带，彻底替换默认圆锥树）+ 林缘苔藓灌木
+//   1. 真实分层欧洲云杉 / 冷杉阿登密林（近林 + 远山深色林带，彻底替换默认圆锥树）+ 林缘苔藓灌木
 //   2. 标志性红顶 F1 维修区大楼（内侧 -nor）+ 赛事控制塔 + 比利时大奖赛 LED 电子排名塔
 //   3. La Source (T1)、Eau Rouge / Raidillon 红水弯坡顶大看台（居高临下俯瞰 S 弯）与发车主看台
 //   4. Kemmel 大直道与 Blanchimont 跨赛道广告天桥
 //   5. 弯道沙砾缓冲区 + 比利时红/黄/黑 TecPro 防撞墙与安全围网 + 高清赛事广告板 + 刹车牌 + 泛光灯塔与比利时三色旗阵
+import { plantCircuit } from "../forest.js";
+import { buildBarriers } from "../barriers.js";
+import { buildRidges } from "../ridges.js";
 import {
-  buildRealisticSpruceForest,
-  buildLowShrubs,
   buildGravelTraps,
-  buildTecProAndCatchFences,
   buildTrackSponsorBoards,
   buildTrackBrakeMarkers,
   buildTrackOverpassBridge,
@@ -21,12 +21,12 @@ import {
 export default {
   id: "spa",
   options: {
-    cloudCover: 0.48,     // 比利时阿登高地微阴多云天光
-    sunElevation: 28,
-    sunAzimuth: 38,
+    cloudCover: 0.84, sunElevation: 27, sunAzimuth: 14, fogRange: [14, 515], damp: true,
+    weather: { scale: 1.45, gray: 0.97, wind: 1.2, zenith: 0x728196, horizon: 0xacbdc6, glow: 0xc1cdd5, sun: 0xcad9ee },
+    customGuardrails: true,
     customGrandstands: true,
     customPit: true,
-    customTrees: true,    // 彻底关闭默认圆锥假树，使用三层叠塔真实阿登云杉密林
+    customTrees: true,
     customBoards: true,
     boardPalette: [0xd0342c, 0xf2f3f5, 0xf0b429, 0x1d9d74, 0x2f6db3],
   },
@@ -36,9 +36,6 @@ export default {
 
     // 1. 斯帕经典红屋顶 F1 维修区大楼（斯帕 +nor 朝外侧，因此维修区位于内侧 pitSide = -1）
     group.add(buildCircuitPitComplex(ctx, {
-      pitSide: -1,
-      sCenter: 45,
-      sScore: 6960,
       gpTitle: "BELGIAN GP",
       bodyColor: 0xdce1e8,
       roofColor: 0x991b1b,     // 斯帕极具辨识度的经典红顶维修区
@@ -81,7 +78,7 @@ export default {
     group.add(buildGravelTraps(ctx, "#c6b99f", 6.4));
 
     // 5. 比利时红/黄/黑三色 TecPro 防撞墙 + 安全围网立柱
-    group.add(buildTecProAndCatchFences(ctx, [0xc81d25, 0xfacc15, 0x1e222a], 6.8));
+    group.add(buildBarriers(ctx, [0xc81d25, 0xfacc15, 0x1e222a]));
 
     // 6. 高清赛事广告板
     group.add(buildTrackSponsorBoards(ctx, [
@@ -114,37 +111,10 @@ export default {
       { s: 1040, side: 1 }, { s: 1054, side: 1 }, { s: 1068, side: 1 },
     ], [0x14161a, 0xfacc15, 0xc81d25]));
 
-    // 9. 真实三层叠塔阿登森林（近路松林 + 远山深色云杉林，完全跟随 102m DEM 山地地形）
-    group.add(buildRealisticSpruceForest(ctx, {
-      offsetMin: 26,
-      offsetSpan: 150,
-      count: 680,
-      hMin: 9,
-      hSpan: 10,
-      step: 2,
-      keepProb: 0.72,
-      margin: 16,
-      palette: [0x1e4726, 0x28582f, 0x183a20, 0x326436, 0x224f2a],
-      seedShift: 0,
-    }));
-    group.add(buildRealisticSpruceForest(ctx, {
-      offsetMin: 185,
-      offsetSpan: 310,
-      count: 460,
-      hMin: 12,
-      hSpan: 13,
-      step: 3,
-      keepProb: 0.68,
-      margin: 22,
-      palette: [0x183920, 0x204728, 0x14301b, 0x28522d],
-      seedShift: 700,
-    }));
-    group.add(buildLowShrubs(ctx, {
-      offsetMin: 13,
-      offsetSpan: 45,
-      count: 260,
-      step: 5,
-      palette: [0x2d5a2b, 0x3d6d34, 0x4b6a30],
-    }));
+    plantCircuit(ctx, {
+      seed: 443, grass: [64,85,54], tint: 0xb2d2cc, pine: true,
+      spacing: 26, min: 42, spread: 138, count: 29, height: 20,
+    });
+    buildRidges(ctx, false);
   },
 };

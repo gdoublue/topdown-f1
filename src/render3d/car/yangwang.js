@@ -6,7 +6,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
-  sampleRearLampEmitters, createBrakeGlow, updateBrakeGlow, disposeBrakeGlow,
+  sampleRearLampEmitters, createBrakeGlow, disposeBrakeGlow,
 } from "./shared.js";
 
 export const id = "yangwang";
@@ -31,11 +31,7 @@ const TIRE_MAT = /Hub/i;
 // 灯光材质：MAT_Lights 同时用于头灯、尾灯与灯带，只能按网格位置区分车头/车尾
 const LIGHT_MAT = /Lights?/i;
 const DEFAULT_WHEEL_R = 0.33;
-const STEER_GAIN = 0.85;          // 与 F1 一致：car.steer(±0.55) × 0.85 ≈ 满舵 ±27°
-const STEER_SMOOTH = 18;          // 转向视觉插值速率（1/s）
 const BRAKE_GLOW = 11.5;          // 刹车时尾灯自发光强度（配合贴合灯带光核抵抗 ACES 压暗）
-const BRAKE_RISE = 24;            // LED 刹车灯点亮速率（1/s）
-const BRAKE_FALL = 11;            // 刹车灯余晖回落速率（1/s）
 
 let templatePromise = null;
 
@@ -274,15 +270,6 @@ export function sync(root, car, ctx) {
   root.rotation.x += u.dynRoll;
   root.rotation.z += u.dynPitch;
 
-  // 转向：绕轮毂中心的竖直轴（pivot.y），与 F1 同一增益并做轻度插值
-  const target = -(car.steer || 0) * STEER_GAIN;
-  u.steerVis = (u.steerVis || 0) + (target - (u.steerVis || 0)) * Math.min(1, dt * STEER_SMOOTH);
-  for (const p of u.steerNodes) p.rotation.y = u.steerVis;
-
-  // 尾灯：踩刹车时快速点亮炽白橙红灯芯，松刹车带余晖平滑回落
-  const glowTarget = ctx.braking ? 1 : 0;
-  const glowRate = glowTarget > (u.brakeGlow || 0) ? BRAKE_RISE : BRAKE_FALL;
-  u.brakeGlow = (u.brakeGlow || 0) + (glowTarget - (u.brakeGlow || 0)) * Math.min(1, dt * glowRate);
   if (u.brakeMats && u.brakeMats.length) {
     const g = u.brakeGlow;
     for (const m of u.brakeMats) {
@@ -290,7 +277,6 @@ export function sync(root, car, ctx) {
       m.emissiveIntensity = 0.55 + g * BRAKE_GLOW;
     }
   }
-  updateBrakeGlow(u.brakeGlowObj, u.brakeGlow, ctx.ghostA ?? 1);
 }
 
 /* 释放车模实例化出来的独立材质与尾灯辉光（共享模板、几何与贴图不释放） */

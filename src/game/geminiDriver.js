@@ -1,3 +1,4 @@
+import { yawLimit } from "../car/handling.js";
 // Gemini Driver：终极进化算法 Super Driver Pro
 // 含后向防追尾预判 + 非最佳路径智能超车博弈 + 曲率自适应三段前瞻 + 时间最优闭环刹车规划
 //
@@ -8,19 +9,17 @@ import { N, pts, nor, hw, curvS, isLinear, currentTrackId } from "../track/geome
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
-// 实时赛道数据（DS / lineX / lineY / rcurvS 在换赛道时会整体重建，import 绑定可拿到最新值）
-import { DS, lineX, lineY, rcurvS, wrapAngle, getSuperCornerCap } from "./ai.js";
+// 实时赛道数据（DS / lineX / lineY 在换赛道时会整体重建，import 绑定可拿到最新值）
+import { DS, lineX, lineY, wrapAngle, buildCarVTarget } from "./ai.js";
 // perf 视图 → 真 perf（玩家算法传入的是只读视图）
 import { perfAliasOf } from "./driverSandbox.js";
 
 // 本模块专属弯速表缓存（按 perf 对象 + 赛道 id 双键区分）。
-// 注意：不能复用 ai.js 里的 _superCornerCapCache —— 那张表存的是均匀 30m 窗口的弯速，
-// 而这里的 Apex-Release 表是非对称窗口（-2m ~ +10.5m）且做过出弯折损，混用会返回错误的限速表。
-const _apexCapCache = new Map();   // perf -> Map(trackId -> cap)
+let _apexCapCache = new WeakMap();   // perf -> Map(trackId -> cap)
 
 // 换赛道后由 ai.js 的 rebuildAITrack() 调用，清空缓存重建专属速度表
 export function resetApexCapCache() {
-  _apexCapCache.clear();
+  _apexCapCache = new WeakMap();
 }
 
 /* ================= 终极全向极限算法：Super Driver Apex-TrackOut =================
@@ -31,8 +30,11 @@ export function resetApexCapCache() {
    4. 全向 360° 车宽刚体光栅扫描：兼顾前后左右来车、三明治并排居中、后车防追尾 TTC 闪避与非最佳路径智能超车
 ================================================================================ */
 
-// 构建专属“过弯心即释放”的非对称极限速度表（取代原版前后 30m 对称锁死的 buildCarVTarget）
-// 同时导出给自动驾驶（玩家自定义算法）调用
+// 对外保持原有接口，所有底盘共用含横坡和坡度的限速计算。
+function earlyExit(perf) {
+  return !perf.chassis && (perf.latGrip ?? PHYS.latGrip) >= 25;
+}
+
 export function getApexReleaseCap(perf) {
   // 算法手里是 car.perf 的只读视图，归一化回真 perf，才能和引擎共用同一张表
   const key = perfAliasOf(perf);
@@ -41,50 +43,10 @@ export function getApexReleaseCap(perf) {
   let cap = byTrack.get(currentTrackId);
   if (cap) return cap;
 
-  const topSpeed = perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0];
-  const latGrip  = perf.latGrip ?? PHYS.latGrip;
-  const maxOmega = perf.maxOmega ?? PHYS.maxOmega;
-  const A_LAT    = latGrip * Math.min(1.0, 0.965 * (perf.cornerGripMult ?? 1)); // 压榨 96.5% 极限横向抓地力
-  cap = new Float32Array(N);
-
-  // 关键突破：后向仅看 2.0m（半个车身），前向看 10.5m（纯追踪转向提前量）
-  // 彻底消除原版 j = -30m 导致的“出弯后 30 米依然维持弯心最低限速”的顽疾！
-  const wBack  = Math.max(1, Math.round(2.0 / Math.max(0.1, DS)));
-  const wAhead = Math.max(1, Math.round(10.5 / Math.max(0.1, DS)));
-  const step15 = Math.max(1, Math.round(15.0 / Math.max(0.1, DS)));
-  const step55 = Math.max(1, Math.round(55.0 / Math.max(0.1, DS)));
-
-  for (let i = 0; i < N; i++) {
-    let k = 0;
-    for (let j = -wBack; j <= wAhead; j++) {
-      const c = Math.abs(rcurvS[(i + j + N) % N]);
-      if (c > k) k = c;
-    }
-
-    // 探测是否为“非连续弯道出弯段”：当前曲率正在减小，且前方 15~55m 无反向 S 弯
-    const cHere = rcurvS[i];
-    const absHere = Math.abs(cHere);
-    const absAhead = Math.abs(rcurvS[(i + step15) % N]);
-    let isIsolatedExit = absHere > 0.004 && absAhead < absHere * 0.88;
-    if (isIsolatedExit) {
-      const cSign = Math.sign(cHere);
-      for (let s = step15; s <= step55; s += 2) {
-        if (cSign * rcurvS[(i + s) % N] < -0.0055) {
-          isIsolatedExit = false; // 前方有反向连续弯道，不额外放宽出弯半径
-          break;
-        }
-      }
-    }
-
-    // 若为非连续弯道出弯，允许利用外抛走线（Track-Out）放大等效转弯半径，等效曲率打 0.86 折
-    if (isIsolatedExit) k *= 0.86;
-
-    const R = k > 1e-5 ? 1 / k : 1e6;
-    const vGrip = Math.sqrt(A_LAT * R);
-    const vOmega = k > 1e-5 ? maxOmega / k : Infinity;
-    cap[i] = Math.min(topSpeed, vGrip, vOmega);
-  }
-
+  // 重车预留转向和建压距离，方程式车在独立弯道更早释放限速。
+  cap = buildCarVTarget(perf, earlyExit(perf)
+    ? { gripFactor: 0.94, apexRelease: true, noBrakePlan: true }
+    : { gripFactor: 0.84, brakeFactor: 0.82 });
   byTrack.set(currentTrackId, cap);
   return cap;
 }
@@ -97,6 +59,7 @@ export function geminiDriver(car, out, dt, otherCars)
   const latGrip = perf.latGrip ?? PHYS.latGrip;
   const maxOmega = perf.maxOmega ?? PHYS.maxOmega;
   const cornerCap = getApexReleaseCap(perf);
+  const allowEarlyExit = earlyExit(perf);
 
   // 初始化状态变量
   if (car._cruiseStuck == null) {
@@ -421,7 +384,7 @@ export function geminiDriver(car, out, dt, otherCars)
 
   const dist = (Math.hypot(dxF, dyF) * wF + Math.hypot(dxM, dyM) * wM + Math.hypot(dxN, dyN) * wN) || 1;
   const kappa = 2 * Math.sin(alpha) / dist;
-  const omegaMax = Math.min(latGrip / Math.max(v, 1), maxOmega) * Math.min(1, v / 3);
+  const omegaMax = yawLimit(car, v, latGrip, maxOmega);
   let duty = clamp((v * kappa) / (omegaMax || 1), -1, 1);
 
   if (guardSteer !== 0) duty = clamp(duty + clamp(guardSteer, -0.30, 0.30), -1, 1);
@@ -441,21 +404,33 @@ export function geminiDriver(car, out, dt, otherCars)
   // 但如果是在非连续弯道出弯做 Track-Out 外抛，不仅不降速，反而给予 1.06 倍的出弯半径扩容加速增益！
   const deviationFromIdeal = Math.abs(carLatNow - (isIsolatedExit ? idealLatFar : baseLatIdx));
   let pathSpeedMult = 1.0;
-  if (isIsolatedExit && neighbors.length === 0) {
+  if (allowEarlyExit && isIsolatedExit && neighbors.length === 0) {
     pathSpeedMult = 1.0 + 0.06 * exitProgress; // 出弯外抛等效转弯半径更大，允许更高极速
   } else if (deviationFromIdeal > 0.9) {
     pathSpeedMult = clamp(1.0 - (deviationFromIdeal - 0.9) * curvHere * 1.35, 0.89, 1.0);
   }
 
-  let env1 = cornerCap[idx] * pathSpeedMult;
-  let env2 = cornerCap[idx] * pathSpeedMult;
+  // 并排行驶时为切线变化留出横向抓地余量，从入弯前就开始调整。
+  let traffic = 0;
+  for (const { geo } of neighbors) {
+    traffic = Math.max(traffic, clamp((32 - geo.distCenter) / 20, 0, 1));
+  }
+  const crowded = traffic > 0.5;
+  const topSpeed = perf.maxSpeed?.[0] ?? PHYS.maxSpeed[0];
+  function trafficCap(j) {
+    const cap = cornerCap[j];
+    // 直道极速保持不变，慢弯最多预留 10% 的速度余量。
+    return cap - traffic * 0.10 * Math.min(cap, topSpeed - cap);
+  }
+  let env1 = trafficCap(idx) * pathSpeedMult;
+  let env2 = env1;
   let aReq = 0;
 
   for (let s = 1; s <= scanSteps; s++) {
     const j = (idx + s) % N;
     const d = s * DS;
     const localMult = d < 35 ? pathSpeedMult : 1.0;
-    const cap = cornerCap[j] * localMult;
+    const cap = trafficCap(j) * localMult;
     if (cap < v) {
       const req = (v * v - cap * cap) / (2 * d);
       if (req > aReq) aReq = req;
@@ -498,13 +473,13 @@ export function geminiDriver(car, out, dt, otherCars)
   /* ---- 8. ★ 分档制动与过弯心提前全油门弹射 (Early Apex Full-Throttle Launch) ---- */
   const steerMag = Math.abs(out.steer);
   // 非连续弯道出弯时，提前参考前方 12m 处的释放速度作为油门上限！
-  const effectiveCap = isIsolatedExit
+  const effectiveCap = allowEarlyExit && isIsolatedExit && !crowded
       ? Math.max(cornerCap[idx], cornerCap[(idx + step12) % N]) * pathSpeedMult
-      : cornerCap[idx] * pathSpeedMult;
+      : trafficCap(idx) * pathSpeedMult;
 
   if (emergencyBrake) {
     out.brake = 2;
-  } else if (rearUrgentThreat && !directLeadCar && v < env2 * 1.04) {
+  } else if (rearUrgentThreat && !directLeadCar && !crowded && v < env2 * 1.04) {
     out.brake = v > env2 ? 1 : 0;
   } else if (aReq > lightCap * 1.02) {
     out.brake = 2;
@@ -519,7 +494,7 @@ export function geminiDriver(car, out, dt, otherCars)
   // ★ 极限制胜油门逻辑：
   if (emergencyBrake || squeezeBailout) {
     out.up = false;
-  } else if (isIsolatedExit && out.brake <= 1 && v < env2 && Math.abs(aF) < 0.32) {
+  } else if (allowEarlyExit && isIsolatedExit && !crowded && out.brake <= 1 && v < env2 && Math.abs(aF) < 0.32) {
     // ★ 非连续弯道已过弯心 + 车头对准出弯远点 (|aF| < 18°)：立刻松开残余轻刹，直接全油门外抛弹射！
     out.brake = 0;
     out.up = true;

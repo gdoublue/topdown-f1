@@ -323,7 +323,10 @@ function scheduleSave() {
 export function refreshLabels() {
   const btn = document.getElementById("autopilotOpenBtn");
   if (btn) {
-    btn.textContent = enabled ? "🤖 自动驾驶：已开启" : "🤖 自动驾驶：关闭";
+    const isMobilePill = btn.classList.contains("qqm-pill");
+    btn.textContent = isMobilePill
+      ? (enabled ? "🤖 智驾:开" : "🤖 智驾:关")
+      : (enabled ? "🤖 自动驾驶：已开启" : "🤖 自动驾驶：关闭");
     btn.classList.toggle("on", enabled);
   }
   const roomBtn = document.getElementById("roomAutopilotBtn");
@@ -584,6 +587,7 @@ export function initAutopilot() {
   }, true);
 
   document.getElementById("autopilotOpenBtn")?.addEventListener("click", openAutopilot);
+  window.addEventListener("lobbyremount", refreshLabels);
   refreshLabels();
 
   // 切换赛道后 pts/nor/hw/lineX 等被重建，必须重新注入

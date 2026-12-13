@@ -3,13 +3,13 @@
 //   1. 阿尔卑斯远景雪山环绕山脉（Styrian Alps Horizon）：连绵灰蓝山体与雪顶，撑起奥地利大奖赛震撼的高山环抱视野
 //   2. 赛道内场中央标志性巨型红牛雕塑纪念碑（Giant Red Bull Statue）
 //   3. 著名建筑地标 Voestalpine Wing 白色流线悬挑大飞翼 + 现代化红牛环维修区大楼 + 控制塔 + 奥地利大奖赛 LED 排名塔
-//   4. 施蒂利亚阿尔卑斯三层叠塔云杉 / 冷杉针叶密林（彻底替换默认圆锥树）+ 高山草甸灌木
+//   4. 施蒂利亚阿尔卑斯分层云杉 / 冷杉针叶密林（彻底替换默认圆锥树）+ 高山草甸灌木
 //   5. 宽阔沙砾缓冲区 + 红/银/蓝 TecPro 防撞墙、高清赛事广告板、刹车牌、泛光灯塔与奥地利红白红旗阵
+import { plantCircuit } from "../forest.js";
+import { buildBarriers } from "../barriers.js";
+import { buildRidges } from "../ridges.js";
 import {
-  buildRealisticSpruceForest,
-  buildLowShrubs,
   buildGravelTraps,
-  buildTecProAndCatchFences,
   buildTrackSponsorBoards,
   buildTrackBrakeMarkers,
   buildTrackOverpassBridge,
@@ -89,82 +89,21 @@ function buildRedBullMonument(ctx) {
   }
 
   group.add(bull);
+  (ctx.clearings ??= []).push({x:cx, z:cz, r:35});
   group.position.set(cx, gY, cz);
   group.rotation.y = 0.45;
   return group;
 }
 
-/* 施蒂利亚阿尔卑斯远景雪山环绕山脉（Styrian Alps Horizon） */
-function buildStyrianAlpsHorizon(ctx) {
-  const { THREE, pts, N, groundAt, hash01 } = ctx;
-  let cx = 0, cz = 0;
-  for (let i = 0; i < N; i++) { cx += pts[i].x; cz += pts[i].y; }
-  cx /= N; cz /= N;
-
-  const count = 44;
-  const rock = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(1, 1, 6),
-    new THREE.MeshLambertMaterial({ color: 0xffffff }),
-    count
-  );
-  const snow = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(1, 1, 6),
-    new THREE.MeshLambertMaterial({ color: 0xedf2f7 }),
-    count
-  );
-
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), s = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-  const rockCols = [
-    new THREE.Color(0x526375),
-    new THREE.Color(0x5d7082),
-    new THREE.Color(0x47596b),
-    new THREE.Color(0x66788a),
-  ];
-
-  for (let k = 0; k < count; k++) {
-    const r1 = hash01(k, 101);
-    const r2 = hash01(k, 107);
-    const r3 = hash01(k, 113);
-    const ang = (k / count) * Math.PI * 2 + (r1 - 0.5) * 0.1;
-    const dist = 1020 + r2 * 560;
-    const x = cx + Math.cos(ang) * dist;
-    const z = cz + Math.sin(ang) * dist;
-    const gY = groundAt ? groundAt(x, z) : 0;
-
-    const h = 155 + r1 * 185;
-    const rad = 165 + r3 * 135;
-    q.setFromAxisAngle(up, r3 * Math.PI * 2);
-
-    m.compose(v.set(x, gY + h * 0.48 - 8, z), q, s.set(rad, h, rad * (0.8 + r2 * 0.4)));
-    rock.setMatrixAt(k, m);
-    rock.setColorAt(k, rockCols[k % rockCols.length]);
-
-    // 顶部白雪覆盖山尖
-    const snowH = h * 0.34;
-    const snowR = rad * 0.35;
-    m.compose(v.set(x, gY + h * 0.81 - 8, z), q, s.set(snowR, snowH, snowR * (0.8 + r2 * 0.4)));
-    snow.setMatrixAt(k, m);
-  }
-  rock.instanceMatrix.needsUpdate = true;
-  if (rock.instanceColor) rock.instanceColor.needsUpdate = true;
-  snow.instanceMatrix.needsUpdate = true;
-  rock.frustumCulled = snow.frustumCulled = false;
-
-  const g = new THREE.Group();
-  g.add(rock, snow);
-  return g;
-}
-
 export default {
   id: "redbullring",
   options: {
-    cloudCover: 0.30,     // 奥地利施蒂利亚晴朗通透高山阳光
-    sunElevation: 38,
-    sunAzimuth: 50,
+    cloudCover: 0.36, sunElevation: 51, sunAzimuth: 129, fogRange: [67, 1390],
+    weather: { scale: 1.28, gray: 0, wind: 0.88, zenith: 0x427cbd, horizon: 0xb8d8ee, glow: 0xf5f5e6, sun: 0xfff4e0 },
+    customGuardrails: true,
     customGrandstands: true,
     customPit: true,
-    customTrees: true,    // 彻底关闭默认圆锥假树，使用阿尔卑斯三层云杉林 + 雪山环抱
+    customTrees: true,
     customBoards: true,
     boardPalette: [0xdc1e2e, 0xe2e8f0, 0x10254a, 0xfacc15, 0x168065],
   },
@@ -174,15 +113,12 @@ export default {
 
     // 1. 红牛环现代维修区大楼（含飞翼前卫屋顶 Voestalpine Wing 风格）+ 奥地利大奖赛 LED 排名塔
     group.add(buildCircuitPitComplex(ctx, {
-      pitSide: 1,
-      sCenter: 35,
-      sScore: 4280,
       gpTitle: "AUSTRIAN GP",
       bodyColor: 0xe6ebf2,
       roofColor: 0x10254a,     // 红牛深蓝
       accentColor: 0xdc1e2e,   // 红牛亮红
       headerBg: "#dc1e2e",
-      wingRoof: true,
+      wingRoof: "arc",
     }));
 
     // 2. 红牛环主看台 + T1 (Niki Lauda Kurve) + T3 山顶发夹弯大看台
@@ -218,14 +154,11 @@ export default {
     // 4. 赛道中央高地标志性巨型红牛雕塑纪念碑
     group.add(buildRedBullMonument(ctx));
 
-    // 5. 施蒂利亚阿尔卑斯远景雪山环绕山脉
-    group.add(buildStyrianAlpsHorizon(ctx));
-
     // 6. 宽阔阿尔卑斯浅灰沙砾缓冲区
     group.add(buildGravelTraps(ctx, "#c9c3b8", 6.4));
 
     // 7. 红/白/蓝 TecPro 防撞墙 + 安全围网
-    group.add(buildTecProAndCatchFences(ctx, [0xdc1e2e, 0xf4f6f9, 0x10254a], 6.8));
+    group.add(buildBarriers(ctx, [0xdc1e2e, 0xf4f6f9, 0x10254a]));
 
     // 8. 奥地利大奖赛高清广告板
     group.add(buildTrackSponsorBoards(ctx, [
@@ -256,27 +189,10 @@ export default {
       { s: 140, side: -1 }, { s: 153, side: -1 }, { s: 166, side: -1 },
     ], [0xdc1e2e, 0xf4f6f9, 0xdc1e2e]));
 
-    // 11. 施蒂利亚阿尔卑斯三层叠塔云杉 / 冷杉森林 + 山坡草甸灌木
-    group.add(buildRealisticSpruceForest(ctx, {
-      offsetMin: 24,
-      offsetSpan: 150,
-      count: 580,
-      hMin: 8.5,
-      hSpan: 9.5,
-      step: 2,
-      keepProb: 0.70,
-      margin: 16,
-      palette: [0x1c4627, 0x265630, 0x163920, 0x2f6336, 0x204d2b],
-      exclude: (x, z) => Math.hypot(x - 706, z - 477) < 42, // 留出中央红牛雕塑纪念碑广场
-      seedShift: 0,
-    }));
-    group.add(buildLowShrubs(ctx, {
-      offsetMin: 13,
-      offsetSpan: 42,
-      count: 200,
-      step: 5,
-      palette: [0x31642e, 0x427536, 0x285426],
-      exclude: (x, z) => Math.hypot(x - 706, z - 477) < 35,
-    }));
+    plantCircuit(ctx, {
+      seed: 681, grass: [92,111,56], tint: 0xe5ffeb, pine: true,
+      spacing: 38, min: 48, spread: 143, count: 18, height: 16,
+    });
+    buildRidges(ctx, true);
   },
 };

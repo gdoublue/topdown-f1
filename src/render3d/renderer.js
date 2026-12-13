@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { onTrackChange } from "../track/geometry.js";
 import { race } from "../game/race.js";
-import { buildTrackScene, createSky, setGantryLights, setMaxAnisotropy, updateSkyDome, SKY_HORIZON, skySystem } from "./track3d.js";
+import { buildTrackScene, createSky, setGantryLights, setMaxAnisotropy, updateSkyDome, updateTrackVisibility, SKY_HORIZON, skySystem } from "./track3d.js";
 import { createCarMesh, syncCarMesh, disposeCarMesh } from "./car/index.js";
 import { initEffects3D, updateEffects3D } from "./effects3d.js";
 import { init3DCamera, update3DCamera, cycleCameraMode, getCamera3DLabel, CAMERA_MODES, setTopPitchDeg, setTopYawDeg, useTopCameraMode } from "./camera3d.js";
@@ -17,6 +17,25 @@ let aiLine = null;
 let aiTargetRing = null;
 
 const carVisuals = new Map();   // car 对象 → THREE.Group
+
+// 按阴影纹素对齐光源的平移，避免跟车时轮廓在路面上抖动。
+const sunOffset = new THREE.Vector3(), across = new THREE.Vector3(), vertical = new THREE.Vector3();
+function followSun(x, y, z) {
+  sunOffset.copy(skySystem.getSunDirection()).multiplyScalar(240);
+  const center = sun.target.position.set(x, y, z);
+  if (renderer.shadowMap.enabled) {
+    const { camera, mapSize } = sun.shadow;
+    across.set(sunOffset.z, 0, -sunOffset.x).normalize();
+    vertical.crossVectors(sunOffset, across).normalize();
+    const dx = (camera.right - camera.left) / mapSize.x;
+    const dy = (camera.top - camera.bottom) / mapSize.y;
+    const u = center.dot(across), v = center.dot(vertical);
+    center.addScaledVector(across, Math.round(u / dx) * dx - u);
+    center.addScaledVector(vertical, Math.round(v / dy) * dy - v);
+  }
+  sun.position.copy(center).add(sunOffset);
+  sun.target.updateMatrixWorld();
+}
 
 export function init3D(canvas) {
   renderer = new THREE.WebGLRenderer({
@@ -61,7 +80,10 @@ export function init3D(canvas) {
   scene.add(aiTargetRing);
 
   // 赛道上下文任何切换（选赛道 / 在线下发 / 练习房）都自动重建 3D 场景
-  onTrackChange(() => buildTrackScene(scene));
+  onTrackChange(() => {
+    const track = buildTrackScene(scene);
+    track.traverse(updateSeatDetail);
+  });
 
   // 调试句柄（控制台：__r3d.scene / __r3d.camera）
   window.__r3d = {
@@ -80,11 +102,18 @@ export function resize3D(backingW, backingH) {
   camera.updateProjectionMatrix();
 }
 
-// 画质档位：低档关阴影（渲染负载大头），其余档位保持
+// 低画质仍保留实际台阶、楼梯和栏杆，只在贴近看台时绘制每张椅子。
+function updateSeatDetail(o) {
+  if (o.isLOD && o.userData.seatDetail) {
+    o.levels[1].distance = renderer.shadowMap.enabled ? o.userData.seatDetail : 18;
+  }
+}
+
 export function applyQuality3D(mode) {
   if (!renderer) return;
   renderer.shadowMap.enabled = mode !== "low";
   scene.traverse(o => {
+    updateSeatDetail(o);
     if (o.isMesh || o.isInstancedMesh) o.material && (o.material.needsUpdate = true);
   });
 }
@@ -124,6 +153,9 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
       carGroup.add(v);
     }
     syncCarMesh(v, car, dt);
+    // 保留整队尾灯与地面光斑，只给焦点车计算实时照明，低画质关闭点光。
+    const lamps = v.userData.brakeGlowObj?.lights;
+    if (lamps) for (const { light } of lamps) light.visible = renderer.shadowMap.enabled && car === focusCar;
   }
   if (carVisuals.size > seen.size) {
     for (const [car, v] of carVisuals) {
@@ -156,15 +188,10 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   // ---- 镜头（2D cam 已由主循环 updateCamera 推进） ----
   if (focusCar) {
     update3DCamera(focusCar, dt);
+    updateTrackVisibility(camera, focusCar);
     const ry = focusCar.roadY || 0;
     // 阴影光源严格沿太阳真实矢量方向入射，与天空中物理太阳圆盘位置 100% 同步
-    const sDir = skySystem ? skySystem.getSunDirection() : null;
-    const sx = sDir ? sDir.x * 240 : 130;
-    const sy = sDir ? sDir.y * 240 : 210;
-    const sz = sDir ? sDir.z * 240 : 75;
-    sun.position.set(focusCar.x + sx, ry + sy, focusCar.y + sz);
-    sun.target.position.set(focusCar.x, ry, focusCar.y);
-    sun.target.updateMatrixWorld();
+    followSun(focusCar.x, ry, focusCar.y);
     // 天穹跟随相机 XZ，并传入 dt 驱动程序化高空卷云微风漂移
     updateSkyDome(focusCar.x, focusCar.y, dt);
   }

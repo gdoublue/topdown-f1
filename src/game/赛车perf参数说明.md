@@ -14,8 +14,8 @@
 | 环节 | 代码位置 | 读到的字段 |
 | --- | --- | --- |
 | 纵向物理（油门 / 刹车 / 滑行） | `src/car/physics.js` `stepLongitudinal()` | `maxSpeed` `accelMult` `highSpeedAccel` `brakeMult` `powerKW` `massKg` `launchAccel` `naturalVmax` |
-| 转向物理（抓地极限转向 + 摩擦圆） | `src/car/physics.js` `stepCar()` | `latGrip` `maxOmega` `brakeMult` `steerRate` |
-| 内置 AI 弯速表（单机/在线的主力 AI 算法） | `src/game/geminiDriver.js` `getApexReleaseCap()` | `maxSpeed` `latGrip` `maxOmega` `cornerGripMult` |
+| 转向物理（轴距、抓地和摩擦圆） | `src/car/physics.js`、`src/car/handling.js` | `chassis` `latGrip` `maxOmega` `brakeMult` `steerRate` |
+| 内置 AI 弯速表（单机/在线的主力 AI 算法） | `src/game/geminiDriver.js` `getApexReleaseCap()` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` `cornerGripMult` |
 | 内置 AI 刹车规划 | `src/game/geminiDriver.js` | `brakeMult` |
 | `car.vTarget`（给玩家脚本 / 旧算法的目标速度表） | `src/game/ai.js` `buildCarVTarget()` | `maxSpeed` `latGrip` `maxOmega` `brakeMult` `cornerGripMult` |
 | 旧算法：`driveApexHunter` / `driveVectorPursuit` / `driveSmoothCruiser` 已不再用于正式车手；`superDriver` 现用于 vs 模式同队二号车（见 `secondSeatConfig()`） | `src/game/ai.js` | `superDriver` 读 `brakeMult` / `latGrip` / `maxOmega`；老旧算法读 `car.vTarget`（间接吃上表字段） |
@@ -27,14 +27,21 @@
 
 ---
 
+手动驾驶和联机自车使用相同的输入与积分路径。键盘按键经过速度相关的转向曲线，触屏踏板模式保留连续开度。转向响应、摩擦圆和弯道横坡共同决定实际航向变化。
+
+底盘参数保存在 `src/car/handling.js`。车轮转角 `wheelAngle` 以弧度表示，渲染时按内外轮位置分别计算阿克曼转角。`steer` 仍按 ±0.55 的量程提供给仪表与车身动画。胎印和车身贴地采样共用轮心坐标，刹车灯与制动声共用 `brakeLoad()`。
+
+`src/track/surface.js` 给出路面编号。0 为赛道，1 为路肩，2 为草地，3 为铺装缓冲区。后两者均可触发越界提示。上海缓冲区的宽度和渲染使用同一个 `shanghaiEdge()` 函数。物理按车身中心采样，四轮贴地用于显示。
+
 ## 2. 字段速查
 
 | 字段 | 单位 | 缺省 | 作用 | 备注 |
 | --- | --- | --- | --- | --- |
-| `maxSpeed` | m/s ×3 | `PHYS.maxSpeed` | `[沥青, 路肩, 草地]` 三档极速，物理上作为**硬上限** | 显示换算 ×3.6 = km/h |
+| `chassis` | 枚举 | 方程式 | `roadEV`、`sportEV`、`truck` 对应两台电车和越野车 | 轮位按游戏模型标定，影响转向上限和横摆响应 |
+| `maxSpeed` | m/s ×3 | `PHYS.maxSpeed` | `[沥青, 路肩, 草地]` 三档极速，超速后逐步减速。铺装缓冲区沿用沥青档并增加阻力 | 显示换算 ×3.6 = km/h |
 | `latGrip` | m/s² | 45 | 最大侧向加速度。过弯极限 `v = √(latGrip × R)` | ÷9.81 = g |
-| `maxOmega` | rad/s | 3.4 | 低速转向角速度上限（发卡弯不甩头） | 同时进 AI 弯速表 |
-| `steerRate` | 1/s | 11 | 方向盘平滑逼近速率 → `car.steer` | **只影响视觉前轮转角 / 轮胎印 / 音效判定，不改行驶轨迹** |
+| `maxOmega` | rad/s | 3.4 | 横摆角速度上限，同时调节最大转角 | 同时进 AI 弯速表 |
+| `steerRate` | 1/s | 11 | 调整打舵、回正及反打响应 | 影响实际行驶轨迹 |
 | `accelMult` | × | 1.0 | 燃油车加速曲线整体倍率（`PHYS.accelCurve × accelMult`） | **电车（有 `powerKW`）不读它，也就不用填** |
 | `highSpeedAccel` | × | 1.0 | 超过曲线末速（100 m/s）后的推力倍率 | 配置表不填，调校面板可改 |
 | `brakeMult` | × | 1.0 | 满刹减速度 = `PHYS.brake × brakeMult` | 同时参与摩擦圆归一与 AI 刹车规划 |
@@ -66,12 +73,8 @@
 
 ### 4.1 `vtGripFactor` / `vtBrakeFactor`（原 6 台车填过，已删除）
 
-- 只被 `buildCarVTarget()` 读取，仅用于生成 `car.vTarget`。
-- 7 台车的 `driver` 现在全是 `geminiDriver`，它的弯速表来自 `getApexReleaseCap()`
-  （固定 `0.965 × cornerGripMult`），也从不读 `car.vTarget`；唯一读 `car.vTarget` 的旧算法
-  已无人引用。
-- 即对驾驶行为与圈速零影响，已从配置表和 `buildCarVTarget()` 中移除，抓地/刹车规划系数改为代码内固定值
-  （`gripFactor ?? 0.78`、`brakeFactor ?? 0.58`）。
+- 这两个字段已移除。主力 AI 通过 `getApexReleaseCap()` 复用 `buildCarVTarget()`，方程式车在抓地足够时使用 0.94 的抓地系数并提前开油。重车和低抓地车使用 0.84 的抓地系数和 0.82 的制动系数，提前规划制动距离。
+- 通用速度表 `car.vTarget` 默认使用 0.78 和 0.58，供旧算法、玩家脚本和冲线后的巡航使用。
 
 ### 4.2 电车（SU8 Ultra / U9X）的 `accelMult`（已删除）
 

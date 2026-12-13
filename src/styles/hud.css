@@ -593,6 +593,23 @@ body.ai-mode #help { bottom: 104px; }
 }
 
 /* 冲出正常路线提示 */
+.pit-notice {
+  position: absolute;
+  z-index: 12;
+  bottom: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 15px;
+  background: rgba(9, 21, 31, .92);
+  border-left: 4px solid #ffbd34;
+  color: #fff;
+  font-size: clamp(11px, 1vw, 14px);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.pit-notice:empty { display: none; }
 .off-track-warn {
   position: absolute;
   left: 50%;

@@ -47,6 +47,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uGround;
   uniform float uTime;
   uniform float uCloudCover;
+  uniform vec4 uWeather;
 
   // 硬件加速双线性纹理采样 FBM 噪声函数（性能极高，平滑自然）
   float n2(vec2 p) {
@@ -95,6 +96,38 @@ const FRAGMENT_SHADER = /* glsl */ `
     float mu = dot(d, uSunDir);
     float s = max(mu, 0.0);
     float ts = skyToSun(d);
+
+    // 天气预设改变云底高度与风速，同时保持天光和车漆反射同色。
+    if (uWeather.x > 0.0) {
+      vec2 wind = vec2(-0.007, 0.003) * uTime;
+      vec2 sunDir2D = normalize(uSunDir.xz + vec2(1e-5));
+      float sunDisk = smoothstep(0.99988, 0.99997, mu);
+      float gray = uWeather.y;
+      float dusk = uWeather.z;
+      vec3 horizon = mix(uHorAway, uHor, pow(ts, 3.0));
+      vec3 sky = mix(horizon, uZen, pow(smoothstep(0.0, 0.67, h), 0.48));
+      vec2 uv = d.xz / (0.085 + h) * uWeather.x + wind * uWeather.w;
+      float top = fbm5(uv);
+      float shape = 0.68 * top + 0.32 * fbm3(uv * 4.8 + vec2(8.0));
+      float threshold = 0.69 - uCloudCover * 0.46;
+      float coverage = smoothstep(threshold - 0.055, threshold + 0.08, shape)
+        * smoothstep(0.004, 0.16, h);
+      float lit = clamp(0.55 + (top - fbm3(uv + sunDir2D * 0.24)) * 2.5, 0.0, 1.0);
+      float depth = smoothstep(threshold, threshold + 0.24, shape);
+      vec3 shadow = mix(vec3(0.52, 0.60, 0.70), vec3(0.19, 0.235, 0.28), gray);
+      shadow = mix(shadow, vec3(0.20, 0.18, 0.30), dusk);
+      vec3 topColor = mix(vec3(1.0), vec3(0.62, 0.66, 0.71), gray);
+      topColor = mix(topColor, vec3(1.0, 0.60, 0.43), dusk);
+      vec3 cloud = mix(shadow, topColor, clamp(0.50 + 0.32 * lit - 0.61 * depth, 0.0, 1.0));
+      float direct = (1.0 - gray) * (1.0 - 0.94 * coverage);
+      vec3 col = mix(sky, cloud, coverage);
+      col += uSunCol * (direct * (0.24 * pow(s, 9.0) + pow(s, 90.0) + 4.5 * pow(s, 980.0))
+        + sunDisk * 58.0 * direct * direct);
+      col = mix(horizon, col, smoothstep(-0.06, 0.065, d.y));
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+      return;
+    }
 
     // 1. 基础晴空瑞利大气散射渐变
     vec3 hc = calcHorizonColor(d);
@@ -219,6 +252,7 @@ export class ProceduralSkySystem {
       uGround: { value: this.groundColor },
       uTime: { value: 0 },
       uCloudCover: { value: this.cloudCover },
+      uWeather: { value: new THREE.Vector4(0, 0, 0, 1) },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -263,7 +297,7 @@ export class ProceduralSkySystem {
     this.scene.fog = this.fog;
 
     this.updateSunMath();
-    this.updateEnvironmentMap();
+    // 赛道应用完云量与太阳角度后再烘焙环境贴图。
   }
 
   setCloudCover(v) {
@@ -275,27 +309,33 @@ export class ProceduralSkySystem {
 
   updateEnvironmentMap() {
     if (!this.renderer) return;
+    const key = [this.elevationDeg, this.azimuthDeg, this.cloudCover, JSON.stringify(this.weather)].join("/");
+    if (key === this.environmentKey) return;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
     try {
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
       const envScene = new THREE.Scene();
       const envDome = new THREE.Mesh(this.dome.geometry, this.dome.material);
       envScene.add(envDome);
-      if (this.scene.environment && this.scene.environment.dispose) {
-        this.scene.environment.dispose();
-      }
-      this.scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+      const next = pmrem.fromScene(envScene, 0.04);
+      this.environmentTarget?.dispose();
+      this.environmentTarget = next;
+      this.environmentKey = key;
+      this.scene.environment = next.texture;
       this.scene.environmentIntensity = 0.65;
       envScene.remove(envDome);
-      pmrem.dispose();
     } catch (e) {
       console.warn("[sky] PMREM 烘焙环境贴图跳过:", e);
+    } finally {
+      pmrem.dispose();
     }
   }
 
-  setSunPosition(elevationDeg, azimuthDeg) {
+  setSunPosition(elevationDeg, azimuthDeg, weather = {}) {
+    this.weather = weather;
     this.elevationDeg = elevationDeg;
     this.azimuthDeg = azimuthDeg;
     this.updateSunMath();
+    this.updateEnvironmentMap();
   }
 
   updateSunMath() {
@@ -327,6 +367,16 @@ export class ProceduralSkySystem {
       this.sunLight.intensity = 3.2 + t * 0.3;
     }
 
+    const { scale = 0, gray = 0, dusk = 0, wind = 1, zenith, horizon, glow, sun } = this.weather ?? {};
+    this.uniforms.uWeather.value.set(scale, gray, dusk, wind);
+    if (zenith) this.zenithColor.set(zenith);
+    if (horizon) this.horizonAwayColor.set(horizon);
+    if (glow) this.horizonColor.set(glow);
+    if (sun) this.sunColor.set(sun);
+    this.sunLight.intensity *= (1 - 0.86 * gray) * (1 - 0.74 * dusk);
+    this.sunLight.shadow.intensity = 0.82 - gray * 0.48 - dusk * 0.32;
+    this.hemiLight.intensity = 1.15 + gray * 0.75 + dusk * 0.55;
+
     this.uniforms.uSunDir.value.copy(this.sunDir);
     this.uniforms.uSunCol.value.copy(this.sunColor);
     this.uniforms.uZen.value.copy(this.zenithColor);
@@ -345,6 +395,7 @@ export class ProceduralSkySystem {
       this.hemiLight.groundColor.setRGB(0.24, 0.28, 0.22);
       
     }
+    if (dusk) this.hemiLight.color.set(0xb7c9f5);
     this.fog.color.copy(this.horizonAwayColor);
   }
 
@@ -369,6 +420,9 @@ export class ProceduralSkySystem {
     this.scene.remove(this.sunLight.target);
     this.scene.remove(this.hemiLight);
     
+    if (this.scene.environment === this.environmentTarget?.texture) this.scene.environment = null;
+    this.environmentTarget?.dispose();
+    this.sunLight.shadow.dispose();
     this.dome.geometry.dispose();
     this.dome.material.dispose();
     this.noiseTex.dispose();

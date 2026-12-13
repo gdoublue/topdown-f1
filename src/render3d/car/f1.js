@@ -1,3 +1,4 @@
+import { FORMULA } from "../../car/handling.js";
 // F1 赛车 3D 视觉体：2024–2026 地面效应赛车架构，全部程序化曲面放样 + 翼型几何（零外部资源）。
 // 车头朝局部 +x；挂载到场景时 rotation.y = -car.angle（2D 画布角度 → three 坐标）。
 // 车身几何与 2D 物理包围盒一致（长 5.6m / 宽 2.0m）；轮位与 physics.js 落印坐标严格对齐，
@@ -12,10 +13,9 @@ import {
 
 export const id = "f1";
 
-const WHEEL_R_F = 0.33, WHEEL_R_R = 0.36;
-const WHEEL_FRONT_X = 1.75, WHEEL_REAR_X = -1.75;
-const WHEEL_FRONT_Z = 0.77, WHEEL_REAR_Z = 0.79;
-const WHEEL_FRONT_W = 0.31, WHEEL_REAR_W = 0.42;
+const WHEEL_R_F = 0.357, WHEEL_R_R = 0.36;
+const { frontX: WHEEL_FRONT_X, rearX: WHEEL_REAR_X, frontZ: WHEEL_FRONT_Z, rearZ: WHEEL_REAR_Z,
+  frontW: WHEEL_FRONT_W, rearW: WHEEL_REAR_W } = FORMULA;
 
 /* ================= 车轮与轮胎专用高精细几何 ================= */
 
@@ -368,9 +368,9 @@ function f1PartGeometry() {
   /* ---- 2. 引擎盖高耸背脊 + 进气空箱（Airbox / Roll Hoop）+ T-Cam + 鲨鱼鳍 + 排气系统 ---- */
   {
     const airboxStations = [
-      [0.26, 0.50, 0.775, 0.145, 0.115, 0.55, 1.08],
-      [0.02, 0.51, 0.785, 0.160, 0.105, 0.52, 1.08],
-      [-0.45, 0.48, 0.685, 0.140, 0.068, 0.48, 1.05],
+      [0.26, 0.50, 0.915, 0.145, 0.115, 0.55, 1.08],
+      [0.02, 0.51, 0.925, 0.160, 0.105, 0.52, 1.08],
+      [-0.45, 0.48, 0.755, 0.140, 0.068, 0.48, 1.05],
       [-1.05, 0.43, 0.555, 0.115, 0.042, 0.45, 1.04],
       [-1.70, 0.37, 0.455, 0.085, 0.028, 0.45, 1.02],
       [-2.25, 0.33, 0.395, 0.062, 0.022, 0.45, 1.00],
@@ -379,8 +379,8 @@ function f1PartGeometry() {
     push("livery", loftRings(abRings, true, true, true));
 
     // 空箱进气口深色内腔 + 中央防滚架竖直分流肋片
-    box("carbon", 0.08, 0.18, 0.16, 0.25, 0.655, 0, 0, 0, -0.08);
-    box("livery", 0.09, 0.17, 0.016, 0.255, 0.655, 0, 0, 0, -0.08);
+    box("carbon", 0.08, 0.18, 0.16, 0.25, 0.797, 0, 0, 0, -0.08);
+    box("livery", 0.09, 0.17, 0.016, 0.255, 0.797, 0, 0, 0, -0.08);
 
     // 鲨鱼鳍导流板（Shark Fin）+ 顶缘车队拉花饰边
     const finShape = new THREE.Shape();
@@ -396,12 +396,12 @@ function f1PartGeometry() {
     rod("accent", -0.19, 0.775, 0, -1.95, 0.648, 0, 0.010);
 
     // F1 标志性 T 字车载摄像机（T-Cam）
-    box("carbon", 0.09, 0.055, 0.022, 0.14, 0.815, 0, 0, 0, -0.15);
-    box("carbon", 0.075, 0.024, 0.28, 0.15, 0.848, 0);
+    box("carbon", 0.09, 0.055, 0.022, 0.14, 0.955, 0, 0, 0, -0.15);
+    box("carbon", 0.075, 0.024, 0.28, 0.15, 0.988, 0);
     for (const sgn of [-1, 1]) {
       const camPod = new THREE.CylinderGeometry(0.016, 0.016, 0.095, 10);
       camPod.rotateZ(Math.PI / 2);
-      push("accent", camPod, 0.16, 0.848, sgn * 0.13);
+      push("accent", camPod, 0.16, 0.988, sgn * 0.13);
     }
 
     // 中央大口径排气管 + 内部黑腔 + 左右双废气门尾管（Wastegate Pipes）
@@ -447,6 +447,12 @@ function f1PartGeometry() {
     push("livery", loftRings(spRings, true, true, true));
 
     // 侧箱侧面涂装色块（还原 2D 涂装的 side 撞色侧板与腰线）
+    // 沿侧箱肩线拉出双色包边，随进气口向后收束。
+    for (let k = 1; k < spStations.length; k++) {
+      const [x, , z, , , , , y] = spStations[k];
+      const [px, , pz, , , , , py] = spStations[k - 1];
+      rod("accent", px, py - 0.012, sgn * pz, x, y - 0.012, sgn * z, 0.009);
+    }
     const sideAccentRings = spStations.slice(0, 5).map(([x, , zt, zm, zb, yb, ym, yt]) => {
       const ring = [
         [x, yt - 0.022, sgn * (zt + 0.004)],
@@ -458,6 +464,20 @@ function f1PartGeometry() {
     });
     push("dark", loftRings(sideAccentRings, true, true, true));
 
+    // 下切区碳纤维面板和随截面变化的窄腰线。
+    const undercut = spStations.slice(1).map(([x, , , zm, zb, yb, ym]) => {
+      const mid = (zm + zb) * 0.52;
+      return [
+        [x, ym, sgn * (zm + 0.008)],
+        [x, yb + (ym - yb) * 0.35, sgn * (mid + 0.008)],
+        [x, yb, sgn * (zb + 0.006)],
+        [x, yb + 0.025, sgn * (zb - 0.03)],
+      ];
+    });
+    push("carbon", loftRings(undercut, true, true, true));
+    for (let k = 1; k < undercut.length; k++) {
+      rod("metal", ...undercut[k - 1][0], ...undercut[k][0], 0.005);
+    }
     // 侧箱进气口深色内腔 + 内部倾斜铝制散热器芯
     box("carbon", 0.09, 0.19, 0.31, 1.055, 0.375, sgn * 0.43);
     box("metal", 0.04, 0.16, 0.26, 0.99, 0.37, sgn * 0.43, 0, sgn * 0.18, -0.25);
@@ -472,7 +492,7 @@ function f1PartGeometry() {
     // 侧箱顶部 6 道鲨鱼鳃散热百叶窗（Cooling Louvers）
     for (let k = 0; k < 6; k++) {
       const lx = 0.35 - k * 0.14;
-      const ly = 0.468 - k * 0.011;
+      const ly = 0.497 - k * 0.0105;
       const lz = sgn * (0.37 - k * 0.012);
       box("carbon", 0.045, 0.016, 0.13, lx, ly, lz, 0, -sgn * 0.15, -0.28);
     }
@@ -701,7 +721,7 @@ function f1PartGeometry() {
     }, 24, 14));
 
     // 2) DRS 可调上翼片
-    push("accent", buildSweptAirfoil(v => {
+    push("carbon", buildSweptAirfoil(v => {
       const av = Math.abs(v);
       const spoon = 0.016 * Math.pow(av, 1.5);
       return {
@@ -710,11 +730,23 @@ function f1PartGeometry() {
         z: v * 0.592,
         chord: 0.22,
         thick: 0.11,
-        angle: -0.32,
+        angle: -0.47,
         camber: 0.08,
       };
     }, 22, 12));
 
+    // 上翼片的后缘、铰点与两端弧形过渡肩。
+    for (const sign of [-1, 1]) {
+      rod("livery", -2.648, 0.935, 0, -2.648, 0.951, sign * 0.59, 0.009);
+      rod("metal", -2.56, 0.89, sign * 0.566, -2.56, 0.89, sign * 0.62, 0.016);
+      const shoulder = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-2.27, 0.86, sign * 0.602),
+        new THREE.Vector3(-2.34, 0.935, sign * 0.595),
+        new THREE.Vector3(-2.48, 0.945, sign * 0.568),
+        new THREE.Vector3(-2.64, 0.947, sign * 0.54),
+      ]);
+      push("livery", new THREE.TubeGeometry(shoulder, 12, 0.018, 8));
+    }
     // 3) 中央 DRS 作动器整流罩 + 过顶式鹅颈刀锋支架（侧视流线轮廓挤出，精准贴合车尾与主翼上表面）
     box("carbon", 0.14, 0.058, 0.042, -2.46, 0.835, 0, 0, 0, -0.18);
     {
@@ -795,7 +827,7 @@ function f1PartGeometry() {
 
   /* ---- 9. 鼻锥曲面车号贴片（精确贴合 3D 放样鼻锥上表面） ---- */
   const numberGeo = (() => {
-    const g = new THREE.PlaneGeometry(0.46, 0.24, 14, 8);
+    const g = new THREE.PlaneGeometry(0.215, 0.30, 14, 8);
     g.rotateZ(Math.PI / 2);
     g.rotateX(-Math.PI / 2);
     const pos = g.attributes.position;
@@ -813,11 +845,21 @@ function f1PartGeometry() {
     return g;
   })();
 
+  // 合并器会丢弃原始 UV，按车体实际尺寸重新投影碳纤维斜纹。
+  const carbonGeo = mergeBucket(B.carbon);
+  const { position, normal } = carbonGeo.attributes;
+  const weaveUV = [];
+  for (let i = 0; i < position.count; i++) {
+    const u = Math.abs(normal.getX(i)) > 0.7 ? position.getY(i) : position.getX(i);
+    const v = Math.abs(normal.getZ(i)) > 0.7 ? position.getY(i) : position.getZ(i);
+    weaveUV.push(u + v, v - u);
+  }
+  carbonGeo.setAttribute("uv", new THREE.Float32BufferAttribute(weaveUV, 2));
   f1GeoCache = {
     livery: mergeBucket(B.livery),
     dark: mergeBucket(B.dark),
     accent: mergeBucket(B.accent),
-    carbon: mergeBucket(B.carbon),
+    carbon: carbonGeo,
     susp: mergeBucket(B.susp),
     metal: mergeBucket(B.metal),
     number: numberGeo,
@@ -943,7 +985,7 @@ function carbonWeaveTexture() {
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(16, 16);
+  tex.repeat.set(6, 6);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -977,8 +1019,8 @@ export function create(car) {
 
   // 赛车级清漆 PBR 材质（高光清漆层 + 金属漆颗粒感 + 碳纤维编织纹）
   const livery = new THREE.MeshPhysicalMaterial({
-    color: baseColor, metalness: 0.46, roughness: 0.24,
-    clearcoat: 0.88, clearcoatRoughness: 0.12,
+    color: baseColor, metalness: 0.26, roughness: 0.29, envMapIntensity: 0.36,
+    clearcoat: 0.56, clearcoatRoughness: 0.16,
   });
   const liveryDark = new THREE.MeshPhysicalMaterial({
     color: darkColor, metalness: 0.42, roughness: 0.32,
@@ -989,7 +1031,7 @@ export function create(car) {
     clearcoat: 0.80, clearcoatRoughness: 0.14,
   });
   const carbon = new THREE.MeshStandardMaterial({
-    color: 0xffffff, map: F1_TEX.carbonWeave, metalness: 0.32, roughness: 0.48,
+    color: 0xe3e4e6, map: F1_TEX.carbonWeave, metalness: 0.22, roughness: 0.62, envMapIntensity: 0.3,
   });
   const suspMat = new THREE.MeshStandardMaterial({
     color: 0x22262e, metalness: 0.55, roughness: 0.36,
@@ -1020,7 +1062,7 @@ export function create(car) {
 
   const bodyMesh = (g, mat, parent = chassis) => {
     const m = new THREE.Mesh(g, mat);
-    m.castShadow = true;
+    m.castShadow = m.receiveShadow = true;
     parent.add(m);
     return m;
   };
@@ -1036,13 +1078,16 @@ export function create(car) {
     color: helmetColor, metalness: 0.25, roughness: 0.22, clearcoat: 0.9, clearcoatRoughness: 0.1,
   });
   const visorMat = new THREE.MeshPhysicalMaterial({
-    color: 0x101520, emissive: accentColor, emissiveIntensity: 0.22,
+    color: 0x101520, emissive: 0x113763, emissiveIntensity: 0.24,
     metalness: 0.95, roughness: 0.06, clearcoat: 1.0,
   });
   const headGroup = new THREE.Group();
-  headGroup.position.set(0.50, 0.605, 0);
+  headGroup.position.set(0.50, 0.665, 0);
   bodyMesh(G.helmet, helmetMat, headGroup);
   bodyMesh(G.visor, visorMat, headGroup);
+  const brow = bodyMesh(new THREE.TorusGeometry(0.142, 0.009, 6, 36), carbon, headGroup);
+  brow.rotation.x = Math.PI / 2;
+  brow.position.y = 0.049;
   chassis.add(headGroup);
 
   // F1 蝴蝶形方向盘（放入可随转向旋转的 steerWheelGroup）
@@ -1080,17 +1125,17 @@ export function create(car) {
     {
       pos: new THREE.Vector3(-2.665, 0.245, 0),
       size: 0.30, coreSize: 0.15, aspectX: 0.92, aspectY: 1.32,
-      hasBeam: true, beamRadius: 0.085, beamLength: 0.46,
+
     },
     {
       pos: new THREE.Vector3(-2.740, 0.795, -0.602),
       size: 0.24, coreSize: 0.11, aspectX: 0.52, aspectY: 1.95,
-      hasBeam: true, beamRadius: 0.058, beamLength: 0.34,
+
     },
     {
       pos: new THREE.Vector3(-2.740, 0.795, 0.602),
       size: 0.24, coreSize: 0.11, aspectX: 0.52, aspectY: 1.95,
-      hasBeam: true, beamRadius: 0.058, beamLength: 0.34,
+
     },
   ], {
     color: 0xff240c,
@@ -1122,13 +1167,13 @@ export function create(car) {
   const aoMat = new THREE.MeshBasicMaterial({
     map: F1_TEX.contactShadow,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.98,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  aoMat.userData.baseAlpha = 0.85;
+  aoMat.userData.baseAlpha = 0.98;
   const aoShadow = new THREE.Mesh(F1_TEX.contactShadowGeo, aoMat);
   aoShadow.position.y = 0.005;
   aoShadow.renderOrder = 1;
@@ -1138,13 +1183,14 @@ export function create(car) {
   const numMat = new THREE.MeshBasicMaterial({
     map: numberTexture(car.number ?? (liv && liv.num) ?? 1, numColorStr),
     transparent: true,
+    alphaTest: 0.35,
     side: THREE.FrontSide,
   });
   chassis.add(new THREE.Mesh(geo.number, numMat));
-  const finNumGeo = new THREE.PlaneGeometry(0.11, 0.16);
+  const finNumGeo = new THREE.PlaneGeometry(0.23, 0.26);
   for (const sgn of [1, -1]) {
     const finPlate = new THREE.Mesh(finNumGeo, numMat);
-    finPlate.position.set(-1.18, 0.645, sgn * 0.013);
+    finPlate.position.set(-1.18, 0.588, sgn * 0.013);
     if (sgn < 0) finPlate.rotation.y = Math.PI;
     chassis.add(finPlate);
   }
@@ -1217,6 +1263,7 @@ export function create(car) {
 
   root.userData = {
     wheels,
+    wheelR: WHEEL_R_R,
     brakeMat,
     brakeCoreMat,
     brakeGlowObj,
@@ -1246,9 +1293,11 @@ export function sync(root, car, ctx) {
   const { spd, surf, kerbRumble, ghostA, braking } = ctx;
   // F1 碳陶刹车盘热辐射发光（重刹时升温发亮橙红光，松刹后随气流冷却）
   if (u.discMat) {
-    const targetHeat = (braking && spd > 8) ? 1 : 0;
-    const rate = targetHeat > u.brakeHeat ? 7.5 : 3.2;
-    u.brakeHeat += (targetHeat - u.brakeHeat) * Math.min(1, dt * rate);
+    // 相对热量由制动力与车速的乘积累积，随气流冷却。
+    const load = ctx.brakeLoad * spd / 48;
+    const cooling = 0.23 + spd * 0.006;
+    const rate = load + cooling;
+    u.brakeHeat += (load / rate - u.brakeHeat) * -Math.expm1(-dt * rate);
     u.discMat.emissive.setRGB(u.brakeHeat * 1.0, u.brakeHeat * 0.22, u.brakeHeat * 0.02);
     u.discMat.emissiveIntensity = u.brakeHeat * 2.4;
   }

@@ -1,3 +1,4 @@
+import { TRUCK as TRUCK_CHASSIS } from "../../car/handling.js";
 // 越野卡车 TRAIL RIG（livery === "offroad"）：梯形大梁、方盒子车身、防滚架、车顶灯排、
 // 涉水喉、备胎、螺旋弹簧与大块花纹越野胎（零外部资源）。
 // 坐标沿用项目约定：x 向前（+2.7 车头）、y 向上、z 向右（车身右侧）；
@@ -12,9 +13,7 @@ export const id = "offroad";
 
 const TRUCK = {
   wheelRF: 0.42, wheelRR: 0.44,
-  frontX: 1.75, rearX: -1.75,
-  frontZ: 0.82, rearZ: 0.84,
-  frontW: 0.34, rearW: 0.36,
+  ...TRUCK_CHASSIS,
 };
 
 
@@ -286,17 +285,17 @@ function createTruckMesh(car) {
     {
       pos: new THREE.Vector3(-2.378, 0.96, -0.713),
       size: 0.38, coreSize: 0.19, aspectX: 1.38, aspectY: 0.95,
-      hasBeam: true, beamRadius: 0.12, beamLength: 0.52,
+
     },
     {
       pos: new THREE.Vector3(-2.378, 0.96, 0.713),
       size: 0.38, coreSize: 0.19, aspectX: 1.38, aspectY: 0.95,
-      hasBeam: true, beamRadius: 0.12, beamLength: 0.52,
+
     },
     {
       pos: new THREE.Vector3(0.118, 1.545, 0),
       size: 0.24, coreSize: 0.11, aspectX: 1.85, aspectY: 0.48,
-      hasBeam: false,
+
     },
   ], {
     color: 0xff260c,

@@ -4,7 +4,19 @@
 // 本赛道使用 OSM 真实几何 + 公开资料重建的真实高程剖面，不走解析式起伏。
 import { SHANGHAI_CTRL, SHANGHAI_ELEV } from "../shanghaiData.js";
 
+// 同一条边界同时控制缓冲区铺装、护墙退距与物理路面。
+export function shanghaiEdge(distance, length, halfWidth, curvature, side) {
+  const s = distance > length - 220 ? distance - length : distance;
+  const main = Math.max(0, Math.min(1, (s + 220) / 70, (330 - s) / 80));
+  const t = Math.max(0, Math.min(1, (-side * curvature - 0.001) / 0.009));
+  const bend = t * t * (3 - 2 * t);
+  const dist = (1 - main) * (halfWidth + 6.5 + bend * 9) + main * (side === 1 ? 9.3 : 12.6);
+  const width = (1 - main) * (2 + bend * 8) + main * (dist - halfWidth + 0.14);
+  return { main, bend, dist, width };
+}
+
 export default {
+  edgeProfile: shanghaiEdge,
   id: "shanghai",
   name: "上海国际赛车场",
   nameEn: "Shanghai International Circuit",

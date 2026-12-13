@@ -6,19 +6,15 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import {
-  sampleRearLampEmitters, createBrakeGlow, updateBrakeGlow, disposeBrakeGlow,
+  sampleRearLampEmitters, createBrakeGlow, disposeBrakeGlow,
 } from "./shared.js";
 
 export const id = "su7";
 
 const DEFAULT_WHEEL_R = 0.3;
-const STEER_GAIN = 0.72;      // 适配 SU7 紧凑前轮拱间隙：满舵 ±0.55 × 0.72 ≈ ±22.7°，真实且不刮轮眉
-const STEER_SMOOTH = 18;      // 转向视觉插值速率（1/s）
 // 灯光材质：Car_ight 同时用于头灯与尾灯（带自发光贴图），只能按网格位置区分
 const LIGHT_MAT = /ight/i;
 const BRAKE_GLOW = 8.5;       // 刹车时尾灯自发光放大倍数（配合贴合灯带的多点光核抵抗 ACES 压暗）
-const BRAKE_RISE = 24;        // LED 刹车灯点亮速率（1/s）
-const BRAKE_FALL = 11;        // 刹车灯余晖回落速率（1/s）
 
 export function isSu7Car(car) {
   return !!car && car.livery === "su7ultra";
@@ -382,15 +378,6 @@ export function sync(root, car, ctx) {
   root.rotation.x += u.dynRoll;
   root.rotation.z += u.dynPitch;
 
-  // 转向：前轮绕轮毂中心的竖直轴，与 F1 / 仰望 U9 同增益并做轻度插值
-  const target = -(car.steer || 0) * STEER_GAIN;
-  u.steerVis = (u.steerVis || 0) + (target - (u.steerVis || 0)) * Math.min(1, dt * STEER_SMOOTH);
-  for (const p of u.steerNodes || []) p.rotation.y = u.steerVis;
-
-  // 尾灯：在原有自发光贴图基础上提高强度并呈现炽热红橙灯芯，松刹车平滑回落
-  const glowTarget = ctx.braking ? 1 : 0;
-  const glowRate = glowTarget > (u.brakeGlow || 0) ? BRAKE_RISE : BRAKE_FALL;
-  u.brakeGlow = (u.brakeGlow || 0) + (glowTarget - (u.brakeGlow || 0)) * Math.min(1, dt * glowRate);
   if (u.brakeMats && u.brakeMats.length) {
     const g = u.brakeGlow;
     for (const m of u.brakeMats) {
@@ -399,7 +386,6 @@ export function sync(root, car, ctx) {
       m.emissive.setRGB(1.0, 0.32 - 0.08 * g, 0.22 - 0.15 * g);
     }
   }
-  updateBrakeGlow(u.brakeGlowObj, u.brakeGlow, ctx.ghostA ?? 1);
 }
 
 /* 释放车模实例化出来的独立材质与尾灯辉光（共享模板与贴图不释放） */

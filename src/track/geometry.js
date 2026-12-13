@@ -1,5 +1,6 @@
 // 赛道几何：Catmull-Rom 样条、真实比例缩放、起终点对齐、变宽度、多赛道动态切换
 import { MARGIN } from "../config.js";
+import { createPitLane } from "./pitLane.js";
 import { getTrack, DEFAULT_TRACK_ID, TRACKS } from "./tracks.js";
 
 // 向心 Catmull-Rom 样条（α=0.5）：按弦长平方根参数化，彻底消除控制点间距突变处的样条过冲与尖刺
@@ -151,6 +152,7 @@ function buildLinearCenterline(ctrl, sub) {
 
 export let currentTrack = getTrack(DEFAULT_TRACK_ID);
 export let currentTrackId = currentTrack.id;
+export let pitLane = null;
 export let LAP_LENGTH = currentTrack.length;
 export let HW = currentTrack.hw;
 export let HW_WIDE = currentTrack.hwWide;
@@ -550,6 +552,8 @@ export function activateContext(ctx) {
   grade = ctx.grade;
   bridges = ctx.bridges;
   terrainAt = ctx.terrainAt;
+  if (ctx.pitLane === undefined) ctx.pitLane = createPitLane(ctx, roadAt);
+  pitLane = ctx.pitLane;
 
   // 通知所有监听器
   for (const fn of trackChangeListeners) {

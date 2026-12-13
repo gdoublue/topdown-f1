@@ -1,5 +1,5 @@
 // 键盘 + 手机触屏融合输入
-// PC 转向：← → 或 A D | 油门：J（W 同效）| 刹车：K 轻刹、L 重刹（重刹停稳后倒车）
+// PC 方向键或 A/D 转向，↑/J/W 油门，↓/K/S 轻刹，L 重刹（停稳后继续按住倒车）
 // 手机触屏：支持模拟油门/刹车踏板（0~1 无级开度）与连续转向，与键盘无缝共存
 const keys = new Set();
 
@@ -35,34 +35,38 @@ export function getTouchState() {
   return touchState;
 }
 
+const keyLeft = () => keys.has("ArrowLeft") || keys.has("a");
+const keyRight = () => keys.has("ArrowRight") || keys.has("d");
+
 export const input = {
+  manual: true,
   get up() {
-    return keys.has("j") || keys.has("w") || touchState.throttle > 0.04;
+    return keys.has("j") || keys.has("w") || keys.has("ArrowUp") || touchState.throttle > 0.02;
   },
   get throttle() {
-    if (keys.has("j") || keys.has("w")) return 1;
+    if (keys.has("j") || keys.has("w") || keys.has("ArrowUp")) return 1;
     return touchState.throttle > 0.02 ? touchState.throttle : undefined;
   },
   get brake() {
     if (keys.has("l")) return 2;                               // 键盘重刹
-    if (keys.has("k") || keys.has("s")) return 1;              // 键盘轻刹
+    if (keys.has("k") || keys.has("s") || keys.has("ArrowDown")) return 1;              // 键盘轻刹
     if (touchState.brake >= 0.80) return 2;                    // 触屏重刹/倒车
-    if (touchState.brake > 0.04) return 1;                     // 触屏轻刹/循迹刹车
+    if (touchState.brake > 0.02) return 1;                     // 触屏轻刹/循迹刹车
     return 0;
   },
   get brakeAnalog() {
-    if (keys.has("l") || keys.has("k") || keys.has("s")) return undefined;
+    if (keys.has("l") || keys.has("k") || keys.has("s") || keys.has("ArrowDown")) return undefined;
     return touchState.brake > 0.02 ? touchState.brake : undefined;
   },
   get left() {
-    return keys.has("ArrowLeft") || keys.has("a") || touchState.left;
+    return keyLeft() || (!keyRight() && touchState.left);
   },
   get right() {
-    return keys.has("ArrowRight") || keys.has("d") || touchState.right;
+    return keyRight() || (!keyLeft() && touchState.right);
   },
   get steer() {
     // 仅在触屏滑动连续转向且键盘未按方向键时返回模拟转向值，保持键盘速度灵敏曲线不受影响
-    if (keys.has("ArrowLeft") || keys.has("a") || keys.has("ArrowRight") || keys.has("d")) {
+    if (keyLeft() || keyRight()) {
       return undefined;
     }
     return touchState.steerActive ? touchState.steer : undefined;
@@ -75,21 +79,23 @@ export function initInput(onRestart) {
   window.addEventListener("keydown", function (e) {
     // 焦点在输入控件（缩放滑杆等）时，不把按键当作驾驶输入
     const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
     if (e.key === "ArrowUp" || e.key === "ArrowDown" ||
       e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") {
       e.preventDefault();
     }
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     keys.add(k);
-    if (k === "r" && onRestart) onRestart();
+    if (k === "r" && !e.repeat && onRestart) onRestart();
   });
   window.addEventListener("keyup", function (e) {
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     keys.delete(k);
   });
-  window.addEventListener("blur", function () {
+  function release() {
     keys.clear();
     resetTouchInput();
-  });
+  }
+  window.addEventListener("blur", release);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
 }

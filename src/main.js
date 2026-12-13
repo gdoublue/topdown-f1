@@ -11,11 +11,11 @@ import * as fx from "./game/effects.js";
 import { race, resetRace, startRaceCountdown, tickCountdown, initCarRaceState, updateCarLap, simClock, advanceSimClock, resetSimClock } from "./game/race.js";
 import { preloadCars } from "./render3d/car/index.js";
 import { showSingleLoading, updateSingleProgress, showMultiLoading, updateMultiProgress, hideRaceLoading } from "./ui/loadingUI.js";
-import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, setOnSelectCar, showStartLights, hideStartLights } from "./game/hud.js";
+import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, updatePitNotice, setOnSelectCar, showStartLights, hideStartLights } from "./game/hud.js";
 import { initTuner, syncTuner, setTunerEnabled } from "./game/tuner.js";
 import {
-  initMenuPanels, currentStep, showModeStep, showCarStep, showOnlineStep,
-  openStartModal, closeStartModal, renderCarCards
+  initMenuPanels, currentStep, showModeStep, showCarStep, showTrackStep, showOnlineStep,
+  setOnlineSubView, openStartModal, closeStartModal, renderCarCards
 } from "./ui/menuPanels.js";
 import { trackThumbUrl } from "./ui/trackThumb.js";
 import { initTouchControls, syncTouchControlsVisibility } from "./ui/TouchControls.js";
@@ -29,7 +29,7 @@ import { conn } from "./net/connection.js";
 import { rtc } from "./net/rtc.js";
 import {
   initOnlineUI, showOnline as showOnlineUI, showOnlineRoom, showOnlinePracticeRoom,
-  hideOnline as hideOnlineUI, leaveOnlineRoom, isInRoom,
+  hideOnline as hideOnlineUI, leaveOnlineRoom, isInRoom, handleOnlineBack,
   joinSharedRoom, getSavedNickname, saveNickname
 } from "./net/onlineUI.js";
 import { initChatPanel, showChat, setChatRoom, pushSystemChat } from "./ui/chatPanel.js";
@@ -445,11 +445,11 @@ function syncTrackModalChrome() {
         ? `第 3 步 · 你的赛车：${cfg.team} ${cfg.model} · 选好赛道与圈数后点击「开始比赛」发车，按 ← 可返回重选赛车`
         : "选好赛道与圈数后点击「开始比赛」发车";
     }
-    if (closeBtn) { closeBtn.textContent = "←"; closeBtn.title = "返回上一步（重新选择赛车）"; }
+    if (closeBtn) { closeBtn.innerHTML = "‹ 返回车库"; closeBtn.title = "返回上一步（重新选择赛车）"; }
   } else {
-    if (title) title.textContent = "选择大奖赛赛道 (SELECT CIRCUIT)";
-    if (desc) desc.textContent = "精选 5 座真实世界传奇 F1 赛车场 · 物理引擎与自动驾驶 AI 100% 自动适配";
-    if (closeBtn) { closeBtn.textContent = "✕"; closeBtn.title = "关闭并继续比赛"; }
+    if (title) title.textContent = "切换赛道与圈数";
+    if (desc) desc.textContent = "切换赛道或圈数后点击「立即发车」重开比赛，点击左上角返回继续当前比赛";
+    if (closeBtn) { closeBtn.innerHTML = "‹ 返回比赛"; closeBtn.title = "关闭并继续当前比赛"; }
   }
 }
 
@@ -575,10 +575,12 @@ window.addEventListener("keydown", (e) => {
   }
   const startModalOpen = document.getElementById("startModal")?.classList.contains("open");
   if (startModalOpen) {
-    // 开局弹窗打开时屏蔽比赛快捷键，但保留 Esc = 返回上一步（根步骤不响应）
     if (e.key === "Escape" && currentStep() !== "mode") {
       e.preventDefault();
-      backToMainMenu();
+      handleMenuBack(currentStep());
+    } else if (e.key === "Enter" && currentStep() === "track") {
+      e.preventDefault();
+      document.getElementById("lobbyRaceStartBtn")?.click();
     }
     return;
   }
@@ -922,13 +924,42 @@ function backToModeStep() {
   isModalOpen = true;
 }
 
-// 第二步：选择赛车（对战模式下其余车辆自动交给 AI）
-// 选完车不直接发车：进入第三步「赛道与圈数」，由玩家确认后才开跑
+// 第二步：选择赛车 → 平滑进入同一菜单内的第三步「选择赛道与圈数」（不再跳旧弹窗或提前空跑开局）
 function selectCar(carId) {
   playerCarId = carId;
+  showTrackStep(currentTrackId);
+  openStartModal();
+  isModalOpen = true;
+}
+
+// 第三步：确认赛道与圈数并正式发车
+function confirmLobbyTrack(trackId) {
+  if (trackId && trackId !== currentTrackId) {
+    switchTrack(trackId);
+    updateTrackUI();
+    rebuildTrackVisuals();
+    renderTrackCards();
+  }
   closeStartModal();
   isModalOpen = false;
-  startGame();
+  startGame({ skipTrackModal: true });
+}
+
+// 统一左上角逐级返回状态机：所有界面点击「‹ 返回」或按 Esc 都走同一套逐级回退规则
+function handleMenuBack(fromStep) {
+  if (fromStep === "track") {
+    showCarStep(mode, playerCarId);
+    openStartModal();
+    isModalOpen = true;
+    return;
+  }
+  if (fromStep === "online") {
+    // 若当前在联机房间或单人练习房，先退回联机大厅；已在联机大厅/连接页才退回主菜单
+    if (handleOnlineBack()) return;
+    backToMainMenu();
+    return;
+  }
+  backToMainMenu();
 }
 
 function startGame({ skipTrackModal = false } = {}) {
@@ -1242,7 +1273,10 @@ function initStartFlow() {
   initMenuPanels({
     onSelectMode: selectMode,
     onSelectCar: selectCar,
-    onBack: () => backToMainMenu(),   // ← 返回：任何一步都能回到主菜单（在线会先退房间/比赛）
+    onConfirmTrack: confirmLobbyTrack,
+    onSpectate: () => { try { location.hash = "#/spectate"; } catch (e) {} handleRoute(); },
+    onOpenAutopilot: () => openAutopilot(),
+    onBack: (step) => handleMenuBack(step),
   });
 
   // 比赛中退出：回到当前模式的上一层（弹窗由各模式分支负责）
@@ -1259,7 +1293,7 @@ function initStartFlow() {
       e.preventDefault();
       e.stopPropagation();
       const car = cars[focusIndex];
-      if (!car || car.surf !== 2 || mode === "onlinerace" || mode === "spectate") return;
+      if (!car || !(car.surf >= 2) || mode === "onlinerace" || mode === "spectate") return;
       const near = nearestIndex(car.x, car.y, car.nearIdx);
       const idx = near.i;
       const p = pts[idx];
@@ -1271,6 +1305,8 @@ function initStartFlow() {
       car.speed = Math.min(Math.max(car.speed || 0, 0), 14);
       car.steer = 0;
       car.steerCmd = 0;
+      car.wheelAngle = 0;
+      car.reverseHold = 0;
       car.yawRate = 0;
       car.slipAngle = 0;
       car.slideV = 0;
@@ -1284,7 +1320,6 @@ function initStartFlow() {
       updateRoadProfile(car);
       recoverTrackBtn.classList.add("hidden");
       offTrackWarnEl?.classList.add("hidden");
-  recoverTrackBtn?.classList.add("hidden");
       showMsg("↩ 已复位至赛道", "", 900);
     };
     recoverTrackBtn.addEventListener("click", doRecover);
@@ -1332,6 +1367,7 @@ function initStartFlow() {
     onStartPractice: startOnlinePractice,
     onExit: () => backToMainMenu(),
     onOpenAutopilot: () => openAutopilot(),
+    onViewChange: (subView) => setOnlineSubView(subView),
     // 退出房间前：把自己正在跑的比赛彻底停掉（认输/移出由服务端统一处理，其他车友不受影响）
     onBeforeLeaveRoom: exitLocalNetRace,
     // 进 / 出房间：决定聊天面板能不能选「房间」频道
@@ -1547,10 +1583,12 @@ function exitRaceFlow() {
   resetSimClock(0);
   finishAt = 0;
   winner = null;
+  started = false;
   updateTopControls();
   updateHelpText();
-  // 上一层的默认落点是「赛道与圈数」步骤；再按 ← 才退到「选车」
-  startGame();
+  // 退出单机/对战比赛：回到统一大厅第 3 步「选择赛道与圈数」，再点左上角 ‹ 返回可逐级退回选车与主大厅
+  showTrackStep(currentTrackId);
+  openStartModal();
   syncModalOpen();
 }
 
@@ -1584,7 +1622,7 @@ function hideResults() {
   const homeBtn = document.getElementById("resultsHomeBtn");
   if (homeBtn) {
     homeBtn.textContent = mode === "onlinerace" ? "🚪 返回房间"
-      : (mode === "solo" && onlinePractice) ? "🎯 返回练习房" : "🏠 回到主页面";
+      : (mode === "solo" && onlinePractice) ? "🎯 返回练习房" : "🏠 返回大厅";
   }
   const modal = document.getElementById("resultsModal");
   if (modal) modal.classList.remove("open");
@@ -1610,7 +1648,7 @@ function showResults() {
   const homeBtn = document.getElementById("resultsHomeBtn");
   if (restartBtn) restartBtn.classList.toggle("hidden", online);   // 在线不提供"再来一局"
   if (homeBtn) {
-    homeBtn.textContent = online ? "🚪 返回房间" : practice ? "🎯 返回练习房" : "🏠 回到主页面";
+    homeBtn.textContent = online ? "🚪 返回房间" : practice ? "🎯 返回练习房" : "🏠 返回大厅";
     homeBtn.classList.toggle("primary", online || practice);   // 在线/练习只剩一个主要动作
   }
 
@@ -1769,7 +1807,7 @@ function initResultsModal() {
   }
 }
 
-// 回到主页面：重置到"选择玩法模式"开局弹窗
+// 返回大厅：重置到"选择玩法模式"开局弹窗
 function backToMainMenu() {
   hideResults();
   offTrackWarnEl?.classList.add("hidden");
@@ -2046,6 +2084,7 @@ function frame(ts) {
   }
 
   if (!started) {
+    updatePitNotice(null);
     audio.silenceAudio();
     return;   // 开局选择阶段（模式 / 赛车弹窗）不渲染比赛且保持绝对静音
   }
@@ -2078,8 +2117,10 @@ function frame(ts) {
   lastVisualDt = visualDt;
   syncTuner(cars[focusIndex]);   // 切车时把调校面板同步到当前焦点赛车
 
-  // 冲出正常路线（车轮压在草地上）提示：不依赖背景明暗，直接闪红警告
-  const offTrack = !isModalOpen && cars[focusIndex]?.surf === 2;
+  // 冲出正常路线（草地或铺装缓冲区）提示：不依赖背景明暗，直接闪红警告
+  const offTrack = !isModalOpen && cars[focusIndex]?.surf >= 2;
+  updatePitNotice(!isModalOpen && !offTrack && started && !resultsShown && !isAIDriven(focusIndex)
+    ? cars[focusIndex] : null);
   offTrackWarnEl?.classList.toggle("hidden", !offTrack);
   const canRecover = offTrack && started && race.state === "racing" && !resultsShown
     && mode !== "spectate" && mode !== "onlinerace" && !isAIDriven(focusIndex);

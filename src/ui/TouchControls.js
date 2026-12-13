@@ -78,6 +78,7 @@ export class TouchControls {
     this.enabled = detectMobileTouch();
     this.mode = this._loadMode(); // "pedal" | "buttons"
     this.visible = false;
+    this._cancelZones = [];
     this.root = null;
 
     this._btnLightDown = false;
@@ -175,6 +176,7 @@ export class TouchControls {
   }
 
   _releaseAll() {
+    for (const cancel of this._cancelZones) cancel();
     this._btnLightDown = false;
     this._btnHeavyDown = false;
     resetTouchInput();
@@ -213,6 +215,11 @@ export class TouchControls {
     if (!el) return;
     let activeTouchId = null;
     let activeMouse = false;
+    let finishMouse;
+    this._cancelZones.push(() => {
+      activeTouchId = null;
+      finishMouse?.();
+    });
 
     const findTouch = (list, id) => {
       for (let i = 0; i < list.length; i++) {
@@ -224,7 +231,7 @@ export class TouchControls {
     el.addEventListener("touchstart", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (activeTouchId !== null) return;
+      if (!this.visible || activeMouse || activeTouchId !== null) return;
       const t = e.changedTouches[0];
       if (!t) return;
       activeTouchId = t.identifier;
@@ -253,7 +260,7 @@ export class TouchControls {
 
     // 桌面浏览器调试 (?touch=1) 鼠标支持
     el.addEventListener("mousedown", (e) => {
-      if (activeTouchId !== null) return;
+      if (!this.visible || activeMouse || activeTouchId !== null || e.button !== 0) return;
       e.preventDefault();
       activeMouse = true;
       onStart(e.clientX, e.clientY);
@@ -261,10 +268,12 @@ export class TouchControls {
       const onWinUp = () => {
         if (!activeMouse) return;
         activeMouse = false;
+        finishMouse = null;
         window.removeEventListener("mousemove", onWinMove);
         window.removeEventListener("mouseup", onWinUp);
         onEnd();
       };
+      finishMouse = onWinUp;
       window.addEventListener("mousemove", onWinMove);
       window.addEventListener("mouseup", onWinUp);
     });
@@ -274,6 +283,8 @@ export class TouchControls {
     const root = this.root;
     if (!root) return;
 
+    window.addEventListener("blur", () => this._releaseAll());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this._releaseAll(); });
     root.addEventListener("contextmenu", (e) => e.preventDefault());
     root.addEventListener("selectstart", (e) => e.preventDefault());
 
@@ -300,13 +311,11 @@ export class TouchControls {
     const applySteer = (clientX) => {
       const rect = steerZone.getBoundingClientRect();
       const rel = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-      const dead = 0.08;
-      let val = 0;
-      if (Math.abs(rel) > dead) {
-        const norm = (Math.abs(rel) - dead) / (0.82 - dead);
-        val = Math.sign(rel) * Math.min(1, Math.pow(Math.max(0, norm), 0.92));
-      }
-      setTouchInput({ steerActive: true, steer: val, left: val < -0.1, right: val > 0.1 });
+      const analog = this.mode === "pedal";
+      const x = Math.max(0, Math.min(1, (Math.abs(rel) - 0.065) / 0.80));
+      // 中间保留微调区，边缘可打满。经典按键模式使用键盘渐进打舵。
+      const val = Math.sign(rel) * (analog ? x * (0.62 + 0.38 * x) : Number(Math.abs(rel) > 0.10));
+      setTouchInput({ steerActive: analog, steer: val, left: val < -0.1, right: val > 0.1 });
       this._renderSteer(val, true);
     };
     this._bindZone(steerZone, {
@@ -323,9 +332,7 @@ export class TouchControls {
     const applyThrottle = (clientY) => {
       const rect = throttlePedal.getBoundingClientRect();
       const yRatio = 1 - (clientY - rect.top) / Math.max(1, rect.height);
-      const val = yRatio >= 0.48
-        ? 1.0
-        : Math.max(0.28, Math.min(1.0, 0.28 + (Math.max(0, yRatio) / 0.48) * 0.72));
+      const val = Math.max(0, Math.min(1, (yRatio - 0.035) / 0.73));
       setTouchInput({ throttle: val });
       this._renderPedal("throttle", val);
     };
@@ -343,9 +350,10 @@ export class TouchControls {
     const applyBrake = (clientY) => {
       const rect = brakePedal.getBoundingClientRect();
       const yRatio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)));
+      // 让 80% 重刹阈值落在踏板分界线，两段连续。
       const val = yRatio < 0.52
-        ? 0.40 + (yRatio / 0.52) * 0.24
-        : 0.80 + ((yRatio - 0.52) / 0.48) * 0.20;
+        ? Math.max(0, (yRatio - 0.04) / 0.48) * 0.80
+        : Math.min(1, 0.80 + (yRatio - 0.52) * 0.6);
       setTouchInput({ brake: val });
       this._renderPedal("brake", val);
     };

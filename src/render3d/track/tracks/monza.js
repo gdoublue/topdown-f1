@@ -5,12 +5,10 @@
 //   3. 意式暖赭/法拉利红浪 Tifosi 主看台（Tribuna Centrale）与 Prima Variante / Ascari / Parabolica 看台
 //   4. 主直道与 Serraglio 历史铁桥风格广告跨桥
 //   5. 宽阔沙砾缓冲区 + 意大利绿/白/红三色 TecPro 防撞墙、高清赛事广告板、刹车牌、泛光灯塔与三色旗阵
+import { plantCircuit } from "../forest.js";
+import { buildBarriers } from "../barriers.js";
 import {
-  buildRealisticBroadleafPark,
-  buildMediterraneanCypresses,
-  buildLowShrubs,
   buildGravelTraps,
-  buildTecProAndCatchFences,
   buildTrackSponsorBoards,
   buildTrackBrakeMarkers,
   buildTrackOverpassBridge,
@@ -22,12 +20,12 @@ import {
 export default {
   id: "monza",
   options: {
-    cloudCover: 0.24,     // 意大利伦巴第明媚晴朗午后阳光
-    sunElevation: 36,
-    sunAzimuth: 58,
+    cloudCover: 0.33, sunElevation: 21, sunAzimuth: 62, fogRange: [44, 995],
+    weather: { scale: 0.82, gray: 0.04, wind: 0.52, zenith: 0x6197c6, horizon: 0xe4dfca, glow: 0xffdcab, sun: 0xffe2be },
+    customGuardrails: true,
     customGrandstands: true,
     customPit: true,
-    customTrees: true,    // 彻底关闭默认圆锥假树，使用皇家公园百年阔叶古树 + 地中海柏树
+    customTrees: true,
     customBoards: true,
     boardPalette: [0xcd212a, 0xf4f5f0, 0x008c45, 0xf0b429, 0x1d4e89],
   },
@@ -37,9 +35,6 @@ export default {
 
     // 1. 蒙扎维修区大楼 + 标志性悬挑领奖台（Overhanging Podium）+ 意大利大奖赛 LED 排名塔
     group.add(buildCircuitPitComplex(ctx, {
-      pitSide: 1,
-      sCenter: 35,
-      sScore: 5750,
       gpTitle: "ITALIAN GP",
       bodyColor: 0xe7e1d5,     // 意式暖米白建筑立面
       roofColor: 0x2b2d34,
@@ -83,7 +78,7 @@ export default {
     group.add(buildGravelTraps(ctx, "#d1c2a3", 6.5));
 
     // 5. 意大利绿/白/红三色 TecPro 防撞墙 + 安全围网
-    group.add(buildTecProAndCatchFences(ctx, [0x008c45, 0xf4f5f0, 0xcd212a], 6.8));
+    group.add(buildBarriers(ctx, [0x008c45, 0xf4f5f0, 0xcd212a]));
 
     // 6. 意大利大奖赛高清广告板
     group.add(buildTrackSponsorBoards(ctx, [
@@ -115,30 +110,9 @@ export default {
       { s: 250, side: -1 }, { s: 265, side: -1 }, { s: 280, side: -1 },
     ], [0x008c45, 0xf4f5f0, 0xcd212a]));
 
-    // 9. 蒙扎皇家公园（Parco di Monza）百年橡树/梧桐阔叶林 + 地中海细高柏树 + 林下灌木
-    group.add(buildRealisticBroadleafPark(ctx, {
-      offsetMin: 20,
-      offsetSpan: 130,
-      count: 520,
-      rMin: 3.2,
-      rSpan: 3.4,
-      step: 2,
-      keepProb: 0.68,
-      margin: 15,
-      palette: [0x2b622e, 0x397436, 0x4b843b, 0x245229, 0x5f8c3d],
-    }));
-    group.add(buildMediterraneanCypresses(ctx, {
-      offsetMin: 16,
-      offsetSpan: 60,
-      count: 150,
-      step: 5,
-    }));
-    group.add(buildLowShrubs(ctx, {
-      offsetMin: 12,
-      offsetSpan: 40,
-      count: 200,
-      step: 5,
-      palette: [0x3d6e30, 0x4f7f38, 0x2e5c28],
-    }));
+    plantCircuit(ctx, {
+      seed: 730, grass: [96,99,52], tint: 0xffebbc, cypress: true,
+      spacing: 31, min: 31, spread: 90, count: 21, height: 15,
+    });
   },
 };

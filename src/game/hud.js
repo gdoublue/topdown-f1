@@ -2,7 +2,8 @@ function escapeHtml(s) {
   return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 import { M, effectiveLaps } from "../config.js";
-import { N, currentTrack } from "../track/geometry.js";
+import { N, currentTrack, pitLane } from "../track/geometry.js";
+import { PIT_KMH, bayAt, pitDistance } from "../track/pitLane.js";
 import { race, simClock, START_LIGHT_COUNT } from "./race.js";
 import { driverLabel, driverCode, carModelLabel, carNumberLabel } from "../ui/labels.js";
 
@@ -18,7 +19,7 @@ export function initHud(aiMode = false, onSelectCar = null) {
     "lap", "time", "best", "last", "speed", "msg", "msgMain", "msgSub",
     "standingsList", "standingsHint", "carColorDot", "carBadgeName", "carBadgeModel",
     "speedVal", "gVal", "gLatVal", "gLonVal", "statusPos", "statusLap", "statusTime",
-    "statusBest", "statusLast", "soloDriver", "soloCar"
+    "statusBest", "statusLast", "soloDriver", "soloCar", "pitNotice"
   ];
   for (const id of ids) {
     el[id] = document.getElementById(id);
@@ -53,6 +54,32 @@ export function setOnSelectCar(fn) {
 
 function setText(node, v) {
   if (node && node._v !== v) { node._v = v; node.textContent = v; }
+}
+
+export function updatePitNotice(car) {
+  let text = "";
+  if (car && pitLane && !car.finished && race.state === "racing") {
+    const p = car.pit;
+    const side = pitLane.side > 0 ? "右" : "左";
+    const reverse = document.body.classList.contains("is-mobile") ? "长按重刹倒车" : "按住 L 倒车";
+    if (!p) {
+      const ahead = pitLane.start - pitDistance(pitLane,car.trackS);
+      if (ahead <= 150 && ahead > -30) {
+        const dist = ahead > 5 ? " " + Math.ceil(ahead/10)*10 + " m" : "入口";
+        text = "PIT IN  ·  " + side + "侧" + dist + "  ·  " + PIT_KMH + " km/h";
+      }
+    } else if (p.zone === "garage") {
+      const parked = p.v>pitLane.front+2.7 && Math.abs(car.speed)<0.07;
+      text = String(p.garage).padStart(2,"0") + " 号车库" + (parked ? " 已停稳" : "") + "  ·  " + reverse;
+    } else if (p.zone === "apron") {
+      text = bayAt(pitLane,p.u)?.closed ? "卷帘门关闭  ·  " + reverse : "对准黄线入库  ·  " + p.limit + " km/h";
+    } else if (p.zone === "exit") {
+      text = "PIT OUT  ·  向" + (side === "左" ? "右" : "左") + "并线";
+    } else {
+      text = (p.zone === "entry" ? "PIT IN" : "PIT LANE") + "  ·  限速 " + p.limit + " km/h  ·  " + side + "侧车库";
+    }
+  }
+  setText(el.pitNotice,text);
 }
 
 // 属性 / 行内样式 / display 的脏检查版本：

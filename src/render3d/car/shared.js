@@ -1,3 +1,4 @@
+import { brakeLoad, chassisFor, estimatedWheelAngle, wheelYaw } from "../../car/handling.js";
 // 3D 车辆通用件：几何工厂、程序化贴图、车底接触阴影、与车型无关的姿态同步管线。
 // 车型模块（f1.js / su7.js / offroad.js）只依赖本文件，彼此不互相引用；
 // 新增车型只需建 car/<id>.js 并在 car/index.js 的注册表里登记。
@@ -63,36 +64,29 @@ export function loftRings(rawRings, closedRing = true, capStart = false, capEnd 
     }
   }
 
-  const pos = [];
-  const pushTri = (a, b, c) => {
-    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-
+  // 相邻截面共用顶点以平滑漆面高光，端盖另建顶点保留硬边。
+  const pos = rings.flat(2);
+  const indices = [];
   for (let i = 0; i < S - 1; i++) {
-    const r0 = rings[i], r1 = rings[i + 1];
-    const limit = closedRing ? M : M - 1;
-    for (let j = 0; j < limit; j++) {
-      const j1 = (j + 1) % M;
-      const p00 = r0[j], p01 = r0[j1];
-      const p10 = r1[j], p11 = r1[j1];
-      pushTri(p00, p10, p11);
-      pushTri(p00, p11, p01);
+    for (let j = 0; j < (closedRing ? M : M - 1); j++) {
+      const a = i * M + j, b = i * M + (j + 1) % M;
+      indices.push(a, a + M, b + M, a, b + M, b);
     }
   }
-
-  if (capStart && closedRing) {
-    const r0 = rings[0];
-    const c = r0.reduce((acc, p) => [acc[0] + p[0] / M, acc[1] + p[1] / M, acc[2] + p[2] / M], [0, 0, 0]);
-    for (let j = 0; j < M; j++) pushTri(c, r0[(j + 1) % M], r0[j]);
+  function cap(ring, end) {
+    const center = pos.length / 3;
+    for (let k = 0; k < 3; k++) pos.push(ring.reduce((sum, p) => sum + p[k], 0) / M);
+    pos.push(...ring.flat());
+    for (let j = 0; j < M; j++) {
+      const a = center + 1 + j, b = center + 1 + (j + 1) % M;
+      indices.push(center, end ? b : a, end ? a : b);
+    }
   }
-  if (capEnd && closedRing) {
-    const rN = rings[S - 1];
-    const c = rN.reduce((acc, p) => [acc[0] + p[0] / M, acc[1] + p[1] / M, acc[2] + p[2] / M], [0, 0, 0]);
-    for (let j = 0; j < M; j++) pushTri(c, rN[j], rN[(j + 1) % M]);
-  }
-
+  if (closedRing && capStart) cap(rings[0], false);
+  if (closedRing && capEnd) cap(rings[S - 1], true);
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(indices);
   g.computeVertexNormals();
   return g;
 }
@@ -234,9 +228,9 @@ export function syncCarPose(root, car, dt) {
   const spd = Math.abs(car.speed || 0);
   const surf = car.surf ?? 0;
 
-  // 四轮多点接触面物理高度采样与姿态拟合：
-  // 采样 FL (+1.75, +0.77), FR (+1.75, -0.77), RL (-1.75, +0.79), RR (-1.75, -0.79) 四点触地高度，
-  // 彻底解决急弯超高变换区、凹谷/马鞍坡处车轮陷进沥青或悬空的几何缺陷
+  const { frontX, rearX, wheelbase, frontZ, rearZ } = chassisFor(car);
+  const halfTrack = (frontZ + rearZ) * 0.5;
+  // 车身支撑面与物理胎印使用同一底盘尺寸。
   let roadY = car.roadY || 0;
   let roadPitch = car.roadPitch || 0;
   let roadRoll = car.roadRoll || 0;
@@ -257,25 +251,25 @@ export function syncCarPose(root, car, dt) {
       return pNear.y + pNear.bank * off;
     };
 
-    const yFL = sampleWheelSurf(1.75, 0.77);
-    const yFR = sampleWheelSurf(1.75, -0.77);
-    const yRL = sampleWheelSurf(-1.75, 0.79);
-    const yRR = sampleWheelSurf(-1.75, -0.79);
+    const yFL = sampleWheelSurf(frontX, frontZ);
+    const yFR = sampleWheelSurf(frontX, -frontZ);
+    const yRL = sampleWheelSurf(rearX, rearZ);
+    const yRR = sampleWheelSurf(rearX, -rearZ);
 
     const frontY = (yFL + yFR) * 0.5;
     const rearY = (yRL + yRR) * 0.5;
     const leftY = (yFL + yRL) * 0.5;
     const rightY = (yFR + yRR) * 0.5;
 
-    roadPitch = (frontY - rearY) / 3.5;
-    roadRoll = (leftY - rightY) / 1.56;
-    const midY = (frontY + rearY) * 0.5;
+    roadPitch = (frontY - rearY) / wheelbase;
+    roadRoll = (leftY - rightY) / (2 * halfTrack);
+    const midY = frontY - frontX * roadPitch;
 
     // 四轮硬防下陷支撑：凹谷/马鞍形扭曲路面上抬高底盘，确保四轮任一轮都不低于沥青面
-    const pFL = midY + 1.75 * roadPitch + 0.77 * roadRoll;
-    const pFR = midY + 1.75 * roadPitch - 0.77 * roadRoll;
-    const pRL = midY - 1.75 * roadPitch + 0.79 * roadRoll;
-    const pRR = midY - 1.75 * roadPitch - 0.79 * roadRoll;
+    const pFL = midY + frontX * roadPitch + frontZ * roadRoll;
+    const pFR = midY + frontX * roadPitch - frontZ * roadRoll;
+    const pRL = midY + rearX * roadPitch + rearZ * roadRoll;
+    const pRR = midY + rearX * roadPitch - rearZ * roadRoll;
     const maxPen = Math.max(0, yFL - pFL, yFR - pFR, yRL - pRL, yRR - pRR);
     roadY = midY + maxPen;
   }
@@ -297,13 +291,13 @@ export function syncCarPose(root, car, dt) {
   let baseY = roadY + 0.054 + u.kerbLift;
   if (u.offTrackBlend > 0.001) {
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
-    const gFront = sampleGroundMeshY(car.x + ca * 1.75, car.y + sa * 1.75);
-    const gRear = sampleGroundMeshY(car.x - ca * 1.75, car.y - sa * 1.75);
-    const gLeft = sampleGroundMeshY(car.x - sa * 0.80, car.y + ca * 0.80);
-    const gRight = sampleGroundMeshY(car.x + sa * 0.80, car.y - ca * 0.80);
+    const gFront = sampleGroundMeshY(car.x + ca * frontX, car.y + sa * frontX);
+    const gRear = sampleGroundMeshY(car.x + ca * rearX, car.y + sa * rearX);
+    const gLeft = sampleGroundMeshY(car.x - sa * halfTrack, car.y + ca * halfTrack);
+    const gRight = sampleGroundMeshY(car.x + sa * halfTrack, car.y - ca * halfTrack);
     const grassTop = Math.max(gCenter, 0.5 * (gFront + gRear), 0.5 * (gLeft + gRight));
-    const grassPitch = (gFront - gRear) / 3.5;
-    const grassRoll = (gLeft - gRight) / 1.6;
+    const grassPitch = (gFront - gRear) / wheelbase;
+    const grassRoll = (gLeft - gRight) / (2 * halfTrack);
     const b = u.offTrackBlend;
     baseY = Math.max(grassTop + 0.024, baseY * (1 - b) + (grassTop + 0.028) * b);
     roadPitch = roadPitch * (1 - b) + grassPitch * b;
@@ -366,32 +360,38 @@ export function syncWheels(root, car, ctx) {
     u.wheels.spin[i].rotation.z = u.wheelSpins[i];
   }
   u.spinAngle = u.wheelSpins[0] || 0;
-  // car.steer 经物理平滑后实际范围 ±0.55，视觉增益放大到满舵 ±27°
-  const steerVis = -car.steer * 0.85;
-  for (const s of u.wheels.steer) if (s.front) s.group.rotation.y = steerVis;
 }
 
-// 制动判定：程序化车型的刹车灯与 glTF 车模的尾灯共用同一套逻辑
-export function isBraking(car, spd) {
-  return !!(car.braking || (car.inBrake > 0 && spd > 0.5));
+// 本地物理已经包含转向响应，只有远端插值车需要额外平滑。
+export function syncFrontWheels(root, car, ctx) {
+  const u = root.userData;
+  const prev = u.steerVis || 0;
+  u.steerVis = car.wheelAngle ?? (prev + (estimatedWheelAngle(car) - prev) * -Math.expm1(-(ctx.dt ?? 0.016) * 22));
+  if (u.isGlb) {
+    for (const p of u.steerNodes) p.rotation.y = wheelYaw(car, u.steerVis, p.position.z);
+  } else {
+    for (const s of u.wheels.steer) {
+      if (s.front) s.group.rotation.y = wheelYaw(car, u.steerVis, s.group.position.z);
+    }
+  }
 }
 
-// 刹车灯（F1 尾灯/雨灯、卡车尾灯共用）；glTF 车模的灯材质由各自模块处理
+// 所有车型共用灯光响应。远端快照无液压数据时从制动档位估算。
 export function syncBrakeLights(root, car, ctx) {
   const u = root.userData;
   const dt = ctx.dt ?? 0.016;
-  const braking = ctx.braking ?? isBraking(car, ctx.spd);
-  const target = braking ? 1 : 0;
-  // LED 刹车灯物理响应：点亮极快（约 40ms 满亮），松刹带轻微余晖衰减
-  const rate = target > (u.brakeGlow || 0) ? 24 : 11;
-  u.brakeGlow = (u.brakeGlow || 0) + (target - (u.brakeGlow || 0)) * Math.min(1, dt * rate);
-  const g = u.brakeGlow;
+  ctx.brakeLoad = brakeLoad(car);
+  const braking = ctx.brakeLoad > 0;
+  const target = braking ? 0.32 + 0.68 * Math.sqrt(ctx.brakeLoad) : 0;
+  const prev = u.brakeGlow || 0;
+  const rate = target > prev ? 58 : 16;
+  const g = u.brakeGlow = prev + (target - prev) * -Math.expm1(-dt * rate);
 
   if (u.brakeMat) {
     // 常态保留微弱暗红尾灯底色；制动时由深红升至炽白橙红灯芯，抵抗 ACES 色调映射压暗
     u.brakeMat.color.setRGB(0.28 + 0.72 * g, 0.03 + 0.22 * g, 0.04 + 0.08 * g);
-    u.brakeMat.emissive.setRGB(0.22 + 0.78 * g, 0.01 + 0.25 * g, 0.02 + 0.06 * g);
-    u.brakeMat.emissiveIntensity = 0.38 + g * 5.8;
+    u.brakeMat.emissive.setRGB(0.22 + 0.78 * g, 0.005 + 0.055 * g, 0.008 + 0.015 * g);
+    u.brakeMat.emissiveIntensity = 0.30 + g * 3.6;
   }
   if (u.brakeCoreMat) {
     // 灯罩内部高亮度 LED 二极管发光芯（制动时呈现炽热黄白光核）
@@ -557,14 +557,14 @@ export function sampleRearLampEmitters(meshes, fallbackBox, {
         coreSize: isOuter ? coreSize * 1.12 : coreSize,
         aspectX,
         aspectY,
-        hasBeam: isOuter,
+
       });
     }
     if (emitters.length) return emitters;
   }
 
   return glowPositions(fallbackBox, { back }).map(p => ({
-    pos: p, size, coreSize, aspectX, aspectY, hasBeam: true,
+    pos: p, size, coreSize, aspectX, aspectY,
   }));
 }
 
@@ -599,7 +599,7 @@ export function createBrakeGlow(parent, rawPositions, opts = {}) {
         coreSize: defaultCoreSize,
         aspectX: opts.aspectX ?? 1.25,
         aspectY: opts.aspectY ?? 0.9,
-        hasBeam: true,
+
       };
     }
     return {
@@ -608,15 +608,12 @@ export function createBrakeGlow(parent, rawPositions, opts = {}) {
       coreSize: item.coreSize ?? defaultCoreSize,
       aspectX: item.aspectX ?? opts.aspectX ?? 1.25,
       aspectY: item.aspectY ?? opts.aspectY ?? 0.9,
-      hasBeam: item.hasBeam ?? false,
-      beamRadius: item.beamRadius ?? 0.09,
-      beamLength: item.beamLength ?? 0.42,
+
     };
   });
 
   const coreSprites = [];
   const haloSprites = [];
-  const beamMeshes = [];
 
   for (const it of items) {
     // 1) 紧贴灯面的高亮度白橙色 LED 发光核（让人眼看清光是灯芯亮起来）
@@ -653,31 +650,9 @@ export function createBrakeGlow(parent, rawPositions, opts = {}) {
     hSp.renderOrder = 2;
     parent.add(hSp);
     haloSprites.push({ sprite: hSp, baseW: it.size * it.aspectX, baseH: it.size * it.aspectY });
-
-    // 3) 从灯面往车后（-X）射出的柔和立体体积光锥（表现光线从灯罩向外发散）
-    if (it.hasBeam) {
-      const bGeo = new THREE.ConeGeometry(it.beamRadius, it.beamLength, 14, 1, true);
-      // Cone 默认尖端在 +Y，开口在 -Y：旋转 -PI/2 绕 Z 轴使尖端在 +X（灯芯）、开口朝 -X（车后发散）
-      bGeo.rotateZ(-Math.PI / 2);
-      bGeo.translate(-it.beamLength * 0.5, 0, 0);
-      const bMat = new THREE.MeshBasicMaterial({
-        color: haloColor,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const bMesh = new THREE.Mesh(bGeo, bMat);
-      bMesh.position.copy(it.pos);
-      bMesh.visible = false;
-      bMesh.renderOrder = 2;
-      parent.add(bMesh);
-      beamMeshes.push(bMesh);
-    }
   }
 
-  // 4) 锚定在左右车灯真实位置的点光源（照亮灯框周围的车尾保险杠、扩散器与地面）
+  // 3) 锚定在左右车灯真实位置的点光源（照亮灯框周围的车尾保险杠、扩散器与地面）
   const lights = [];
   if (opts.light !== false && items.length) {
     const sortedZ = [...items].sort((a, b) => a.pos.z - b.pos.z);
@@ -696,7 +671,7 @@ export function createBrakeGlow(parent, rawPositions, opts = {}) {
     }
   }
 
-  // 5) 车尾地面扇形红光投射斑（随刹车灯同步把深红扇形光束洒在车后柏油路面上）
+  // 4) 车尾地面扇形红光投射斑（随刹车灯同步把深红扇形光束洒在车后柏油路面上）
   let groundPool = null;
   if (opts.groundPool !== false && items.length) {
     let minX = Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -730,7 +705,6 @@ export function createBrakeGlow(parent, rawPositions, opts = {}) {
   return {
     coreSprites,
     haloSprites,
-    beamMeshes,
     lights,
     groundPool,
     idleGlow: opts.idleGlow ?? 0.08, // 尾灯行车微亮底光
@@ -748,7 +722,7 @@ export function updateBrakeGlow(glow, k, dim = 1) {
 
   for (const c of glow.coreSprites) {
     c.sprite.visible = vCore > 0.015;
-    c.sprite.material.opacity = Math.min(1, vCore * 0.96);
+    c.sprite.material.opacity = Math.min(1, vCore * 0.72);
     const s = 0.86 + brakeK * 0.32;
     c.sprite.scale.set(c.baseW * s, c.baseH * s, 1);
   }
@@ -758,17 +732,11 @@ export function updateBrakeGlow(glow, k, dim = 1) {
     const s = 0.85 + brakeK * 0.38;
     h.sprite.scale.set(h.baseW * s, h.baseH * s, 1);
   }
-  for (const b of glow.beamMeshes) {
-    b.visible = brakeK * alphaDim > 0.03;
-    b.material.opacity = brakeK * alphaDim * 0.22;
-    const lenScale = 0.75 + brakeK * 0.45;
-    b.scale.set(lenScale, 0.88 + brakeK * 0.24, 0.88 + brakeK * 0.24);
-  }
   for (const l of glow.lights) {
     l.light.intensity = (glow.idleGlow * 0.12 + brakeK) * alphaDim * l.maxPower;
   }
   if (glow.groundPool) {
-    const pOpacity = brakeK * alphaDim * 0.62;
+    const pOpacity = brakeK * alphaDim * 0.20;
     glow.groundPool.visible = pOpacity > 0.015;
     glow.groundPool.material.opacity = pOpacity;
   }
@@ -783,11 +751,6 @@ export function disposeBrakeGlow(glow) {
   for (const h of glow.haloSprites) {
     h.sprite.material.dispose();
     h.sprite.removeFromParent();
-  }
-  for (const b of glow.beamMeshes) {
-    b.geometry.dispose();
-    b.material.dispose();
-    b.removeFromParent();
   }
   for (const l of glow.lights) {
     l.light.removeFromParent();
@@ -815,6 +778,7 @@ export function applyGhost(root, ghostA) {
   if (ghostA === u.lastAlpha) return;
   root.visible = ghostA > 0.02;
   for (const m of u.allMats || []) {
+    if (m === u.brakeCoreMat) continue;
     const base = m.userData.baseAlpha ?? 1;
     m.transparent = ghostA < 0.999 || base < 1;
     m.opacity = ghostA * base;

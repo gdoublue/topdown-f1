@@ -1,13 +1,14 @@
-// 3D 追尾镜头：三种机位（追尾 / 转播远景 / 俯瞰），指数平滑 + 速度感 FOV
+// 3D 追尾镜头：四种机位（追尾 / 低机位 / 转播远景 / 俯瞰），指数平滑 + 速度感 FOV
 // 焦点复用 2D cam.x/cam.y（已含前瞻与平滑），小地图视野框也从这里同步
 import * as THREE from "three";
 import { cam } from "../game/camera.js";
 import { clamp } from "../utils.js";
-import { terrainAt } from "../track/geometry.js";
+import { pitLane, terrainAt } from "../track/geometry.js";
 import { sampleGroundMeshY } from "./track/props.js";
 
 export const CAMERA_MODES = [
   { id: "chase", label: "追尾视角", dist: 13.5, height: 5.4, look: 11, fov: 60 },
+  { id: "close", label: "低机位追车", dist: 7.6, height: 2.05, look: 5, fov: 49 },
   { id: "far",   label: "转播远景", dist: 25,   height: 11.5, look: 7,  fov: 54 },
   { id: "top",   label: "俯瞰视角", dist: 0,    height: 148,  look: 2,  fov: 50 },
 ];
@@ -125,7 +126,8 @@ export function snapCamera3D(car) {
 export function update3DCamera(car, dt) {
   if (!camera3D) return;
   const m = modeSpec(CAMERA_MODES[modeIdx]);
-  const isChase = m.id === "chase";
+  const close = m.id === "close";
+  const isChase = m.id === "chase" || close;
   const zoom = clamp(cam.zoomScale || 1, 0.4, 3);
   const s = 1 / Math.pow(zoom, 0.75);   // 手动视野缩放：越大越近
 
@@ -158,9 +160,9 @@ export function update3DCamera(car, dt) {
   // 手机端追尾视角自动拉近且压低机位（车体更饱满、速度感更强，贴近 QQ 飞车手游镜头比例）
   const isMobileView = typeof document !== "undefined"
     && (document.body.classList.contains("is-mobile") || window.innerWidth <= 960);
-  const mobileDistScale = (isChase && isMobileView) ? 0.65 : 1.0;
-  const mobileHeightScale = (isChase && isMobileView) ? 0.70 : 1.0;
-  const effDist = (m.dist * mobileDistScale + _surge) * s;
+  const mobileDistScale = (!close && isChase && isMobileView) ? 0.65 : 1.0;
+  const mobileHeightScale = (!close && isChase && isMobileView) ? 0.70 : 1.0;
+  const effDist = (m.dist * mobileDistScale + _surge) * (close ? clamp(s, 0.84, 1.25) : s);
   const want = new THREE.Vector3(
     cam.x - hx * effDist,
     roadY + m.height * mobileHeightScale * s, // 相对路面抬高：真实 100m 落差下不悬空/贴地
@@ -171,18 +173,42 @@ export function update3DCamera(car, dt) {
     roadY + 1.1,
     cam.y + hz * m.look * s + rz * _apexShift
   );
-  if (_pitchDirty) {
+  // 近景直接跟随车身，避免高速时相机平滑与二维前瞻叠加使车体移出画面。
+  if (close) {
+    const rise = car.roadPitch || 0;
+    want.set(car.x - hx * effDist, roadY + m.height - rise * effDist, car.y - hz * effDist);
+    wantLook.set(car.x + hx * m.look + rx * _apexShift, roadY + 1.35 + rise * m.look,
+      car.y + hz * m.look + rz * _apexShift);
+  }
+  // 在低矮卷帘门外收短跟车距离，保持视线从门洞穿过，倒车沿用车头方向。
+  const facing = car.pit && pitLane
+    ? (Math.sin(car.angle)*pitLane.tx-Math.cos(car.angle)*pitLane.ty)*pitLane.side : 0;
+  const docking = car.pit?.zone === "apron" || car.pit?.zone === "garage"
+    || (car.pit?.zone === "lane" && Math.abs(facing)>0.24);
+  if (docking) {
+    // 摄像机不退到指挥台内部。空间不足时抬高机位，倒入车库则从门外看车头。
+    const sign = facing < -0.24 ? -1 : 1;
+    const fx = Math.cos(car.angle)*sign, fz = Math.sin(car.angle)*sign;
+    const reach = close ? 6.7 : 8.3;
+    const clear = (car.pit.v-pitLane.wall-3.15)/Math.max(0.05,Math.abs(facing));
+    const dist = clamp(clear,0.8,reach);
+    const height = (close ? 1.85 : 2.75) + (reach-dist)*0.83;
+    want.set(car.x-fx*dist,roadY+height-sign*(car.roadPitch || 0)*dist,car.y-fz*dist);
+    const look = 1.4*dist/reach - (reach-dist)*0.32;
+    wantLook.set(car.x+fx*look,roadY+0.86,car.y+fz*look);
+  }
+  if (_pitchDirty || close) {
     // 俯视角度滑杆：玩家拖动的就是"相机角度"，必须立刻到位；
     // 走平滑插值会让调整看起来像没反应（尤其每秒都在拖一点点的时候）
     _pos.copy(want);
     _look.copy(wantLook);
     _pitchDirty = false;
   } else {
-    _pos.lerp(want, Math.min(1, dt * (isChase ? 5.6 : 4.5)));
-    _look.lerp(wantLook, Math.min(1, dt * (isChase ? 8.2 : 7.0)));
+    _pos.lerp(want, Math.min(1, dt * (docking ? 12 : isChase ? 5.6 : 4.5)));
+    _look.lerp(wantLook, Math.min(1, dt * (docking ? 12 : isChase ? 8.2 : 7.0)));
   }
   const gFloor = sampleGroundMeshY(_pos.x, _pos.z);
-  const tFloor = terrainAt ? terrainAt(_pos.x, _pos.z) : -Infinity;
+  const tFloor = terrainAt && !car.pit ? terrainAt(_pos.x, _pos.z) : -Infinity;
   const camFloor = Math.max(gFloor, tFloor) + 1.2;
   _pos.y = Math.max(_pos.y, roadY + 1.15, camFloor);
 
@@ -204,7 +230,7 @@ export function update3DCamera(car, dt) {
 
   // 速度感 + 加减速 G 值动态 FOV：加速略拉广，重刹略收束聚焦弯心
   const accelFov = isChase ? clamp(gLon * 1.15, -2.8, 2.2) : 0;
-  const fovTarget = m.fov + (isChase ? 9.5 * Math.min(1, spd / 95) + accelFov : 0);
+  const fovTarget = docking ? 57 : m.fov + (isChase ? 9.5 * Math.min(1, spd / 95) + accelFov : 0);
   if (Math.abs(fovTarget - _lastFov) > 0.05) {
     camera3D.fov += (fovTarget - camera3D.fov) * Math.min(1, dt * 4.0);
     if (Math.abs(fovTarget - camera3D.fov) < 0.05) camera3D.fov = fovTarget;
