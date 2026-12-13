@@ -329,9 +329,8 @@ body.is-mobile textarea {
 }
 
 @media (max-width: 960px), (max-width: 1024px) and (pointer: coarse), (max-height: 540px) and (pointer: coarse) {
-  /* 隐藏电脑端冗杂面板：按键说明、版权条、视图工具、大号 8 行计时塔（改由底部 QQ 飞车仪表呈现名次/圈数/时速） */
+  /* 隐藏电脑端冗杂面板：按键说明、视图工具、大号 8 行计时塔（改由底部仪表呈现名次/圈数/时速） */
   #help,
-  #credits,
   #viewTools,
   #standingsPanel {
     display: none !important;

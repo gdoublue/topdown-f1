@@ -38,8 +38,15 @@ export function initMinimap() {
   staticCv.height = MINI_H;
   const m = staticCv.getContext("2d");
 
-  // 统一深邃碳纤维暗底
-  m.fillStyle = "#070c14";
+  // 半透明暗底：不铺满实心黑，让面板毛玻璃与身后赛道透出来（小地图本身也是半透明的），
+  // 只在四周压一层很淡的暗角，保证浅色路面仍有对比。
+  const bg = m.createRadialGradient(
+    MINI_W * 0.5, MINI_H * 0.5, 0,
+    MINI_W * 0.5, MINI_H * 0.5, Math.max(MINI_W, MINI_H) * 0.62
+  );
+  bg.addColorStop(0, "rgba(6,11,18,0.06)");
+  bg.addColorStop(1, "rgba(3,6,11,0.22)");
+  m.fillStyle = bg;
   m.fillRect(0, 0, MINI_W, MINI_H);
 
   m.save();
@@ -58,19 +65,26 @@ export function initMinimap() {
     if (!isLinear) m.closePath();
   };
 
-  // 外路肩/草地交界外框
-  m.strokeStyle = "rgba(0,0,0,0.65)";
-  m.lineWidth = HW * 2 + 6;
+  // 世界坐标 → 保证在极小比例尺（如 6km 直线）下仍占足屏幕像素：
+  // 路面至少 5px、描边至少 2.4px、赛车线至少 1.1px。
+  const wx = (pxW) => pxW / Math.max(1e-6, miniScale);
+  const roadW = Math.max(HW * 2, wx(5));
+  const casingW = roadW + wx(2.4);
+
+  // 深色描边：浅色路面压在亮背景/亮赛道时也有清晰轮廓
+  m.strokeStyle = "rgba(2,6,12,0.82)";
+  m.lineWidth = casingW;
   loop(); m.stroke();
 
-  // 沥青路面
-  m.strokeStyle = "#475569";
-  m.lineWidth = HW * 2;
+  // 沥青路面（提亮到浅石板灰，和半透明深底拉开对比）
+  m.strokeStyle = "#aebfd0";
+  m.lineWidth = roadW;
   loop(); m.stroke();
 
-  // 赛道中心指引浅线
-  m.strokeStyle = "rgba(255,255,255,0.22)";
-  m.lineWidth = 1.2;
+  // 赛车线：路面正中一条细实线，浅色路面用深色，一眼能看清赛道走向
+  // （不用虚线：直线赛道下路面只有几像素宽，虚线会变成"铁轨"）
+  m.strokeStyle = "rgba(8,14,24,0.5)";
+  m.lineWidth = Math.max(wx(1.1), HW * 0.12);
   loop(); m.stroke();
 
   // 进站支路在小比例尺下至少保留一个像素。
@@ -87,7 +101,7 @@ export function initMinimap() {
 
   // 起终点线
   m.strokeStyle = "#f8fafc";
-  m.lineWidth = 3.5;
+  m.lineWidth = Math.max(3.5, wx(3.5));
   m.beginPath();
   m.moveTo(pts[0].x - nor[0].x * HW, pts[0].y - nor[0].y * HW);
   m.lineTo(pts[0].x + nor[0].x * HW, pts[0].y + nor[0].y * HW);

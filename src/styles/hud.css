@@ -493,16 +493,6 @@ body.ai-mode #speedo {
 #helpBody { padding-top: 2px; }
 body.ai-mode #help { bottom: 104px; }
 
-#credits {
-  position: absolute; right: 14px; bottom: 34px;
-  color: rgba(160, 180, 200, .32);
-  font-size: clamp(7px, .64vw, 9px);
-  letter-spacing: .02em;
-  text-shadow: 0 1px 2px rgba(0,0,0,.8);
-  max-width: 40vw;
-  text-align: right;
-}
-
 /* 右下角帧率：转播角标风格，数字固定宽度避免跳动 */
 #fpsCounter {
   position: absolute;
@@ -808,9 +798,6 @@ body.ai-mode #help { bottom: 104px; }
   .tune-btn { margin: 0 8px; }
   body.ai-mode #help { bottom: 86px; }
 }
-
-/* 转播遥测条占据底部时，音频署名让位到开局弹窗，避免文字叠在面板上 */
-body.ai-mode #credits { display: none; }
 
 /* AI 模式底部有遥测条：帧率角标上移，避免被面板压住 */
 body.ai-mode #fpsCounter { bottom: 88px; }

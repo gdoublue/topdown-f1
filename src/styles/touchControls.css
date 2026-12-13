@@ -310,7 +310,6 @@
 }
 
 /* ================= 手机端触控驾驶时 HUD 避让优化 ================= */
-body.touch-driving #help,
-body.touch-driving #credits {
+body.touch-driving #help {
   display: none !important;
 }

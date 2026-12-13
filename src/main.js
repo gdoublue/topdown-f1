@@ -632,6 +632,11 @@ window.addEventListener("keydown", (e) => {
     document.getElementById("trackStartBtn")?.click();
     return;
   }
+  // Enter：冲出赛道后一键复位回赛道中心线（与「↩ 复位赛道」按钮同一条路径）
+  if (e.key === "Enter" && !isModalOpen && recoverToTrack()) {
+    e.preventDefault();
+    return;
+  }
   // B：快捷开关自动驾驶（弹窗打开、焦点在输入框/代码框里时不触发）
   if ((e.key === "b" || e.key === "B") && !isModalOpen) {
     const tag = (e.target && e.target.tagName) || "";
@@ -1300,14 +1305,55 @@ function updateHelpText() {
       : (isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶" : "");
     help.innerHTML = "在线竞速 · J 油门　空格 刹车　S/↓ 倒车 · 1-7 / Tab 换视角 · B 自动驾驶 · Esc 退出 (认输)" + focusAuto;
   } else if (mode === "solo" && onlinePractice) {
-    help.innerHTML = "在线练习 · J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · B 自动驾驶 · T 换赛道 · R 重开 · Esc 退出到练习房" + auto;
+    help.innerHTML = "在线练习 · J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · B 自动驾驶 · T 换赛道 · Enter 复位赛道 · Esc 退出到练习房" + auto;
   } else if (mode === "spectate") {
     help.innerHTML = "AI 锦标赛 · 点击顶部或按 T 选赛道 · 1-7 换视角 · V 切换镜头 · + / - 倍速快进 · R 重开 · Esc 菜单";
   } else if (mode === "vs") {
-    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · R 重开 · Esc 退出到赛道设置" + auto;
+    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 退出到赛道设置" + auto;
   } else {
-    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · V 切换镜头 · B 自动驾驶 · T 选赛道 · R 重开 · Esc 退出到赛道设置" + auto;
+    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 退出到赛道设置" + auto;
   }
+}
+
+// 复位赛道：冲出赛道（草地 / 缓冲区）且玩家本人在手动驾驶时才可用；在线对战与观战不提供
+function canRecoverToTrack() {
+  const car = cars[focusIndex];
+  return Boolean(car && car.surf >= 2 && started && race.state === "racing" && !resultsShown
+    && mode !== "spectate" && mode !== "onlinerace" && !isAIDriven(focusIndex));
+}
+
+// 把焦点赛车送回赛道中心线（「↩ 复位赛道」按钮与 Enter 快捷键共用同一条路径）
+function recoverToTrack() {
+  if (!canRecoverToTrack()) return false;
+  const car = cars[focusIndex];
+  const near = nearestIndex(car.x, car.y, car.nearIdx);
+  const idx = near.i;
+  const p = pts[idx];
+  const t = tan[idx];
+  if (!p || !t) return false;
+  car.x = p.x;
+  car.y = p.y;
+  car.angle = Math.atan2(t.y, t.x);
+  car.speed = Math.min(Math.max(car.speed || 0, 0), 14);
+  car.steer = 0;
+  car.steerCmd = 0;
+  car.wheelAngle = 0;
+  car.reverseHold = 0;
+  car.yawRate = 0;
+  car.slipAngle = 0;
+  car.slideV = 0;
+  car.shake = 0;
+  car.lockShake = 0;
+  car.skidI = 0;
+  car.prevWheels = null;
+  car.surf = 0;
+  car.nearIdx = idx;
+  car.trackS = near.s;
+  updateRoadProfile(car);
+  recoverTrackBtn?.classList.add("hidden");
+  offTrackWarnEl?.classList.add("hidden");
+  showMsg("↩ 已复位至赛道", "", 900);
+  return true;
 }
 
 function initStartFlow() {
@@ -1329,40 +1375,12 @@ function initStartFlow() {
   const autoPill = document.getElementById("autopilotPill");
   if (autoPill) autoPill.addEventListener("click", toggleAutopilotQuick);
 
-  // 冲出跑道一键复位到赛道中心线（仅 off-track 且玩家手动驾驶时显示）
+  // 冲出跑道一键复位到赛道中心线（仅 off-track 且玩家手动驾驶时可用，Enter 快捷键走同一条路径）
   if (recoverTrackBtn) {
     const doRecover = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const car = cars[focusIndex];
-      if (!car || !(car.surf >= 2) || mode === "onlinerace" || mode === "spectate") return;
-      const near = nearestIndex(car.x, car.y, car.nearIdx);
-      const idx = near.i;
-      const p = pts[idx];
-      const t = tan[idx];
-      if (!p || !t) return;
-      car.x = p.x;
-      car.y = p.y;
-      car.angle = Math.atan2(t.y, t.x);
-      car.speed = Math.min(Math.max(car.speed || 0, 0), 14);
-      car.steer = 0;
-      car.steerCmd = 0;
-      car.wheelAngle = 0;
-      car.reverseHold = 0;
-      car.yawRate = 0;
-      car.slipAngle = 0;
-      car.slideV = 0;
-      car.shake = 0;
-      car.lockShake = 0;
-      car.skidI = 0;
-      car.prevWheels = null;
-      car.surf = 0;
-      car.nearIdx = idx;
-      car.trackS = near.s;
-      updateRoadProfile(car);
-      recoverTrackBtn.classList.add("hidden");
-      offTrackWarnEl?.classList.add("hidden");
-      showMsg("↩ 已复位至赛道", "", 900);
+      recoverToTrack();
     };
     recoverTrackBtn.addEventListener("click", doRecover);
     recoverTrackBtn.addEventListener("touchend", doRecover, { passive: false });
@@ -2170,8 +2188,7 @@ function frame(ts) {
   updatePitNotice(!isModalOpen && !offTrack && started && !resultsShown && !isAIDriven(focusIndex)
     ? cars[focusIndex] : null);
   offTrackWarnEl?.classList.toggle("hidden", !offTrack);
-  const canRecover = offTrack && started && race.state === "racing" && !resultsShown
-    && mode !== "spectate" && mode !== "onlinerace" && !isAIDriven(focusIndex);
+  const canRecover = !isModalOpen && canRecoverToTrack();
   recoverTrackBtn?.classList.toggle("hidden", !canRecover);
 
   // 全 AI 观战模式：全员完赛后自动重开（结算大屏弹出时暂停自动重开）

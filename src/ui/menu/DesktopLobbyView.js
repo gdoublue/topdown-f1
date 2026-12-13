@@ -178,9 +178,10 @@ export function buildDesktopShellMarkup(onlineInnerMarkup) {
           <span><b>A D / ← →</b> 转向</span>
           <span><b>V</b> 切换视角</span>
           <span><b>B</b> 自动驾驶</span>
+          <span><b>Enter</b> 复位赛道</span>
           <span><b>Esc</b> 逐级返回</span>
         </div>
-        <span class="qq-brand-copy">SPEED 3D GP · QQ SPEED INSPIRED UI</span>
+        <span class="qq-brand-copy">SPEED 3D GP · FORMULA RACING</span>
       </footer>
     </div>
   `;

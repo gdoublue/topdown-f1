@@ -90,6 +90,7 @@ export function initInput(onRestart) {
     }
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     keys.add(k);
+    // R：重开本场（Enter 是「复位赛道」，在 main.js 的全局快捷键里处理）
     if (k === "r" && !e.repeat && onRestart) onRestart();
   });
   window.addEventListener("keyup", function (e) {

@@ -148,7 +148,7 @@ canvas#cv {
   50% { opacity: 1; transform: scale(1.15); }
 }
 
-/* 左上角小地图容器 */
+/* 左上角小地图容器：底色比其它面板更通透，让身后赛道透出来，赛道本身画浅色便于辨认 */
 #miniWrap {
   left: 16px;
   top: 16px;
@@ -156,6 +156,7 @@ canvas#cv {
   padding: 0 8px 8px;
   z-index: 10;
   overflow: hidden;
+  background: linear-gradient(180deg, rgba(12, 17, 24, 0.44) 0%, rgba(5, 8, 13, 0.50) 100%);
 }
 #miniWrap .panel-header {
   margin: 0 -8px 6px;

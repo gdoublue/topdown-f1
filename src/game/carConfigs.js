@@ -146,7 +146,7 @@ export const AI_CONFIGS = [
   },
   {
     id: "smooth-cruiser",
-    // 按量产版实车标定：1138 kW / 2360 kg / 0-100 km/h 1.98s / 极速 350 km/h / 100-0 制动 30.8m
+    // 按量产版实车标定：1138 kW(1548PS) / 2360 kg / 0-100 1.98s / 0-200 5.86s / 极速 350 km/h / 100-0 30.8m
     name: "小米 SU7 Ultra #7 (1548PS · 三电机弹射与碳陶瓷深刹)",
     shortName: "SU7 Ultra #7",
     team: "小米",
@@ -170,9 +170,11 @@ export const AI_CONFIGS = [
       maxSpeed: [97.2, 87.5, 33.6],   // 350 km/h 电子限速；路肩 315；草地同其余车
       latGrip: 12.75,                 // 赛道半热熔胎 ≈1.30g
       maxOmega: 3.50,
-      powerKW: 1138,                  // 1548PS
+      // 1548PS = 1138 kW 是电机峰值，实车受电池/热衰减与逆变器限制，
+      // 纵向加速按官方 0-200 km/h 5.86s 反标定等效轮上功率 ≈790 kW（峰值功率直接代入会快出约 1.2s）
+      powerKW: 790,
       massKg: 2360,                   // 整备质量
-      launchAccel: 14.2,              // 0-100 km/h ≈1.98s
+      launchAccel: 14.4,              // 0-100 km/h ≈1.98s
       brakeMult: 0.21,                // 100-0 km/h ≈30.7m（实车 30.8m）
       steerRate: 9.5
     }
@@ -199,13 +201,17 @@ export const AI_CONFIGS = [
     driver: geminiDriver,
     perf: {
       chassis: "sportEV",
-      maxSpeed: [137.8, 124.0, 33.6],
-      latGrip: 17.0,
+      // 实车：四电机 3000PS / 2220kW、1200V 平台、整备 2475kg；
+      // 极速 503.17 km/h（2026-11 阿布扎比，FIA/吉尼斯认证）、纽北 6:59.157。
+      // 官方未公布 0-100 / 0-200，加速按电机峰值折减（与 SU7 Ultra 同一折减比 ≈0.69）反标定，
+      // 并参考普通版 U9（1306PS、0-100 2.36s）把 0-100 定在 ≈1.9s。
+      maxSpeed: [139.8, 125.8, 33.6],  // 503.2 km/h 极速纪录；路肩 90%；草地同其余车
+      latGrip: 17.0,                   // ≈1.73g（云辇-X 主动悬架 + 赛道胎）
       maxOmega: 2.60,
-      powerKW: 1600,
+      powerKW: 1540,                   // 等效轮上功率（峰值 2220kW 的 ≈0.69）
       massKg: 2475,
-      launchAccel: 14.6,
-      brakeMult: 0.32,
+      launchAccel: 14.8,               // 0-100 km/h ≈1.9s（官方未公布）
+      brakeMult: 0.22,                 // 钛合金碳陶 ≈1.38g（官方未公布）
       steerRate: 9.5
     }
   },
