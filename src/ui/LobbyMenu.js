@@ -270,6 +270,8 @@ export class LobbyMenu {
     // 手机端：二级页隐藏左上角品牌字，把空间完整让给大号「‹ 返回」按钮
     if (homeLogo) homeLogo.classList.toggle("hidden", !!showBack);
     if (spectateBtn) spectateBtn.classList.toggle("hidden", this.step !== "mode");
+    // 房间内由「我的出战赛车」提供个人智驾入口，全局入口不显示旧的个人偏好。
+    this.root.querySelector("#autopilotOpenBtn")?.classList.toggle("hidden", this.step === "online" && this.onlineSubView === "room");
 
     if (badgeEl) {
       badgeEl.textContent = stepBadge;

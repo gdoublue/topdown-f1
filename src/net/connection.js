@@ -1,5 +1,5 @@
 // WebSocket 连接封装：握手 / 事件分发 / 状态管理
-// 协议与服务端 server/net/gateway.js 对应（v1, JSON 文本帧）
+// 协议与服务端 server/net/gateway.js 对应（控制消息 JSON，高频状态协商二进制）
 //
 // 传输层是双通道：
 //   · 大厅 / 房间 / 开赛 / 成绩 / 信令 —— WebSocket（可靠有序，低频）
@@ -8,10 +8,27 @@
 // DataChannel 建不起来（缺 STUN、被墙、UDP 不通）时自动全程回落 WebSocket，游戏无感。
 import { rtc } from "./rtc.js";
 
-const handlers = new Map();
+import { createStateCodec, STATE_CODEC, MAX_STATE_QUEUE } from "./stateCodec.js";
+import { createNetworkStats } from "./networkStats.js";
 
-// 允许走 UDP 的消息类型：只认最新的高频位姿包，丢一包无所谓
-const UDP_TYPES = new Set(["car_state"]);
+const handlers = new Map();
+let codec = null;
+let stats = createNetworkStats();
+function receiveWire(data, path) {
+  let msg;
+  try { msg = typeof data === "string" ? JSON.parse(data) : codec?.decode(data); }
+  catch { return; }
+  if (!msg) return;
+  if (msg.t === "race_start") {
+    codec = session?.stateCodec === STATE_CODEC && msg.wireIds ? createStateCodec(msg.raceId, msg.wireIds) : null;
+    stats = createNetworkStats();
+  }
+  if (msg.t === "snapshot" || msg.t === "peers_bundle" || msg.t === "peer_state") {
+    stats.receive(performance.now(), data.byteLength ?? data.length, path, msg);
+  }
+  if (msg.t === "pong") msg.path = path;
+  dispatch(msg);
+}
 
 let ws = null;
 let status = "idle";
@@ -37,7 +54,7 @@ function dispatch(msg) {
       rtc.start({
         iceServers: msg.rtc.iceServers,
         sendSignal: (o) => sendWs(o),
-        onMessage: dispatch,
+        onMessage: data => receiveWire(data, "udp"),
       });
     }
   }
@@ -64,6 +81,8 @@ handlers.set("rtc_ice", new Set([(m) => rtc.handleIce(m)]));
 
 // 拆掉底层连接但不通知上层：重连换连接时用（那种情况不是掉线，不该弹提示/再触发重连）
 function teardown() {
+  codec = null;
+  stats = createNetworkStats();
   const sock = ws;
   ws = null;
   status = "idle";
@@ -81,6 +100,12 @@ export const conn = {
   // 诊断：状态数据当前实际走的是哪条通道
   get transport() { return rtc.transport; },
   get rtcState() { return rtc.state; },
+  get network() { return stats; },
+  get binary() { return !!codec; },
+  probe(ts) {
+    if (rtc.open && session?.stateCodec === STATE_CODEC && rtc.trySend(JSON.stringify({ t: "ping", ts }))) return;
+    sendWs({ t: "ping", ts });
+  },
 
   // 连接并完成 hello 握手；resolve(welcomePayload) / reject(error)
   connect(url, { fingerprint, nickname }) {
@@ -104,19 +129,18 @@ export const conn = {
       settle = { resolve, reject, done: false };
       const sock = new WebSocket(url);
       ws = sock;
+      sock.binaryType = "arraybuffer";
       // 旧 socket 的 onclose 是异步到达的，可能晚于新连接建立；
       // 只要 ws 已经不是它自己，就说明这条事件已经过期，必须忽略。
       const stale = () => ws !== sock;
 
       sock.onopen = () => {
         if (stale()) return;
-        sock.send(JSON.stringify({ t: "hello", fingerprint, nickname }));
+        sock.send(JSON.stringify({ t: "hello", fingerprint, nickname, stateCodec: STATE_CODEC, manualRules: true }));
       };
       sock.onmessage = (e) => {
         if (stale()) return;
-        let msg;
-        try { msg = JSON.parse(e.data); } catch { return; }
-        dispatch(msg);
+        receiveWire(e.data, "websocket");
       };
       sock.onerror = () => {
         if (stale()) return;
@@ -143,9 +167,16 @@ export const conn = {
   off(type, fn) { handlers.get(type)?.delete(fn); },
 
   send(obj) {
-    // 位姿高频包优先走 UDP：链路无队头阻塞，丢包不阻塞后续
-    if (obj && UDP_TYPES.has(obj.t) && rtc.trySend(obj)) return true;
-    return sendWs(obj);
+    if (obj?.t !== "car_state") return sendWs(obj);
+    const data = codec ? codec.encode(obj) : JSON.stringify(obj);
+    const sent = rtc.trySend(data);
+    let ok = sent === true;
+    if (!sent && ws?.readyState === 1 && ws.bufferedAmount < MAX_STATE_QUEUE) {
+      ws.send(data);
+      ok = true;
+    }
+    stats.sent(performance.now(), ok ? data.byteLength ?? data.length : 0);
+    return ok;
   },
 
   isOpen() { return !!ws && ws.readyState === 1; },

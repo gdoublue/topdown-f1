@@ -211,6 +211,7 @@ export function initOnlineUI(callbacks = {}) {
       return;
     }
     if (pendingJoinRoomId) pendingJoinRoomId = null;   // 其他失败原因交给通用提示
+    if (msg.code === "client_update" && room) renderRoom();
     flashRoomError(errorText(msg), 4000);
   });
 
@@ -603,12 +604,14 @@ function refreshLobby() {
 function renderLobbyBody() {
   const prevTrack = $("createTrackSel")?.value;
   const prevFillAI = $("createFillAI")?.checked;
+  const prevAutopilot = $("createAllowAutopilot")?.checked;
   el.lobbyBody.innerHTML = (roomError ? `<p class="online-error">⚠️ ${escapeHtml(roomError)}</p>` : "")
     + (currentTab === "boards" ? boardsHtml() : roomsHtml());
   const trackSel = $("createTrackSel");
   const fillAI = $("createFillAI");
   if (trackSel && prevTrack) trackSel.value = prevTrack;
   if (fillAI && prevFillAI !== undefined) fillAI.checked = prevFillAI;
+  if ($("createAllowAutopilot") && prevAutopilot !== undefined) $("createAllowAutopilot").checked = prevAutopilot;
   if (trackSel) syncTrackPreview("createTrackPreview", trackSel.value);
 }
 
@@ -675,6 +678,7 @@ function roomsHtml() {
               <span>· 👥 ${r.playerCount}/${r.maxPlayers}</span>
               ${r.spectatorCount ? `<span>· 👀 ${r.spectatorCount}</span>` : ""}
               <span>· ${r.fillAI === false ? "纯玩家" : "含 AI"}</span>
+              ${r.allowAutopilot === false ? "<span>· 仅手动</span>" : ""}
               ${others.length ? `<span class="ol-mates">· 车手: ${escapeHtml(others.join("、"))}</span>` : ""}
             </div>
           </div>
@@ -691,6 +695,7 @@ function roomsHtml() {
         <select id="createTrackSel" aria-label="选择建房赛道">${trackOpts}</select>
       </div>
       <label class="online-ck ol-ai-switch"><input type="checkbox" id="createFillAI" checked><span>🤖 AI 补位</span></label>
+      ${s.manualRules ? '<label class="online-ck ol-ai-switch"><input type="checkbox" id="createAllowAutopilot" checked><span>允许智驾</span></label>' : ""}
       <button class="qq-cta-btn ol-create-cta" id="createRoomBtn" type="button"><span>➕ 创建房间</span><em>▸</em></button>
     </div>
     <div class="online-list ol-rooms-list">${roomRows}</div>`;
@@ -706,7 +711,8 @@ function onLobbyClick(e) {
   if (e.target.closest("#createRoomBtn")) {
     const trackId = $("createTrackSel")?.value || "shanghai";
     const fillAI = $("createFillAI")?.checked ?? true;   // 不勾选就没有电脑，纯玩家 PK
-    conn.send({ t: "room_create", trackId, fillAI });
+    const allowAutopilot = $("createAllowAutopilot")?.checked ?? true;
+    conn.send({ t: "room_create", trackId, fillAI, allowAutopilot });
     return;
   }
   const join = e.target.closest("[data-join-room]");
@@ -854,6 +860,7 @@ function renderRoom() {
         ? `<p class="online-error viewer-hint">⏱ 全员已就绪 · ${Math.ceil(autoStartMs / 1000)} 秒后自动发车</p>`
         : "";
 
+  const manualOnly = room.allowAutopilot === false;
   const trackSetupHtml = isHost
     ? `<div class="ol-setup-card ol-track-card">
         <div class="ol-track-card-row">
@@ -866,6 +873,10 @@ function renderRoom() {
             </div>
           </div>
         </div>
+        ${conn.session?.manualRules ? `<label class="online-ck ol-ai-switch ol-driving-rule">
+          <input type="checkbox" id="roomAllowAutopilot" ${manualOnly ? "" : "checked"} ${inRace ? "disabled" : ""}>
+          <span>允许智驾</span><small>${manualOnly ? "所有车手须手动驾驶" : "车手可自行开关"}</small>
+        </label>` : ""}
       </div>`
     : `<div class="ol-setup-card ol-track-card is-guest">
         <div class="ol-track-card-row">
@@ -873,7 +884,7 @@ function renderRoom() {
           <div class="ol-guest-track">
             <span class="ol-guest-kicker">🏁 本场赛道（房主设定）</span>
             <b>${track ? track.flag + " " + escapeHtml(track.name) : escapeHtml(room.trackId)}</b>
-            <small>${lapsText} · ${room.fillAI ? `AI 补位 ${aiCount} 台` : "纯玩家对战"}</small>
+            <small>${lapsText} · ${room.fillAI ? `AI 补位 ${aiCount} 台` : "纯玩家对战"} · ${manualOnly ? "仅手动" : "允许智驾"}</small>
           </div>
         </div>
       </div>`;
@@ -886,8 +897,9 @@ function renderRoom() {
     : `<div class="ol-setup-card ol-car-card">
         <div class="ol-box-head">
           <span class="ol-box-title"><i class="ol-mycar-dot" style="background:${carColor(myCarId)}"></i>我的出战赛车</span>
+          ${manualOnly ? '<span class="ol-manual-badge">仅限手动</span>' : `
           <button class="qq-pill-btn ol-auto-pill ${isAutopilotOn() ? "on" : ""}" id="roomAutopilotBtn" type="button"
-            title="开启后由算法驾驶你的赛车">🤖 智驾:${isAutopilotOn() ? "开" : "关"}</button>
+            title="开启后由算法驾驶你的赛车">🤖 智驾:${isAutopilotOn() ? "开" : "关"}</button>`}
         </div>
         <div class="ol-car-stepper">
           <button type="button" class="ol-step-btn" data-room-car-step="-1" aria-label="上一辆赛车">‹</button>
@@ -987,6 +999,7 @@ function onRoomChange(e) {
     conn.send({ t: "room_set", trackId: e.target.value });
   }
   else if (id === "roomFillAI") conn.send({ t: "room_set", fillAI: e.target.checked });
+  else if (id === "roomAllowAutopilot") conn.send({ t: "room_set", allowAutopilot: e.target.checked });
   else if (id === "roomLapsSel") {
     roomLaps = Number(e.target.value) || 0;
     // 圈数也同步给服务器：非房主要能提前看到房主的设定，而不是开赛才知道

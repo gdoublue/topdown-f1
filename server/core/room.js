@@ -19,6 +19,7 @@ export class Room {
     this.trackId = opts.trackId || "shanghai";
     this.laps = 0;                               // 房主指定的圈数（0 = 赛道默认），开赛前对全员可见
     this.sameCar = opts.sameCar === true;        // 旧字段保留（房间 UI 已不再暴露"同车竞技"）
+    this.allowAutopilot = opts.allowAutopilot !== false;
     this.fillAI = opts.fillAI !== false;         // AI 补位空余发车位；false = 纯玩家对战
     this.maxPlayers = Math.min(opts.maxPlayers || SERVER_CONFIG.maxPlayersPerRoom, SERVER_CONFIG.maxPlayersPerRoom);
     this.maxSpectators = Math.min(
@@ -132,6 +133,7 @@ export class Room {
       laps: this.laps,
       sameCar: this.sameCar,
       fillAI: this.fillAI,
+      allowAutopilot: this.allowAutopilot,
       hostId: this.hostId,
       playerCount: this.racerCount(),
       maxPlayers: this.maxPlayers,

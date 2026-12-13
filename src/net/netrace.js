@@ -1,28 +1,8 @@
 import { surfaceAt } from "../track/surface.js";
 import { chassisFor, wheelContacts } from "../car/handling.js";
 import { resolvePitContact } from "../car/pitDriving.js";
-// 在线竞速客户端（QQ飞车式高帧率连续插值 + 零延迟本地非对称碰撞模型）
-//
-// 1. 自车：完全本地 60fps 模拟（与单机同款物理），零网络延迟——手感与单机一致
-//    完赛时本地计时并向服务器上报成绩（服务器做合理性校验与排名）
-// 2. 远端车（人类+AI）—— 固定延时播放缓冲 + 时间戳样条插值（见 remoteSync.js）：
-//    - 渲染时钟只锚在服务端快照时间戳 ts 上（均匀 tick 轴）：一次锁定时钟偏移，
-//      之后按本机 dt 恒速推进，不随任何包跳变 —— 真人采样再不均匀也推不动它，
-//      AI 因此保持改造前的丝滑匀速
-//    - 远端统一延后 REMOTE_DELAY_MS 播放（FPS 式插值缓冲）：宁可看"过去式"残影，
-//      也不让不均匀到达的坐标直接驱动画面
-//    - 60Hz 上报 + 服务端收到即转发（peer_state）：把缓冲需要覆盖的"空档"从
-//      66ms（33ms 采样 + 33ms 快照节拍）压到 ~17ms，播放延迟因此从 120ms 降到 80ms
-//    - 发送端采样时间戳 st：真人真实采样间隔被完整保留，不被 33ms 网格量化
-//    - 非均匀 Catmull-Rom 样条插值：关键帧处速度连续，不会"快一帧慢一帧"
-//    - 断流速度外推（Dead Reckoning）+ 12ms 微平滑兜底，绝不急刹卡顿
-//    - 远端车轮胎印：不跑物理，用插值出来的位姿本地反推纵向/横向加速度自己补印
-//      （零带宽、零协议改动；见 emitRemoteSkid）
-// 3. 联网碰撞（QQ 飞车非对称碰撞模型）：
-//    - 自车与远端车本地碰撞检测（getCarDistance），自车即时硬分离与减速阻挡（0 延迟、绝不穿模）
-//    - 后车追尾前车时，后车承担动量损失，前车速度保持（公平无穿车漏洞、不被后方顶飞）
-//    - 远端车受击时叠加微量平滑弹性排斥（Visual Pushback），带接触火花扬尘、车身震动与碰撞音效
-// 4. 比赛时钟（倒计时/开赛/结束）由服务器权威驱动
+// 自车在本地模拟；远端用服务器时钟驱动插值，每车独立吸收抖动。
+// 画面与短时预测同时确认接触才处理本地碰撞，视觉推开不写回网络样本。
 import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance } from "../track/geometry.js";
 import { setRaceLaps, PHYS } from "../config.js";
 import { createCar, stepCar, finishedCarInput, getCarDistance, nearestIndex, updateRoadProfile } from "../car/physics.js";
@@ -31,31 +11,23 @@ import { updateCarLap } from "../game/race.js";
 import { applyCarConfig, AI_CONFIGS, driveAI, createAIInput } from "../game/ai.js";
 import { race as globalRace, simClock, START_LIGHT_COUNT } from "../game/race.js";
 import { conn } from "./connection.js";
-import { sampleRemote, createClockOffset, createPlayoutClock, createDelayController } from "./remoteSync.js";
+import { sampleRemote, predictContact, createClockOffset, createPlayoutClock, createDelayController } from "./remoteSync.js";
 import * as audio from "../game/audio.js";
 
 // 自车状态上报：60Hz 固定节拍（用累积器驱动，与渲染帧率完全解耦）。
 // 上报越密，接收端需要覆盖的"采样空档"越小 → 远端播放延迟可以压得越低；
-// 同时别人看你过弯也更顺。代价约 12KB/s/人（JSON 文本帧），完全可接受。
+// 同时别人看你过弯也更顺。二进制状态上报 53 字节/帧，60Hz 约 3.1 KiB/s。
 // 30fps 的客户端会自动退化成逐帧上报（33ms），不会报错。
 const SAMPLE_HZ = 60;
 const SAMPLE_MS = 1000 / SAMPLE_HZ;
-// 远端固定播放延迟（FPS 式插值缓冲）。
-// 预算 = 一个上报间隔(16.7ms) + 网络抖动余量。服务端改成"收到即转发"后，
-// 预算里不再含 0~33ms 的快照节拍等待，因此从 120ms 压到 80ms：
-//   实测（48 组抖动×发送频率扫描）60Hz 上报 + 抖动≤60ms 时断流外推 0%，
-//   30Hz 上报（低端机）+ 抖动 40ms 时约 0.8%，靠航位推算 + 12ms 平滑吸收。
-// 网络质量好的局可以试 70（再省 10ms，抖动>40ms 的玩家会开始依赖外推）。
-// 80ms 是**标称值**：链路干净时恒定不变；一旦有对端的缓冲真的被掏空（单包尖峰 / 持续变差），
-// 自适应控制器会把播放延迟最多垫到 150ms，链路恢复后再慢慢退回 80ms。
-const REMOTE_DELAY_MS = 80;
-// 自适应延迟上限：链路真的差时最多退到 150ms（实测再往上收益递减、滞后反而明显）
+// 先按 80ms 预热，稳定后逐步靠近 50ms。每车的额外缓冲独立处理。
+const REMOTE_DELAY_MS = 50;
+const START_DELAY_MS = 80;
 const REMOTE_DELAY_MAX_MS = 150;
 // 位姿平滑常数（秒）：只用于吸收残余抖动/修正跳变。
-// 人类对端放宽到 25ms（约 1.2m 滞后）：不可控的部分（对方主线程卡、包到达不齐）
-// 只能靠这一层吃掉，宁可整体"略旧 1m"，也不要高频抽搐。
-const SMOOTH_TAU_HUMAN = 0.025;
-const SMOOTH_TAU_AI = 0.010;
+// 线性移动目标的滞后约等于时间常数，真人在 60 m/s 下约 1.08 米。
+const SMOOTH_TAU_HUMAN = 0.018;
+const SMOOTH_TAU_AI = 0.007;
 const SMOOTH_TAU_ANGLE = 0.030;
 // 失联分档（毫秒）：< ghost 正常；ghost ~ remove 半透明且不再参与碰撞；> remove 直接隐藏。
 // 依据：播放缓冲 80ms + 外推 250ms 之后已经彻底定格，800ms 起就没有"还在跑"的观感了。
@@ -73,12 +45,8 @@ const RECOVER_TAU = 0.07;
 // 240ms 不够：额外延迟回落 / 偏移平移时采样点会小幅前移，一旦越过 buf[0]，
 // sampleRemote 只能返回"最老的一个样本"→ 远端车瞬间倒回去一段再冲上来。
 const HISTORY_MS = 700;
-// 每车播放点的"安全边距"死区（毫秒）—— 这是消除抽搐/闪烁的关键：
-//   lead = 播放点 − 最新样本时刻。目标是把 lead 稳定压在这个区间里（始终在样本后面），
-//   这样永远走样条插值，不会碰到外推（外推会冻结车头角度，还会让 recX 回弹反复注入）。
-//   lead > −NEAR → 往后垫延迟；lead < −FAR → 才允许慢慢收回；中间【什么都不做】。
-// 没有这个死区就是开关控制：播放点来回横跳，画面表现为高频抽搐。
-const LEAD_NEAR_MS = 30;
+// 播放点离最新样本过近时补深，过远时快速回落；中间范围需持续稳定才缓慢收回。
+const LEAD_NEAR_MS = 22;
 const LEAD_FAR_MS = 110;
 const EXTRA_RISE_FAST_MS_PER_SEC = 240;   // 补深速率（比常规 150 快，但仍是连续变化，不是跳变）
 // 每车额外延迟上限：300ms 已经能覆盖"6~10fps 的对端 + 链路晚到"，
@@ -86,24 +54,36 @@ const EXTRA_RISE_FAST_MS_PER_SEC = 240;   // 补深速率（比常规 150 快，
 const EXTRA_MAX_MS = 300;
 
 let active = false;
+let raceId = null;
+let lastTick = -1;
+let lastSnapshotTs = -1;
+
+// 旧服务端没有局号时也兼容。新局、重进观战都从 race_start 建立新的时间轴。
+function acceptsRacePacket(msg) {
+  return active && !finishResults && (msg.raceId ?? null) === raceId;
+}
 let myId = null;
 let cars = [];
 // 自动驾驶（在线对战）：自车在本地模拟，算法接管时用 driveAI 生成控制量
+let allowAutopilot = true;
 let netAutopilot = { on: false, driver: null };
 const autoOthers = [];
 export function setNetAutopilot(on, driver) {
-  netAutopilot = { on: !!on, driver: driver || null };
+  netAutopilot = { on: allowAutopilot && !!on, driver: allowAutopilot ? driver : null };
 }
 let entries = [];                       // { netId, isMe, car, buf: [], off, pushX, pushY }
 // 渲染时间轴：全部用"本地 performance.now 毫秒"表达。
 // 唯一驱动源 = 服务端快照时间戳（均匀 tick），实体样本只被插值、不推动时钟。
-const clock = createPlayoutClock({ delayMs: REMOTE_DELAY_MS });
+const clock = createPlayoutClock({ delayMs: REMOTE_DELAY_MS, initialDelayMs: START_DELAY_MS });
 // 服务器时钟 → 本机时钟：热机取最小值后【一次锁定】，再也不随包跳变
 const srvClock = createClockOffset();
 // 自适应播放延迟：用"缓冲是否见底"做反馈（见 remoteSync.createDelayController）。
 // 不用"到达时刻 − 采样时刻"估抖动：那个差值里混着浏览器派发消息的主线程调度延迟，
 // 在干净的本机链路上也能测出 25~56ms 的假抖动，会把延迟白白顶到 100ms 以上。
-const delayCtl = createDelayController({ baseMs: REMOTE_DELAY_MS, maxMs: REMOTE_DELAY_MAX_MS });
+const delayCtl = createDelayController({
+  baseMs: REMOTE_DELAY_MS, initialMs: START_DELAY_MS, maxMs: REMOTE_DELAY_MAX_MS,
+  calmMs: 2000, fallMsPerSec: 10,
+});
 let sampleAcc = 0;                      // 上报节拍累积器（与帧率无关）
 let lastSendSt = 0;                     // 上次上报用的模拟时刻（同一时刻不重复发）
 let lastSrvOff = null;                  // 上一次用到的服务器时钟偏移（变化时必须平移参考轴）
@@ -111,7 +91,7 @@ let lastSrvOff = null;                  // 上一次用到的服务器时钟偏�
 // 用 __gp.net.jumps 看"瞬移"到底有多大、发生在什么缓冲状态下。
 const jumps = [];
 const JUMP_LOG_MAX = 24;
-let netStarved = false;                 // 上一帧是否有"健康对端"的缓冲被掏空（自适应延迟输入）
+let netStarved = false;                 // 多车同时缺包才增加全局缓冲
 let serverState = "countdown";
 // ================= 发车时钟（让所有客户端在同一个绝对时刻起步） =================
 // 旧做法：等自己收到 "state=racing" 的快照才开始踩油门。每个客户端收到那一刻都比
@@ -138,7 +118,7 @@ function startPingLoop() {
   if (pingTimer) return;
   pingTimer = setInterval(() => {
     if (!conn.isOpen()) return;
-    conn.send({ t: "ping", ts: performance.now() });
+    conn.probe(performance.now());
   }, 700);
   pingTimer.unref?.();
 }
@@ -152,7 +132,7 @@ function onPong(msg) {
   if (!Number.isFinite(st) || !Number.isFinite(perf)) return;
   const rtt = now - st;
   if (rtt < 0 || rtt > 3000) return;
-  latestPing = { ms: Math.round(rtt), at: now };
+  if (!latestPing || st > latestPing.st) latestPing = { ms: Math.round(rtt), at: now, st, path: msg.path };
   if (startSync.offPerf == null || rtt <= startSync.rtt || now - startSync.at > 15000) {
     startSync.rtt = rtt;
     startSync.at = now;
@@ -186,7 +166,19 @@ export const netrace = {
   get pingMs() {
     return latestPing && performance.now() - latestPing.at < 3000 ? latestPing.ms : null;
   },
+  get diagnostics() {
+    const data = conn.network.read(performance.now());
+    const rtt = this.pingMs;
+    const poor = data.ageMs > 700 || rtt > 180 || data.lossPct > 5 || data.jitterMs > 50;
+    const fair = data.ageMs > 200 || rtt > 90 || data.lossPct > 1 || data.jitterMs > 20;
+    return {
+      ...data, rttMs: rtt, pingPath: rtt == null ? null : latestPing.path,
+      binary: conn.binary, bufferMs: Math.round(REMOTE_DELAY_MS + clock.offsetMs),
+      quality: poor ? "poor" : rtt == null ? "unknown" : fair ? "fair" : "good",
+    };
+  },
   get active() { return active; },
+  get allowAutopilot() { return allowAutopilot; },
   get cars() { return cars; },
   get results() { return finishResults; },
   get state() { return serverState; },
@@ -194,13 +186,15 @@ export const netrace = {
   // extrap=当时是否在断流外推，extra/delay=该车额外延迟与全局目标延迟
   get jumps() { return jumps.slice(); },
   // 网络诊断快照（控制台 / 现场排查用）：
-  //   delayMs   当前目标播放延迟（80 = 标称，抖动大时最多 150）
+  //   delayMs   当前全局目标缓冲（50 ~ 150ms），appliedMs 是实际生效值
   //   offsetMs  已经实际生效的额外延迟
-  //   starved   上一帧是否有健康对端的缓冲被掏空
+  //   starved   上一帧是否多车同时断流
   //   cars      每个远端车的新鲜度与失联档位（0 正常 / 1 半透明 / 2 已隐藏）
   get stats() {
     return {
+      network: this.diagnostics,
       delayMs: Math.round(clock.delayMs),
+      appliedMs: Math.round(REMOTE_DELAY_MS + clock.offsetMs),
       offsetMs: Math.round(clock.offsetMs),
       starved: netStarved,
       // 发车时钟：时钟同步用的 RTT（越小越可信）/ 距发车还有多少毫秒（<0 = 已发车）
@@ -229,13 +223,17 @@ function wrapAngle(a) {
 const clamp = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
 
 export function startNetRace(msg, mySessionId) {
+  raceId = msg.raceId ?? null;
+  allowAutopilot = msg.allowAutopilot !== false;
+  setNetAutopilot(false, null);
+  lastTick = lastSnapshotTs = -1;
+  netStarved = false;
   myId = mySessionId;
   finishResults = null;
   finishReported = false;
   clock.reset();
   srvClock.reset();
   delayCtl.reset();
-  clock.setDelay(REMOTE_DELAY_MS);
   sampleAcc = 0;
   lastSendSt = 0;
   lastSrvOff = null;
@@ -300,8 +298,10 @@ export function startNetRace(msg, mySessionId) {
       pushX: 0, pushY: 0,
       synced: false,
       lastFreshAt: 0,     // 最近一次"样本时间戳真的前进了"的到达时刻（本机 ms）
+      lastSt: 0,          // 同一局内，合包和快照共用发送端的单调采样时刻
       lastGapMs: 0,       // 该对端的采样间隔（判断是"慢"还是"抖"）
       gapEwma: 0,         // 采样间隔的平滑值：决定这辆车要不要额外往后放
+      calmMs: 0,
       extraMs: 0,         // 该车独有的额外播放延迟（只影响它自己，不影响别人）
       recX: 0, recY: 0,   // 外推回弹的衰减偏移（cl_smooth 式误差吸收）
       wasExtrap: false,
@@ -320,6 +320,8 @@ export function startNetRace(msg, mySessionId) {
 
 export function stopNetRace() {
   active = false;
+  allowAutopilot = true;
+  setNetAutopilot(false, null);
   entries = [];
   finishResults = null;
   lastSrvOff = null;
@@ -334,14 +336,7 @@ function pushSample(e, t, x, y, a, v, recvAt) {
   const buf = e.buf;
   let last = buf[buf.length - 1];
   if (last) {
-    if (t < last.t - 400) {
-      // 时间轴断层：时间戳一下倒退 0.4 秒以上，说明这个实体的时间轴已经不可信
-      // （发送端卡死补推、页面冻结后恢复、或偏移被重锁）。此时绝不能把新旧样本硬拼，
-      // 否则这辆车会长期"偏老 → 一直被外推"（实测：lead 3705ms、extra 顶满、extrap 恒为 1）。
-      // 直接清空重来，几百毫秒内自动恢复。
-      resetEntityTimeline(e);
-      last = null;
-    } else if (t <= last.t - 0.5) {
+    if (t <= last.t - 0.5) {
       // 更旧的样本必须丢弃，不能"合并"：旧写法会把迟到一点的旧坐标覆盖到末样本上，
       // 时间戳却不动 —— 一帧反向微跳（约 1m）就是这么来的。
       return last.t;
@@ -370,7 +365,7 @@ function pushSample(e, t, x, y, a, v, recvAt) {
 // 合流后的位姿下行（服务端 16ms 打成一个包）：8 人房从 3360 次/秒发送降到 ~60 次/秒。
 // 每条记录 [sid, st, x, y, a, v]，入缓冲路径与 peer_state 完全一致。
 function onPeersBundle(msg) {
-  if (!active || !Array.isArray(msg.c)) return;
+  if (!acceptsRacePacket(msg) || !Array.isArray(msg.c)) return;
   const recvAt = performance.now();
   for (let k = 0; k < msg.c.length; k++) {
     const row = msg.c[k];
@@ -396,6 +391,9 @@ function resetEntityTimeline(e) {
   e.buf.length = 0;
   e.synced = false;
   e.extraMs = 0;
+  e.calmMs = 0;
+  e.gapEwma = e.lastGapMs = 0;
+  e.pushX = e.pushY = 0;
   e.leadEwma = 0;
   e.leadLatched = 0;
   e.extrapMs = 0;
@@ -409,6 +407,12 @@ function resetEntityTimeline(e) {
 // 真人样本：st 来自对方本机帧，用它自己的锁定偏移换算到本机时钟。
 // 只用于给这辆车定位，永远不参与渲染时钟推进（时钟只认服务器快照 ts）。
 function pushHumanSample(e, st, x, y, a, v, recvAt) {
+  // 比较原始采样时刻，不能等时钟偏移重锁后再去重。断流重置也保留 lastSt。
+  if (e.car.retired || (e.lastSt && (st == null || st <= e.lastSt))) return;
+  if (st != null) {
+    if (!e.lastSt && e.buf.length) resetEntityTimeline(e); // 发车格占位样本没有发送端时钟
+    e.lastSt = st;
+  }
   const stx = st != null ? st : recvAt;   // 老客户端没有 st 时退化为接收时刻
   const prevOff = e.off.value;
   const off = e.off.observe(recvAt, stx);
@@ -418,9 +422,10 @@ function pushHumanSample(e, st, x, y, a, v, recvAt) {
       // 偏移一次跳半秒以上 = 对方的时钟/时间轴换过（页面冻结恢复、长时间卡死后补推）：
       // 已缓冲的样本一律作废，重新锁，别拿旧样本硬拼新时间轴。
       resetEntityTimeline(e);
+      e.off.observe(recvAt, stx);
     } else {
       rebaseBuffer(e.buf, d);
-      if (e.leadEwma) e.leadEwma += d;   // 样本整体平移了，控制量跟着平移
+      if (e.leadEwma) e.leadEwma -= d;   // 样本整体平移了，控制量跟着平移
     }
   }
   return pushSample(e, stx + off, x, y, a, v, recvAt);
@@ -429,7 +434,7 @@ function pushHumanSample(e, st, x, y, a, v, recvAt) {
 // 玩家采样即时中继（服务端收到即转发，不等 30Hz 快照节拍）。
 // 只补位姿样本；圈数/成绩/完赛状态仍以权威快照为准，两套数据不打架。
 function onPeerState(msg) {
-  if (!active) return;
+  if (!acceptsRacePacket(msg)) return;
   const e = entries.find(x => x.netId === msg.i);
   if (!e || e.isMe) return;
   const st = (typeof msg.st === "number" && msg.st > 0) ? msg.st : null;
@@ -443,7 +448,15 @@ const STATE_RANK = { loading: -1, countdown: 0, racing: 1, finished: 2 };
 const stateRank = (s) => STATE_RANK[s] ?? -1;
 
 function onSnapshot(msg) {
-  if (!active) return;
+  if (!acceptsRacePacket(msg)) return;
+  // 整包判序，避免过期的圈数、踏板、倒计时和起跑时间回写。
+  if (Number.isSafeInteger(msg.tick)) {
+    if (msg.tick <= lastTick) return;
+    lastTick = msg.tick;
+  } else if (Number.isFinite(msg.ts) && msg.ts <= lastSnapshotTs) {
+    return;
+  }
+  if (Number.isFinite(msg.ts)) lastSnapshotTs = msg.ts;
   const prev = serverState;
   if (stateRank(msg.state) >= stateRank(serverState)) {
     serverState = msg.state;
@@ -479,15 +492,11 @@ function onSnapshot(msg) {
   const hasTs = typeof msg.ts === "number" && msg.ts > 0;
   const srvOff = hasTs ? srvClock.observe(recvAt, msg.ts) : 0;
   if (hasTs) {
-    // 偏移一变（热机收敛 / WS→DataChannel 接管 / 重锁），参考轴必须同步平移：
-    // 见 remoteSync.createPlayoutClock.shiftRef 的注释——否则播放点会永久跑在样本前面。
-    // 单次平移量封顶 180ms：|err| > 300 时 playout 时钟会"直接对齐"（跳一下），
-    // 分 2~3 个快照平移完既能消掉偏差，也永远落不到那条硬对齐分支上。
-    // 参考轴和已缓冲样本必须用【同一个】平移量，否则缓冲内部的时间轴会被撕开。
+    // 仅 AI 与服务端共享时钟。真人缓冲由各自的发送端时钟单独平移。
     if (lastSrvOff != null && srvOff !== lastSrvOff) {
-      const dOff = Math.max(-180, Math.min(180, srvOff - lastSrvOff));
-      clock.shiftRef(dOff);
-      for (const e of entries) rebaseBuffer(e.buf, dOff);
+      const delta = srvOff - lastSrvOff;
+      clock.shiftRef(delta);
+      for (const e of entries) if (e.car.isAI) rebaseBuffer(e.buf, delta);
     }
     lastSrvOff = srvOff;
     clock.noteRef(msg.ts + srvOff);
@@ -497,7 +506,7 @@ function onSnapshot(msg) {
     // 再用 ping/pong 估出来的偏移换成"本机到点就走"的绝对时刻，
     // 与包何时到达无关 —— 谁的网络抖一下都不影响出发时机。
     const goAt = Number(msg.goAt);
-    if (msg.state === "countdown" && startSync.offPerf != null && goAt > 0) {
+    if (serverState === "countdown" && msg.state === "countdown" && startSync.offPerf != null && goAt > 0) {
       const goWall = msg.wall + (goAt - Number(msg.ts));
       const local = goWall + startSync.offPerf;
       // 只接受"还没到 / 刚过一点点"的时刻：估计明显过期就交给 racing 快照兜底
@@ -508,7 +517,7 @@ function onSnapshot(msg) {
 
   for (const sc of msg.cars) {
     const e = entries.find(x => x.netId === sc.i);
-    if (!e || e.isMe) continue;
+    if (!e || e.isMe || e.car.retired) continue;
 
     // ---- 样本时刻：统一换算成"本机单调时钟毫秒"，只用于定位样本，不推进时钟 ----
     //  · AI：诞生于服务器 tick 网格，直接投到参考轴上（与渲染时钟同源，绝对均匀）
@@ -518,7 +527,8 @@ function onSnapshot(msg) {
 
     if (isAI && hasTs && st != null) {
       pushSample(e, st + srvOff, sc.x, sc.y, sc.a, sc.v, recvAt);
-    } else {
+    } else if (sc.x != null) {
+      // 二进制精简快照可能只有进度和输入，不能用空坐标刷新位姿。
       const t = pushHumanSample(e, st, sc.x, sc.y, sc.a, sc.v, recvAt);
       // 没有服务端时间戳时，AI 的均匀样本仍可当参考轴（真人样本绝不参与）
       if (!hasTs && isAI && st != null && t > legacyRef) legacyRef = t;
@@ -678,16 +688,13 @@ function emitRemoteSkid(e, dt, fx) {
   sk.wheels = wheels;
 }
 
-// 远端车辆：在"最新时刻 − REMOTE_DELAY_MS"处采样（固定延时缓冲），
-// 用 Catmull-Rom 样条（C1 连续，关键帧处速度无突变）+ 断流外推 + 微平滑重建位姿。
-//
-// 为什么不用线性插值：真人样本间隔并不严格相等（33~79ms），线性插值会让速度
-// 在每个关键帧处跳变 —— 看起来就是"一快一慢"的抽搐。样条用相邻样本差分求切线，
-// 整条曲线速度连续；再叠加极小的指数平滑兜住残余抖动。
+// 在统一时钟上按车调节采样点，使用 Hermite 插值、断流外推和微平滑重建位姿。
 function interpolateRemoteCars(dt, fx) {
   const nowMs = performance.now();
-  // 采样时间轴：含自适应延迟（好链路 = 80ms，抖动大时自动加深）
+  // 只有多辆车同时缺包，才视为本端公共链路问题。
+  let eligible = 0, starving = 0;
   const playMs = clock.playMs;
+  const appliedMs = REMOTE_DELAY_MS + clock.offsetMs;
   netStarved = false;
 
   // ---- 失联分档：正常 → 半透明（且退出碰撞）→ 隐藏 ----
@@ -713,14 +720,9 @@ function interpolateRemoteCars(dt, fx) {
     const buf = e.buf;
     const c = e.car;
 
-    // ---- 0. 每车缓冲深度：全局只剩这一个旋钮（e.extraMs），带死区 + 快加慢减 ----
-    // 为什么只留一个：播放点同时被"采样间隔补深""领先量修正""回弹补偿"三条独立回路
-    // 拉扯时，任何一条动一下画面就抖一下（前几版就是在几个回路之间来回横跳）。
-    // 现在只有 extraMs 在动，而且只在死区外才动。
-    //
-    // (a) 下限：缓冲至少要覆盖这个对端的一个采样间隔（慢对端；只抬不压）
+    // 每车至少预留一次上报间隔及少量抖动余量。
     const gap = e.gapEwma || 16.7;
-    const floor = Math.min(EXTRA_MAX_MS, Math.max(0, gap * 1.25 - Math.max(30, clock.delayMs - 20)));
+    const floor = clamp(gap * 1.25 + 12 - appliedMs, 0, EXTRA_MAX_MS);
     if (e.extraMs < floor) {
       e.extraMs = Math.min(floor, e.extraMs + EXTRA_RISE_MS_PER_SEC * dt);
     }
@@ -733,14 +735,17 @@ function interpolateRemoteCars(dt, fx) {
     while (buf.length > 3 && buf[1].t < entryPlayMs - HISTORY_MS) buf.shift();
 
     // (b) 领先量死区：lead = 播放点 − 最新样本时刻。
-    //   lead > 0     → 已经在替他直线外推（位置跑到前面、车头不转）
+    //   lead > 0     → 已经在外推
     //   lead ≈ −0    → 压在样本边界上，插值/外推来回切 → 抽搐
     // 目标区间 [−LEAD_FAR, −LEAD_NEAR]：始终待在最新样本后面。
     // 用 EWMA 抹掉 60Hz 样本 16.7ms 的阶梯，否则控制量自己就在抖。
     const newestT = buf[buf.length - 1].t;
     if ((c.netAge || 0) < STALE_GHOST_MS) {
       const lead0 = entryPlayMs - newestT;
-      e.leadEwma = e.leadEwma ? e.leadEwma * 0.88 + lead0 * 0.12 : lead0;
+      const alpha = 1 - Math.exp(-dt / 0.13);
+      e.leadEwma = e.leadEwma ? e.leadEwma + (lead0 - e.leadEwma) * alpha : lead0;
+      // 旧死区会把最后几十毫秒额外延迟永久留下。连续安全两秒后小步释放。
+      e.calmMs = lead0 < -LEAD_NEAR_MS ? e.calmMs + dt * 1000 : 0;
 
       // (c) 兜底：领先量长期大于 0.5 秒 = 这个实体样本的时间轴已经不可用
       // （发送端卡死补推 / 时钟被重锁）。继续加大延迟只会让它永久外推，
@@ -762,6 +767,8 @@ function interpolateRemoteCars(dt, fx) {
       } else if (e.leadEwma < -LEAD_FAR_MS && e.extraMs > floor) {
         // 只回落到 floor，绝不与 (a) 对着干（否则两个回路就在死区边上互相推）
         e.extraMs = Math.max(floor, e.extraMs - EXTRA_FALL_MS_PER_SEC * dt);
+      } else if (e.calmMs >= 2000 && e.extraMs > floor) {
+        e.extraMs = Math.max(floor, e.extraMs - 15 * dt);
       }
       entryPlayMs = playMs - e.extraMs;
     }
@@ -776,14 +783,14 @@ function interpolateRemoteCars(dt, fx) {
     const res = sampleRemote(buf, entryPlayMs, Math.min(250, 30 + silenceMs));
     if (!res) { e.sk = null; continue; }   // 无样本 = 本帧不动，轮胎印的差分基准要作废
 
-    // 自适应延迟的反馈信号：这一帧缓冲区是否真的被掏空（正在直线外推）。
-    // 只统计"采样间隔正常、且没有失联"的对端 —— 慢对端天生每帧见底，不该带偏全场延迟。
-    const starved = res.extrapolated && (entryPlayMs - newestT) > 8
-      && e.lastGapMs < STARVE_MAX_GAP_MS
-      && (c.netAge || 0) < STALE_GHOST_MS;
-    if (starved) netStarved = true;
+    // 单个卡顿玩家只加自己的 extraMs；慢采样、掉线、完赛车不参与表决。
+    if (buf.length >= 2 && !c.finished && e.lastGapMs < STARVE_MAX_GAP_MS && silenceMs < STALE_GHOST_MS) {
+      eligible++;
+      if (res.extrapolated && entryPlayMs - newestT > 8) starving++;
+    }
     e.leadMs = entryPlayMs - newestT;
     e.extrap = res.extrapolated;
+    if (c.netAge < STALE_GHOST_MS && !c.finished) conn.network.frame(nowMs, e.extrap);
     let tx = res.x, ty = res.y;
     const ta = res.a, tv = res.v;
 
@@ -835,10 +842,10 @@ function interpolateRemoteCars(dt, fx) {
     }
     e.wasExtrap = res.extrapolated;
 
-    // ---- 3. 微平滑：只兜残余抖动（12ms 时间常数，稳态滞后 < 1m）----
+    // ---- 3. 微平滑：只兜残余抖动 ----
     if (!e.synced) {
       e.synced = true;
-      c.x = tx; c.y = ty; c.angle = ta; c.speed = tv;
+      c.x = e.targetX = tx; c.y = e.targetY = ty; c.angle = ta; c.speed = tv;
     } else {
       if (e.recX || e.recY) {
         const decay = Math.exp(-dt / RECOVER_TAU);
@@ -848,11 +855,15 @@ function interpolateRemoteCars(dt, fx) {
       }
       const sx = tx + e.recX, sy = ty + e.recY;
       const tauPos = e.netId.startsWith("ai:") ? SMOOTH_TAU_AI : SMOOTH_TAU_HUMAN;
-      const kPos = 1 - Math.exp(-dt / tauPos);
+      // 对帧间线性移动的目标精确积分。只用帧末坐标做指数平滑会把长短帧变成车速波动。
+      const kPos = -Math.expm1(-dt / tauPos);
+      const ramp = dt > 0 ? 1 - tauPos * kPos / dt : 0;
       const kAng = 1 - Math.exp(-dt / SMOOTH_TAU_ANGLE);
       const kSpd = 1 - Math.exp(-dt / 0.08);
-      c.x += (sx - c.x) * kPos;
-      c.y += (sy - c.y) * kPos;
+      c.x += (e.targetX - c.x) * kPos + (sx - e.targetX) * ramp;
+      c.y += (e.targetY - c.y) * kPos + (sy - e.targetY) * ramp;
+      e.targetX = sx;
+      e.targetY = sy;
       c.angle += wrapAngle(ta - c.angle) * kAng;
       c.speed += (tv - c.speed) * kSpd;
     }
@@ -875,90 +886,66 @@ function interpolateRemoteCars(dt, fx) {
     updateRoadProfile(c);
     emitRemoteSkid(e, dt, fx);
   }
+  netStarved = starving >= 2 && starving * 2 > eligible;
 }
 
-// QQ 飞车式客户端非对称碰撞系统
-//
-// 【坐标权威】不存在"以被撞方为准"或"以撞人方为准"——而是【各以自己为准】：
-//   · 自己的车：100% 本地权威，绝不被远端坐标改写（零延迟、0 抖动、绝不回滚）
-//   · 远处的车：它的权威轨迹由它自己算，你只在【你自己的屏幕上】叠加一个视觉排斥
-//     偏移（pushX/pushY，指数衰减回 0），绝不会回写、也不会发给服务器
-//   · 服务器不裁决真人之间的碰撞（幽灵竞速）：只有 AI 对真人做单向防穿（AI 让步）。
-//     这样任何人都无法靠"我这边判你撞我"去改变别人的比赛结果。
-//
-// 【动量权威】判定用两车平均航向（getCarDistance），sLon > 0 表示对方在我前方：
-//   · 我在后面（追尾方）→ 我承担 45% 速度差损失并被向后硬分离，绝不穿模
-//   · 我在前面（被追尾）→ 速度严格保持，不被后车顶飞
-//   · 侧面并排 → 双方对称的轻微摩擦
-//   注意：双方看到的都是对方 ~70ms 前的坐标，并排/斜向混战时可能两边都判自己"在后"，
-//   于是双方各自减速（双罚）。压缩播放延迟就是在压缩这种误判窗口。
-function resolveClientCarCollisions(meCar, fx, dt) {
-  if (!meCar || serverState !== "racing") return;
-
+// 仅对本地驾驶员解算碰撞。画面确认接触范围，预测排除已驶离的旧车影。
+function resolveClientCarCollisions(meCar, fx) {
+  if (!meCar || meCar.finished || serverState !== "racing") return;
+  const now = performance.now();
   for (const e of entries) {
-    if (e.isMe) continue;
     const other = e.car;
-    // 完赛车辆幽灵化：不与仍在比赛的车发生碰撞（本地与服务器判定一致）
-    if (meCar.finished || other.finished) continue;
-    // 失联车辆不再参与碰撞：他早就不在比赛里了，撞上一辆"定格"的幽灵车会让自车凭空减速
-    if (other.ghostHidden || (other.netAge || 0) > STALE_GHOST_MS) continue;
+    if (e.isMe || other.retired || other.finished || other.ghostHidden ||
+        other.netAge > 120 || e.extraMs > 120 || e.jumpHold > 0) continue;
+    const visible = getCarDistance(meCar, other);
+    if (visible.gapFrontRear >= 0 || visible.gapLateral >= 0) continue;
 
-    const geo = getCarDistance(meCar, other);
-    // 只有包围盒重叠才判定接触
+    const contact = predictContact(e.buf, now);
+    if (!contact) continue;
+    // 约一个正常播放窗口的位移，设硬上限，避免极高速车辆仅因车速高而失去碰撞。
+    const maxOffset = Math.min(11, 2 + Math.abs(contact.speed) * 0.1);
+    if (Math.hypot(contact.x - other.x, contact.y - other.y) > maxOffset) continue;
+    const geo = getCarDistance(meCar, contact);
     if (geo.gapFrontRear >= 0 || geo.gapLateral >= 0) continue;
 
-    // 两车中心连线单位向量（从 meCar 指向 other）
-    const dx = other.x - meCar.x;
-    const dy = other.y - meCar.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = dx / dist;
-    const ny = dy / dist;
+    // 沿穿透较浅的轴分离。沿中心连线推会把并排擦碰变成纵向拖拽。
+    const isLon = geo.gapFrontRear >= geo.gapLateral || Math.abs(geo.dLat) < 0.3;
+    const halfAngle = wrapAngle(contact.angle - meCar.angle) * 0.5;
+    // 与 getCarDistance 的近对头回退保持一致。
+    const axis = meCar.angle + (2 * Math.cos(halfAngle) < 0.35 ? 0 : halfAngle);
+    const side = Math.sign(isLon ? geo.sLon : geo.dLat) || 1;
+    const nx = side * (isLon ? Math.cos(axis) : -Math.sin(axis));
+    const ny = side * (isLon ? Math.sin(axis) : Math.cos(axis));
 
     // 穿透量与推开量
-    const pen = Math.min(-geo.gapFrontRear, -geo.gapLateral);
+    const pen = isLon ? -geo.gapFrontRear : -geo.gapLateral;
     const push = Math.min(0.7, Math.max(0.04, pen * 0.7));
-    const now2 = performance.now();
 
-    // 1. 本地自车位移硬分离（自车后退避开，绝不穿模）
+    // 本地分离，保持维修区边界约束
     const oldX = meCar.x, oldY = meCar.y;
     meCar.x -= nx * push;
     meCar.y -= ny * push;
-    resolvePitContact(meCar,oldX,oldY);
+    resolvePitContact(meCar, oldX, oldY);
 
-    // 2. 远端车叠加本地弹性视觉排斥（有形受击弹动，随插值平滑恢复）
+    // 远端只在画面上弹开
     e.pushX = (e.pushX || 0) + nx * push * 0.5;
     e.pushY = (e.pushY || 0) + ny * push * 0.5;
 
-    // 3. 动力学冲量损耗（后车追尾吃亏减速，前车不受害）
-    //
-    // 【软化】原来是无条件 `speed -= diff * 0.45`，有三个不公平：
-    //   a. 连续贴合时每帧都罚一次（60Hz = 每秒罚 60 次）；
-    //   b. 撞的是"对方 80~300ms 前的残影"，追尾判定本身含误差；
-    //   c. 深穿透和轻轻蹭一下罚得一样重。
-    // 现在：按穿透深度缩放、每次接触事件最多罚一次（150ms 冷却）、
-    //       并且对"明显滞后"的残影只做位移分离、不判动量（避免撞空气被扣速）。
-    const isLon = Math.abs(geo.sLon) >= Math.abs(geo.dLat);
-    const phantom = (other.netAge || 0) > 120 || e.extraMs > 120;
-    const canPenalize = !phantom && now2 - (e.lastMomentumAt || 0) > 150;
-    if (isLon) {
-      if (geo.sLon > 0 && meCar.speed > other.speed) {
-        // meCar 是后车追尾者：只承担与穿透深度成比例的那部分速度差
+    // 追尾只扣后车；持续贴合时限制冲量频率。
+    if (now - (e.lastMomentumAt ?? -Infinity) > 150) {
+      if (!isLon) {
+        meCar.speed *= 0.996;
+        e.lastMomentumAt = now;
+      } else if (geo.sLon > 0 && meCar.speed > contact.speed) {
         const k = 0.45 * Math.min(1, pen / 1.2);
-        meCar.speed -= (meCar.speed - other.speed) * (canPenalize ? k : 0);
-        if (canPenalize) e.lastMomentumAt = now2;
+        meCar.speed -= (meCar.speed - contact.speed) * k;
+        e.lastMomentumAt = now;
       }
-      // 若 meCar 是前车被追尾，本地速度严格保持，不被顶飞
-    } else if (canPenalize) {
-      // 侧向并排挤压擦碰：轻微摩擦阻尼
-      meCar.speed *= 0.996;
-      e.lastMomentumAt = now2;
     }
 
-    // 4. 视听与打击感反馈
     // 打击感只在"接触开始"时给一次：并排/贴车持续重叠时，若每帧都补满 shake 与扬尘，
     // 镜头就会被 applyCamera 每帧随机偏移（±shake 世界单位）→ 整个画面高频抖动，
     // 比"撞一下"难受得多，而且会让人误以为是自车在卡顿。同一辆车 200ms 内只触发一次。
-    const now = now2;
     const fresh = now - (e.lastBumpFxAt || 0) > 200;
     if (fresh) {
       e.lastBumpFxAt = now;
@@ -1009,7 +996,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
       let ctrl;
       if (c.finished) {
         ctrl = finishedCarInput(c, null);   // 完赛巡航
-      } else if (netAutopilot.on) {
+      } else if (allowAutopilot && netAutopilot.on) {
         // 自动驾驶：用玩家算法接管自车（与单机同一套 driveAI 通道）
         if (!me.aiInput) me.aiInput = createAIInput();
         if (netAutopilot.driver) c.driver = netAutopilot.driver;
@@ -1027,7 +1014,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
       if (ev === "finish" && !finishReported && conn.isOpen()) {
         finishReported = true;
         conn.send({
-          t: "race_finish",
+          t: "race_finish", raceId,
           totalMs: Math.round(c.total || 0),
           bestLapMs: Math.round(c.best || 0),
           laps: Math.max(1, (c.lap || 2) - 1),
@@ -1037,7 +1024,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
   }
 
   // ---- 2. 远端车：连续浮点时间高精度插值 + 航位推算 ----
-  // 自适应延迟：缓冲见底时把播放延迟垫深（最多 150ms），链路恢复后回落到 80ms。
+  // 多车同步断流时增加全局缓冲，恢复后逐渐收回。
   // 用的是上一帧的 netStarved（一帧延迟对 15ms 级别的调整没有影响）。
   clock.setDelay(delayCtl.update(dt, netStarved));
   clock.update(dt);
@@ -1045,9 +1032,9 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
 
   // ---- 3. QQ 飞车式客户端非对称碰撞与打击感响应 ----
   if (me) {
-    if (finalStep) resolveClientCarCollisions(me.car, fx, dt);
+    if (finalStep) resolveClientCarCollisions(me.car, fx);
 
-    // ---- 4. 状态上报：固定 33.3ms 节拍（累积器驱动，30/60/144fps 的间隔完全一致）----
+    // ---- 4. 状态上报：最高 60Hz，每个渲染帧最多发一次 ----
     // 同时上报采样时刻 st（本机单调时钟），接收端据此重建真实时间轴，
     // 这样"帧率不同的玩家"在别人眼里也是匀速运动。
     const c = me.car;
@@ -1064,7 +1051,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
       if (now - lastSendSt < SAMPLE_MS * 0.5) return event;
       lastSendSt = now;
       conn.send({
-        t: "car_state",
+        t: "car_state", raceId,
         // 采样时刻保留 2 位小数：位置是连续量，时间戳只精确到 1ms 会引入
         // ±0.5ms 的采样时刻误差（≈3% 的间隔失真），别人看来就是快慢不均
         st: Math.round(now * 100) / 100,
@@ -1089,7 +1076,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
 }
 
 function onRaceEnd(msg) {
-  if (!active) return;
+  if (!acceptsRacePacket(msg)) return;
   finishResults = msg.results;
   serverState = "finished";
   globalRace.state = "finished";
@@ -1107,7 +1094,7 @@ function onRaceEnd(msg) {
 
 // 有车友退出房间/认输：把他的车从本场比赛抹掉（自己这辆车由 leaveOnlineRoom 统一处理）
 function onPlayerForfeit(msg) {
-  if (!active) return;
+  if (!acceptsRacePacket(msg)) return;
   const e = entries.find(x => x.netId === msg.sid);
   if (!e || e.isMe) return;
   e.car.retired = true;

@@ -10,6 +10,7 @@
 //   · 大厅/房间/成绩仍然走 WebSocket —— 必须可靠有序
 //   · 只有 snapshot / peer_state / car_state 走 DataChannel
 //   · 任何一步失败（缺依赖、建链超时、UDP 被封）都静默回落 WebSocket，游戏照常跑
+import { MAX_STATE_QUEUE } from "../../src/net/stateCodec.js";
 import { SERVER_CONFIG } from "../config.js";
 
 const RTC_CONFIG = SERVER_CONFIG.rtc;
@@ -59,7 +60,7 @@ function iceServerList() {
  * 为一个会话建立一条 DataChannel 通道（服务端做 offer 方）。
  * @param session 已鉴权的会话对象
  * @param wsSend  (obj) => void   通过 WebSocket 下发信令
- * @param onMessage (msgObj) => void  客户端经 DataChannel 发来的消息（只会有 car_state）
+ * @param onMessage (msgObj) => void  客户端经 DataChannel 发来的原始状态帧或 ping
  * @returns link { open, send(str), close(), state() }
  */
 export function createRtcLink(session, wsSend, onMessage) {
@@ -131,17 +132,10 @@ export function createRtcLink(session, wsSend, onMessage) {
     console.warn(`[rtc] ${session.id} DataChannel 错误：${err}`);
   });
   dc.onMessage((raw) => {
-    // 只接受状态类消息；其余一律丢弃 —— DataChannel 不作为控制通道，防止绕过 WS 鉴权
-    let msg;
-    try {
-      msg = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8"));
-    } catch {
-      stats.dropped++;
-      return;
-    }
-    if (!msg || msg.t !== "car_state") { stats.dropped++; return; }
+    // 网关先限流，解码后只允许位姿和测延迟探针。
+    if (!raw || (raw.byteLength ?? raw.length) > 4096) { stats.dropped++; return; }
     stats.recvPackets++;
-    onMessage(msg);
+    onMessage(raw);
   });
 
   pc.onStateChange((s) => {
@@ -188,13 +182,15 @@ export function createRtcLink(session, wsSend, onMessage) {
     stats() { return { ...stats }; },
 
     /** 通过 DataChannel 下发一条已序列化的消息；返回是否真的走了 UDP */
-    send(str) {
+    send(data) {
       if (!open || !dc || !dc.isOpen()) return false;
       try {
-        const ok = dc.sendMessage(str);
+        // 队列满时消费掉本帧，避免同一批旧位姿又挤入可靠通道。
+        if (dc.bufferedAmount() >= MAX_STATE_QUEUE) { stats.dropped++; return true; }
+        const ok = typeof data === "string" ? dc.sendMessage(data) : dc.sendMessageBinary(data);
         if (!ok) return false;
         stats.sentPackets++;
-        stats.sentBytes += str.length;
+        stats.sentBytes += Buffer.byteLength(data);
         return true;
       } catch {
         open = false;

@@ -5,6 +5,8 @@
 //   C→S  { t: "room_set", carId?, ready?, sameCar? }   (房主可改 sameCar/trackId)
 //   C→S  { t: "ping" }
 //   S→C  { t: "welcome", ... } | { t: "room_update", ... } | { t: "error", code, msg }
+import { createStateCodec, STATE_CODEC, MAX_STATE_QUEUE } from "../../src/net/stateCodec.js";
+import { createBundleEncoder } from "./peerBundle.js";
 import { WebSocketServer } from "ws";
 import crypto from "node:crypto";
 import { SERVER_CONFIG, isOriginAllowed } from "../config.js";
@@ -22,13 +24,25 @@ function send(ws, obj) {
   if (ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
 
-// 状态下行：优先走 WebRTC DataChannel（UDP，无序不重传），不可用时自动回落 WebSocket。
-// 接受对象或已序列化的字符串：整房间同一份快照只序列化一次，两条链路都能用。
-function sendSession(session, objOrStr) {
-  const str = typeof objOrStr === "string" ? objOrStr : JSON.stringify(objOrStr);
-  if (session.rtc && session.rtc.send(str)) return true;
-  if (session.ws.readyState === 1) session.ws.send(str);
-  return false;
+// 相同内容只编码一次。积压时丢弃过时位姿，控制消息不受影响。
+function broadcastState(room, msg, now) {
+  const bundle = msg.t === "peers_bundle" ? createBundleEncoder(room.sim, msg, now) : null;
+  let binary, json;
+  for (const { session } of room.members.values()) {
+    const { ws, rtc } = session;
+    if (msg.t === "peers_bundle" && msg.c.length === 1 && msg.c[0][0] === session.id) continue;
+    if (ws.readyState !== 1) continue;
+    const data = session.binary
+      ? (bundle ? bundle(session.id) : (binary ??= Buffer.from(room.sim.codec.encode(msg))))
+      : (json ??= JSON.stringify(msg));
+    if (!data || (rtc?.open && rtc.send(data))) continue;
+    if (ws.bufferedAmount < MAX_STATE_QUEUE) ws.send(data);
+  }
+}
+
+function decodeUplink(session, raw) {
+  if (!session.binary) return null;
+  return findRoomOf(session.id)?.sim?.codec.decode(raw, true);
 }
 
 function broadcastRoom(room, type, payload) {
@@ -127,9 +141,12 @@ function raceStartPayload(room, spectate = false) {
     });
   }
   return {
+    raceId: sim.raceId,
+    wireIds: sim.wireIds,
     trackId: room.trackId,
     laps: sim.maxLaps,
     sameCar: room.sameCar,
+    allowAutopilot: room.allowAutopilot,
     spectate: !!spectate,
     cars: rows,
   };
@@ -178,12 +195,19 @@ function startRaceCore(room, lapsOpt) {
   try {
     // 圈数：客户端显式传了就用它，否则沿用房间设置（0 → 赛道默认）
     room.laps = clampLaps(lapsOpt !== undefined ? lapsOpt : room.laps);
+    if (!room.allowAutopilot && members.some(m => !m.session.manualRules)) {
+      return { ok: false, code: "client_update", msg: "仅手动房间需要所有参赛车手刷新到新版客户端" };
+    }
     const humans = members.map(m => ({
       sid: m.session.id,
       nickname: m.session.player?.nickname || "Pilot",
       carId: m.carId,
     }));
     room.sim = new RaceSim(room, humans);
+    const sim = room.sim;
+    sim.wireIds = [...sim.ghosts.keys(), ...sim.aiEntries.map(e => "ai:" + e.car.algorithm)];
+    sim.codec = createStateCodec(sim.raceId, sim.wireIds);
+    room._peersDirty = false;
     room.state = "loading";
     room.loadProgress.clear();
     for (const h of humans) room.loadProgress.set(h.sid, 0);
@@ -326,7 +350,8 @@ function flushPeerBundle(room, now) {
   if (!sim || sim.destroyed) return;
   const rows = [];
   for (const [sid, g] of sim.ghosts) {
-    if (!g || g.gone || g.forfeited) continue;
+    if (!g || g.gone || g.forfeited || !g.poseDirty) continue;
+    g.poseDirty = false;
     const c = g.car;
     rows.push([
       sid,
@@ -338,11 +363,7 @@ function flushPeerBundle(room, now) {
     ]);
   }
   if (!rows.length) return;
-  const payload = JSON.stringify({ t: "peers_bundle", c: rows });
-  for (const m of room.members.values()) {
-    if (m.session.ws.readyState !== 1) continue;
-    sendSession(m.session, payload);
-  }
+  broadcastState(room, { t: "peers_bundle", raceId: sim.raceId, c: rows }, now);
 }
 
 function attachHeartbeat(wss) {
@@ -399,11 +420,7 @@ sim.tick(SIM_DT, now);
         // 所有人收到的是同一份内容，只序列化一次：
         // 原来每个成员都 JSON.stringify 一遍（8 人房 = 每秒 240 次大对象序列化），
         // 而客户端从未读取过 `you` 字段（自车 id 来自 welcome 的 sid），直接省掉。
-        const payload = JSON.stringify(sim.snapshot(now));
-        for (const m of room.members.values()) {
-          if (m.session.ws.readyState !== 1) continue;
-          sendSession(m.session, payload);
-        }
+        broadcastState(room, sim.snapshot(now));
       } catch (e) {
         // 单房间异常只毁该房间，不拖垮整个服务进程
         console.error("[sim] room tick error, 房间已停赛:", e);
@@ -452,7 +469,7 @@ function checkRaceEnd(room) {
     countRaceFinish(playerId, r.rank === 1 && !!r.valid);
   }
 
-  broadcastRoom(room, "race_end", { results });
+  broadcastRoom(room, "race_end", { raceId: sim.raceId, results });
 
   // 终局收尾：房间回到"等待中"（可再次开赛），释放模拟器，刷新所有人的大厅视图
   room.state = "lobby";
@@ -498,7 +515,7 @@ function onClosed(session) {
         room.sim.retirePlayer(session.id);
         if (!alreadyOut) {
           broadcastRoom(room, "player_forfeit", {
-            sid: session.id,
+            raceId: room.sim.raceId, sid: session.id,
             nickname: session.player?.nickname || "Player",
           });
         }
@@ -534,13 +551,14 @@ export function attachGateway(httpServer) {
     ws.isAlive = true;
     ws.on("pong", () => { session.lastSeen = Date.now(); });
 
-    ws.on("message", (raw) => {
+    ws.on("message", (raw, isBinary) => {
       const now = Date.now();
       session.lastSeen = now;
       // 限流放在 JSON.parse 之前：超频包连解析成本都不付
       if (!allowMessage(session, now)) return warnRateLimited(session);
       let msg;
-      try { msg = JSON.parse(raw.toString()); } catch { return; }
+      try { msg = isBinary ? decodeUplink(session, raw) : JSON.parse(raw.toString()); } catch { return; }
+      if (!msg) return;
       try { route(session, msg); } catch (e) {
         send(ws, { t: "error", code: "server_error", msg: e.message });
       }
@@ -566,6 +584,8 @@ function route(session, msg) {
       if (!fingerprint) return send(ws, { t: "error", code: "invalid_fingerprint" });
       const { player, created } = registerPlayer(fingerprint, msg.nickname);
       session.player = player;
+      session.manualRules = msg.manualRules === true;
+      session.binary = msg.stateCodec === STATE_CODEC;
       send(ws, {
         t: "welcome",
         playerId: player.id,
@@ -573,7 +593,7 @@ function route(session, msg) {
         online: sessions.size,
         nickname: player.nickname,
         isNew: created,
-        protocol: 1,
+        protocol: 1, manualRules: true, stateCodec: session.binary ? STATE_CODEC : 0,
         tracks: TRACKS.map(t => ({ id: t.id, name: t.name, flag: t.flag, length: t.length, laps: t.laps || null })),
         rtc: rtcClientConfig(),
         leaderboards: Object.fromEntries(
@@ -595,7 +615,16 @@ function route(session, msg) {
                   const now = Date.now();
                   session.lastSeen = now;
                   if (!allowMessage(session, now)) return;   // DataChannel 也不能绕过限流
-                  route(session, m);
+                  if (typeof m === "string") {
+                    let packet;
+                    try { packet = JSON.parse(m); } catch { return; }
+                    if (packet?.t === "ping" && Number.isFinite(packet.ts)) {
+                      session.rtc?.send(JSON.stringify({ t: "pong", ts: packet.ts, perf: performance.now() }));
+                    } else if (packet?.t === "car_state") route(session, packet);
+                  } else {
+                    const packet = decodeUplink(session, m);
+                    if (packet) route(session, packet);
+                  }
                 },
               );
             }
@@ -609,7 +638,10 @@ function route(session, msg) {
         trackId = normalizeTrackId(msg.trackId);
         if (!trackId) return send(ws, { t: "error", code: "invalid_track" });
       }
-      const res = createRoom(session, { trackId, sameCar: msg.sameCar, fillAI: msg.fillAI });
+      if (msg.allowAutopilot === false && !session.manualRules) {
+        return send(ws, { t: "error", code: "client_update", msg: "请刷新客户端以创建仅手动房间" });
+      }
+      const res = createRoom(session, { trackId, sameCar: msg.sameCar, fillAI: msg.fillAI, allowAutopilot: msg.allowAutopilot });
       if (!res.ok) return send(ws, { t: "error", code: res.reason });
       send(ws, { t: "room_update", room: res.room.view() });
       sendRoomHistory(ws, res.room);
@@ -621,6 +653,10 @@ function route(session, msg) {
       if (!session.player) return send(ws, { t: "error", code: "not_authed" });
       const roomId = String(msg.roomId ?? "").slice(0, 32);
       if (!roomId) return send(ws, { t: "error", code: "room_not_found" });
+      const target = _rooms.get(roomId);
+      if (target && !target.allowAutopilot && !target.isRacing() && msg.spectate !== true && !session.manualRules) {
+        return send(ws, { t: "error", code: "client_update", msg: "该房间仅限手动驾驶，请刷新客户端" });
+      }
       const res = joinRoom(session, roomId, { spectate: msg.spectate === true });
       if (!res.ok) return send(ws, { t: "error", code: res.reason });
       if (res.alreadyIn) {
@@ -665,7 +701,7 @@ function route(session, msg) {
             room.sim.retirePlayer(session.id);
             if (humanCount > 1 && !alreadyOut) {
               broadcastRoom(room, "player_forfeit", {
-                sid: session.id,
+                raceId: room.sim.raceId, sid: session.id,
                 nickname: session.player?.nickname || "Player",
               });
             }
@@ -683,6 +719,9 @@ function route(session, msg) {
         break;
       }
       if (!member.spectating) return send(ws, { t: "room_update", room: room.view() });
+      if (!room.allowAutopilot && !session.manualRules) {
+        return send(ws, { t: "error", code: "client_update", msg: "该房间仅限手动驾驶，请刷新客户端" });
+      }
       room.setSpectating(session.id, false);
       broadcastRoom(room, "room_update", { room: room.view() });
       announceWatch(room, session, false);
@@ -704,7 +743,7 @@ function route(session, msg) {
         room.sim.retirePlayer(session.id);
         if (humanCount > 1 && !alreadyOut) {
           broadcastRoom(room, "player_forfeit", {
-            sid: session.id,
+            raceId: room.sim.raceId, sid: session.id,
             nickname: session.player?.nickname || "Player",
           });
         }
@@ -733,7 +772,7 @@ function route(session, msg) {
           room.sim.retirePlayer(session.id);
           if (humanCount > 1 && !alreadyOut) {
             broadcastRoom(room, "player_forfeit", {
-              sid: session.id,
+              raceId: room.sim.raceId, sid: session.id,
               nickname: session.player?.nickname || "Player",
             });
           }
@@ -775,6 +814,15 @@ function route(session, msg) {
       // 房主专属：改规则
       let rulesChanged = false;
       if (isHost) {
+        if (typeof msg.allowAutopilot === "boolean" && room.allowAutopilot !== msg.allowAutopilot) {
+          if (room.isRacing()) return send(ws, { t: "error", code: "already_racing" });
+          if (!msg.allowAutopilot && room.racers().some(m => !m.session.manualRules)) {
+            return send(ws, { t: "error", code: "client_update", msg: "请所有参赛车手刷新到新版客户端后再关闭智驾" });
+          }
+          room.allowAutopilot = msg.allowAutopilot;
+          room.autoStartAt = 0;
+          rulesChanged = true;
+        }
         if (msg.sameCar !== undefined && room.sameCar !== !!msg.sameCar) {
           room.sameCar = !!msg.sameCar; rulesChanged = true;
         }
@@ -794,7 +842,7 @@ function route(session, msg) {
       // 无条件广播会形成消息回环，把限流桶瞬间打空。
       if (!memberChanged && !rulesChanged) break;
       broadcastRoom(room, "room_update", { room: room.view() });
-      if (rulesChanged && (msg.trackId !== undefined || msg.fillAI !== undefined || msg.laps !== undefined)) broadcastLobby();
+      if (rulesChanged && (msg.trackId !== undefined || msg.fillAI !== undefined || msg.allowAutopilot !== undefined || msg.laps !== undefined)) broadcastLobby();
       break;
     }
 
@@ -832,7 +880,7 @@ function route(session, msg) {
       // 高频消息（30~60Hz）：玩家本地模拟状态上报 → 中继展示
       const room = findRoomOf(session.id);
       if (room?.sim && !room.sim.destroyed) {
-        room.sim.setPlayerState(session.id, msg, performance.now());
+        if (!room.sim.setPlayerState(session.id, msg, performance.now())) break;
         // 只打脏标记：由 simLoop 的 8ms 驱动按 16ms 闸门合包广播（见 flushPeerBundle）。
         room._peersDirty = true;
       }

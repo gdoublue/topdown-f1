@@ -523,6 +523,43 @@ body.ai-mode #help { bottom: 104px; }
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
   z-index: 11;
 }
+#pingCounter {
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  padding: 6px;
+  margin: -6px;
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+#pingCounter i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 1px 0;
+  border-radius: 50%;
+  background: var(--quality, #94a3b8);
+}
+#pingCounter[data-quality="good"] { --quality: #34d399; }
+#pingCounter[data-quality="fair"] { --quality: #ffcf4a; }
+#pingCounter[data-quality="poor"] { --quality: #ff6577; }
+#networkPanel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  background: rgba(6, 15, 32, .94);
+  padding: 9px 12px;
+  border: 1px solid #44637b;
+  border-radius: 7px;
+  white-space: pre;
+  letter-spacing: normal;
+  color: #e2edff;
+  font: 600 12px/1.65 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 #fpsCounter b {
   min-width: 2ch;
   font-size: 12px;

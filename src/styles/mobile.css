@@ -355,6 +355,13 @@ body.is-mobile textarea {
     pointer-events: none;
   }
   #pingCounter b { color: #7de5ff; }
+  #networkPanel {
+    top: calc(100% + 5px);
+    bottom: auto;
+    left: 0;
+    right: auto;
+    font-size: 11px;
+  }
 
   #miniWrap {
     left: var(--safe-l) !important;
@@ -1159,6 +1166,8 @@ body.is-mobile textarea {
     .ol-create-bar {
       flex-wrap: wrap !important;
     }
+    .ol-create-track { flex-basis: 100%; }
+    #networkPanel { left: calc(-110px - var(--safe-l)); }
     #startModal.open ~ #chatPanel.collapsed {
       top: auto !important;
       right: auto !important;

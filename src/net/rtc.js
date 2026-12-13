@@ -9,12 +9,13 @@
 // 实测"1% 概率单包延迟 180ms"就能让远端车出现 2.58 倍速度的弹跳。
 // DataChannel 用 unordered + 不重传，晚到的旧坐标直接丢掉，下一包 16ms 后就到了。
 
+import { MAX_STATE_QUEUE } from "./stateCodec.js";
 let pc = null;
 let dc = null;
 let open = false;
 let started = false;
 let sendSignal = null;      // (obj) => void  通过 WebSocket 发信令
-let onMessage = null;       // (msgObj) => void
+let onMessage = null;       // (data) => void
 let state = "idle";         // idle | waiting-offer | connecting | open | failed | closed
 let closedByUs = false;
 
@@ -28,7 +29,7 @@ export const rtc = {
   /**
    * @param iceServers 服务端下发的 STUN/TURN 列表
    * @param sendSignal 通过 WebSocket 发送信令
-   * @param onMessage  收到 DataChannel 消息（已解析的对象）
+   * @param onMessage  收到 DataChannel 消息（字符串或 ArrayBuffer）
    */
   start({ iceServers, sendSignal: send, onMessage: recv }) {
     if (started) return;
@@ -51,10 +52,11 @@ export const rtc = {
     pc.ondatachannel = (e) => {
       const ch = e.channel;
       dc = ch;
+      ch.binaryType = "arraybuffer";
       ch.onopen = () => { open = true; state = "open"; };
       ch.onclose = () => { open = false; if (state === "open") state = "closed"; };
       ch.onmessage = (ev) => {
-        try { onMessage(JSON.parse(ev.data)); } catch { /* 坏包直接丢 */ }
+        if (ch === dc) onMessage(ev.data);
       };
     };
 
@@ -72,7 +74,8 @@ export const rtc = {
         open = false;
         state = "disconnected";
       } else if (s === "connected" && !open) {
-        state = "connecting";
+        open = dc?.readyState === "open";
+        state = open ? "open" : "connecting";
       }
     };
 
@@ -104,10 +107,11 @@ export const rtc = {
   },
 
   /** 尝试通过 DataChannel 发送；返回 false 表示"没走成，调用方请回落到 WebSocket" */
-  trySend(obj) {
+  trySend(data) {
     if (!open || !dc || dc.readyState !== "open") return false;
     try {
-      dc.send(JSON.stringify(obj));
+      if (dc.bufferedAmount >= MAX_STATE_QUEUE) return "busy";
+      dc.send(data);
       return true;
     } catch {
       open = false;

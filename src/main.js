@@ -21,7 +21,7 @@ import { trackThumbUrl } from "./ui/trackThumb.js";
 import { initTouchControls, syncTouchControlsVisibility } from "./ui/TouchControls.js";
 import { MobileRaceControls, stepCarByRank, isMobileRaceUI } from "./ui/MobileRaceControls.js";
 import {
-  initAutopilot, isAutopilotOn, getAutopilotDriver, openAutopilot, onAutopilotChange, toggleAutopilot
+  initAutopilot, isAutopilotOn as autopilotPreference, getAutopilotDriver, openAutopilot, closeAutopilot, onAutopilotChange, toggleAutopilot
 } from "./ui/autopilot.js";
 import { initMinimap, drawMinimap } from "./game/minimap.js";
 import * as audio from "./game/audio.js";
@@ -66,6 +66,35 @@ const recoverTrackBtn = document.getElementById("recoverTrackBtn");
 const fpsValueEl = document.getElementById("fpsValue");
 const pingCounter = document.getElementById("pingCounter");
 const pingValue = document.getElementById("pingValue");
+const networkPanel = document.getElementById("networkPanel");
+function showNetworkPanel(open) {
+  networkPanel.hidden = !open;
+  pingCounter.setAttribute("aria-expanded", String(open));
+}
+pingCounter.addEventListener("click", () => {
+  showNetworkPanel(networkPanel.hidden);
+  updateNetworkDisplay();
+});
+function updateNetworkDisplay() {
+  pingCounter.hidden = mode !== "onlinerace";
+  if (pingCounter.hidden) {
+    if (!networkPanel.hidden) showNetworkPanel(false);
+    return;
+  }
+  const d = netrace.diagnostics;
+  pingCounter.dataset.quality = d.quality;
+  pingValue.textContent = String(d.rttMs ?? "--");
+  if (networkPanel.hidden) return;
+  const path = p => p === "udp" ? "WebRTC" : p === "websocket" ? "WS" : "--";
+  const quality = { good: "良好", fair: "一般", poor: "较差", unknown: "测量中" };
+  networkPanel.textContent = [
+    `${quality[d.quality]} · ${path(d.transport)} · ${d.binary ? "二进制" : "JSON"}`,
+    `往返 ${d.rttMs ?? "--"} ms (${path(d.pingPath)})   抖动 ${d.jitterMs ?? "--"} ms`,
+    `快照缺失 ${d.lossPct ?? "--"}%   外推 ${d.extrapPct ?? "--"}%`,
+    `全局缓冲 ${d.bufferMs} ms   跳过发送 ${d.skipped} 帧`,
+    `状态流量 ↑ ${d.upKiB ?? "--"}  ↓ ${d.downKiB ?? "--"} KiB/s`,
+  ].join("\n");
+}
 let fpsFrames = 0;
 let fpsWindowStart = 0;
 // 【3D】画布交给 WebGL；分辨率仍由 renderQuality 动态机制控制（后备像素 ≠ CSS 尺寸）
@@ -100,6 +129,8 @@ let onlinePractice = false; // 在线单人练习：成绩自动上传服务器�
 // 只渲染插值出来的实时画面，可以任意切换观看的赛车，不参与排名/碰撞。
 let netSpectating = false;
 function isSpectating() { return mode === "onlinerace" && netSpectating; }
+function manualRace() { return mode === "onlinerace" && !netrace.allowAutopilot; }
+function isAutopilotOn() { return !manualRace() && autopilotPreference(); }
 let showAILine = false; // 是否绘制焦点赛车的 AI 前瞻目标点与引线（默认关闭，可在视图面板开启）
 let speedMult = 1;      // 比赛倍速（观战/单人/对战 AI 快进；在线对战为服务器实时，不生效）
 const SPEED_STEPS = [1, 2, 4, 8, 16];
@@ -210,6 +241,10 @@ function setupCars() {
 }
 
 function switchFocusCar(idx) {
+  if (manualRace() && !isSpectating() && !cars[idx]?.isPlayer) {
+    showMsg("本场仅限手动驾驶", "参赛车手不能切换到其他车辆", 1400);
+    return;
+  }
   if (idx < 0 || idx >= cars.length) return;
   const target = cars[idx];
   focusIndex = idx;
@@ -243,6 +278,7 @@ function switchFocusCar(idx) {
 
 // 页面上的自动驾驶开关：顶栏胶囊点击 / 快捷键 B 都走这里，开不开由玩家决定
 function toggleAutopilotQuick() {
+  if (manualRace()) return showMsg("本场仅限手动驾驶", "房主已关闭智驾", 1400);
   if (mode === "spectate") return;   // 全 AI 观战没有"自己的车"可交出去
   if (isSpectating()) return;        // 在线观赛同理：没有自己的车要驾驶
   const next = !isAutopilotOn();
@@ -1032,7 +1068,7 @@ function updateTopControls() {
   }
 
   // 全 AI 观战 / 在线观赛都没有"自己的车可交给算法"，这个开关没有意义
-  document.getElementById("autopilotPill")?.classList.toggle("hidden", mode === "spectate" || isSpectating());
+  document.getElementById("autopilotPill")?.classList.toggle("hidden", mode === "spectate" || isSpectating() || manualRace());
 }
 
 function openConfirmModal(title, desc, onConfirm) {
@@ -1058,14 +1094,14 @@ function openConfirmModal(title, desc, onConfirm) {
 // 在线对战退出确认：不冻结比赛，先把自车交给自动驾驶。
 // 玩家取消则收回自动驾驶，确认则带着算法继续跑完退出前的最后一小段（服务端判负）。
 function openOnlineQuitConfirm() {
-  if (!isAutopilotOn()) {
+  if (!manualRace() && !isAutopilotOn()) {
     quitConfirmAutoTakeover = true;
     toggleAutopilot(true, { persist: false });
   }
   onlineQuitConfirmOpen = true;
   openConfirmModal(
     "确认退出比赛",
-    "比赛仍在继续，你的赛车已暂时交给自动驾驶。多人对战中途退出将被判定为认输 (Surrender)。确认退出并返回房间吗？",
+    manualRace() ? "本场仅限手动驾驶，确认期间比赛继续，车辆不会自动接管。确认认输并返回房间吗？" : "比赛仍在继续，你的赛车已暂时交给自动驾驶。多人对战中途退出将被判定为认输 (Surrender)。确认退出并返回房间吗？",
     quitOnlineRaceWithSurrender
   );
 }
@@ -1255,6 +1291,8 @@ function updateHelpText() {
   const auto = isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶（可在顶栏或按 B 关闭）" : "";
   if (isSpectating()) {
     help.innerHTML = "👀 观赛模式 · 实时画面 · 1-7 / Tab 或点击计时塔切换观看的赛车 · Esc 退出观赛";
+  } else if (manualRace()) {
+    help.innerHTML = "仅限手动驾驶 · J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Esc 退出 (认输)";
   } else if (mode === "onlinerace") {
     // 在线：可以换视角，但换走时自己的车会临时交给算法；Esc 是"退出/认输"而不是重选模式
     const focusAuto = focusAutopilot
@@ -1421,6 +1459,7 @@ function initStartFlow() {
 
 // ================= 在线即时对战（服务器权威模拟） =================
 function startOnlineRace(msg) {
+  if (document.getElementById("autopilotModal")?.classList.contains("open")) closeAutopilot();
   hideResults();   // 上一局的结算屏/倒计时不能带进新一局
   hideOnlineUI();
   closeStartModal();
@@ -1441,8 +1480,8 @@ function startOnlineRace(msg) {
 
   initHud(true, switchFocusCar);
   // 在线对战的玩家车在本地模拟：自动驾驶算法交给 netrace 驱动
-  setNetAutopilot(isAutopilotOn(), getAutopilotDriver());
   cars = startNetRace(msg, conn.session?.sid);
+  setNetAutopilot(isAutopilotOn(), getAutopilotDriver());
   // 先判定是否为观赛身份（比赛中途进房 / 观赛席）：观赛者绝不弹出"等待所有车手加载完毕"遮罩，
   // 因为场上车手已经在比赛中，3D 车模在后台异步静默预热并热替换即可，0 阻塞直入实时画面！
   netSpectating = msg.spectate === true || !cars.some(c => c.isPlayer);
@@ -1483,7 +1522,7 @@ function startOnlineRace(msg) {
   updateTrackUI();
   updateHelpText();
   if (netSpectating) showMsg("👀 观赛模式", "实时画面 · 按 1-7 / Tab 切换任意赛车观看", 2600);
-  else showMsg("在线对战", "QQ飞车即时碰撞 · 等待发车", 1500);
+  else showMsg("在线对战", manualRace() ? "仅限手动驾驶 · 等待发车" : "即时碰撞 · 等待发车", 1500);
   updateTopControls();
   try { location.hash = "#/online/race"; } catch (e) {}
 }
@@ -2086,8 +2125,7 @@ function frame(ts) {
     const fpsSpan = ts - fpsWindowStart;
     if (fpsSpan >= 500) {
       fpsValueEl.textContent = String(Math.round((fpsFrames * 1000) / fpsSpan));
-      pingCounter.hidden = mode !== "onlinerace";
-      if (!pingCounter.hidden) pingValue.textContent = String(netrace.pingMs ?? "--");
+      updateNetworkDisplay();
       fpsFrames = 0;
       fpsWindowStart = ts;
     }

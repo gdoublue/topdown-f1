@@ -1,15 +1,14 @@
 // 端到端观战流畅度回归测试（需服务端已启动，如：PORT=8099 node index.js）
 // 运行：node test/remote-smoothness.mjs
-// 机器人 A（驾驶员）按 60fps 帧、固定 33.3ms 节拍上报曲线运动；
-// 机器人 B（观战者）用 remoteSync + createPlayoutClock 以 144fps 渲染，
-// 实测 B 眼中 A 的路径速度波动 —— 应接近恒速（这正对应"看其他玩家卡不卡"）。
+// A 以 60Hz 上报匀速圆弧，B 直接走正式客户端的快照、合包、插值与平滑逻辑。
 import WebSocket from "ws";
-import { sampleRemote, createClockOffset, createPlayoutClock } from "../../src/net/remoteSync.js";
+import { conn } from "../../src/net/connection.js";
+import { startNetRace, bindNetRaceHandlers, updateNetRace, netrace } from "../../src/net/netrace.js";
 
 const PORT = process.env.PORT || 8099;
 const SPEED = 60;            // m/s
 const RENDER_HZ = 144;
-const SEND_FPS = 60;         // 驾驶端帧率（60fps 帧里以固定 33.3ms 节拍采样）
+const SEND_FPS = 60;
 
 function client(tag) {
   const ws = new WebSocket(`ws://localhost:${PORT}/ws`);
@@ -47,95 +46,52 @@ A.send({ t: "room_set", carId: "vector-pursuit" });
 B.send({ t: "room_join", roomId: ru.room.id });
 await A.wait("room_update", m => m.room.players.length === 2);
 B.send({ t: "room_set", carId: "apex-hunter", ready: true });
-await A.wait("room_update", m => m.room.players.every(p => p.carId));
+await A.wait("room_update", m => m.room.players.length === 2 && m.room.players.every(p => p.carId));
 A.send({ t: "room_start" });
-await A.wait("race_start");
+const start = await A.wait("race_start");
 await B.wait("race_start");
-await A.wait("snapshot", m => m.state === "racing", 8000);
+const handlers = {};
+conn.on = (type, fn) => { handlers[type] = fn; };
+bindNetRaceHandlers();
+const driver = startNetRace(start, "observer").find(c => c.sessionId === wA.sid);
+const { x, y, angle } = driver;
+B.onSnapshot = handlers.snapshot;
+B.onPeersBundle = handlers.peers_bundle;
+B.onPeerState = handlers.peer_state;
+for (const c of [A, B]) c.send({ t: "load_progress", progress: 100 });
+await A.wait("snapshot", m => m.state === "racing", 12000);
 
-// ---- 驾驶端：60fps 循环，固定节拍采样 + st 时间戳 ----
 const startWall = performance.now();
-let acc = 0, lastFrame = startWall;
+const omega = 0.18;
+const radius = SPEED / omega;
 A.sendTimer = setInterval(() => {
   const now = performance.now();
-  acc += now - lastFrame;
-  lastFrame = now;
-  if (acc >= 33.33) {
-    acc -= 33.33;
-    if (acc > 33.33) acc = 0;
-    const tSec = (now - startWall) / 1000;
-    const turn = Math.sin(tSec / 3) * 0.25;   // 缓慢转向，检验角度/切线
-    A.send({
-      t: "car_state", st: Math.round(now * 100) / 100,
-      x: Math.round(Math.cos(turn) * SPEED * tSec * 100) / 100,
-      y: Math.round(Math.sin(turn) * SPEED * tSec * 100) / 100,
-      angle: Math.round(turn * 10000) / 10000,
-      speed: SPEED, lap: 1, rd: Math.round(SPEED * tSec),
-      b: 0, u: 1, s: 0,
-    });
-  }
+  const tSec = (now - startWall) / 1000;
+  const heading = angle + omega * tSec;
+  A.send({
+    t: "car_state", raceId: start.raceId, st: now,
+    x: x + radius * (Math.sin(heading) - Math.sin(angle)),
+    y: y + radius * (Math.cos(angle) - Math.cos(heading)),
+    angle: heading, speed: SPEED, lap: 1, rd: SPEED * tSec,
+    b: 0, u: 1, s: 0,
+  });
 }, 1000 / SEND_FPS);
 
-// ---- 观战端：144fps 渲染，测量 A 车的帧间速度 ----
-// 与 netrace.js 同一套：渲染时钟只由快照 ts 推动，真人样本只被插值
-const aSid = wA.sid;
-const srvClock = createClockOffset();
-const off = createClockOffset();
-const clock = createPlayoutClock();
-const buf = [];
-let prevX = null, prevY = null, prevRender = null, lastRender = performance.now();
 const speeds = [];
-// 一条 A 的样本入缓冲（快照与 peer_state 两条路都走这里，与 netrace.pushSample 一致）
-function feed(sc, recv) {
-  if (sc.i !== aSid) return;
-  const st = (typeof sc.st === "number" && sc.st > 0) ? sc.st : recv;
-  const t = st + off.observe(recv, st);
-  const last = buf[buf.length - 1];
-  if (last && t <= last.t + 0.5) { last.x = sc.x; last.y = sc.y; last.a = sc.a; last.v = sc.v; }
-  else {
-    buf.push({ t, x: sc.x, y: sc.y, a: sc.a, v: sc.v });
-    if (buf.length > 60) buf.shift();
-  }
-}
-
-B.onSnapshot = (msg) => {
-  const recv = performance.now();
-  if (typeof msg.ts === "number" && msg.ts > 0) {
-    clock.noteRef(msg.ts + srvClock.observe(recv, msg.ts));
-  }
-  for (const sc of msg.cars) feed(sc, recv);
-};
-
-// 生产路径：服务端 16ms 合包广播（peers_bundle）；旧服务端仍会发 peer_state
-B.onPeersBundle = (msg) => {
-  if (!Array.isArray(msg.c)) return;
-  const recv = performance.now();
-  for (const row of msg.c) {
-    if (!row || row[0] !== aSid) continue;
-    feed({ i: row[0], st: row[1], x: row[2], y: row[3], a: row[4], v: row[5] }, recv);
-  }
-};
-B.onPeerState = (msg) => feed(msg, performance.now());
+let lastRender = startWall;
 B.renderTimer = setInterval(() => {
   const now = performance.now();
-  const dt = (now - lastRender) / 1000;      // 用真实流逝时间（与浏览器 rAF 一致）
+  const dt = (now - lastRender) / 1000;
   lastRender = now;
-  const renderMs = clock.update(dt);
-  if (renderMs < 0) return;
-  while (buf.length > 3 && buf[1].t < renderMs - 80) buf.shift();
-  const r = sampleRemote(buf, renderMs);
-  if (!r) return;
-  if (prevX != null && prevRender != null) {
-    const v = Math.hypot(r.x - prevX, r.y - prevY) / ((now - prevRender) / 1000);
-    if (v > 1 && v < 200) speeds.push(v);   // 排除起步/异常帧
-  }
-  prevX = r.x; prevY = r.y;
-  prevRender = now;
+  const px = driver.x, py = driver.y;
+  updateNetRace(dt, {}, now, null);
+  speeds.push(Math.hypot(driver.x - px, driver.y - py) / dt);
 }, 1000 / RENDER_HZ);
 
 await new Promise(r => setTimeout(r, 6000));
 clearInterval(A.sendTimer);
 clearInterval(B.renderTimer);
+console.log("播放缓冲(ms)", netrace.stats.appliedMs, "跳变", netrace.jumps.length);
 
 const steady = speeds.slice(Math.floor(speeds.length * 0.25));
 const min = Math.min(...steady), max = Math.max(...steady);

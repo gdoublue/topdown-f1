@@ -707,6 +707,17 @@
   padding: 0 9px;
   font-size: 11px;
 }
+.ol-driving-rule {
+  justify-content: flex-start;
+  height: 28px;
+  margin-top: 4px;
+}
+.ol-driving-rule small { margin-left: auto; color: #a9c6df; }
+.ol-manual-badge { color: #ffd37b; font-size: 12px; font-weight: 800; }
+@media (max-width: 720px) {
+  .ol-create-bar .ol-ai-switch { padding: 0 5px; gap: 3px; }
+  .ol-create-bar .online-track-mini { display: none; }
+}
 .ol-guest-track {
   flex: 1;
   min-width: 0;

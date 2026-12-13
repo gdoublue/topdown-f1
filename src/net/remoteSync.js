@@ -110,6 +110,32 @@ export function sampleRemote(buf, tMs, maxExtrapMs = 250) {
   };
 }
 
+// 碰撞使用未叠加视觉推开的最新样本。只补本地等待和短时抖动，不把 RTT 当单程时延。
+// 以两帧估计转向和加速度，用中点航向积分。过旧、断层或复位的样本不产生实体阻挡。
+export function predictContact(buf, nowMs) {
+  const last = buf[buf.length - 1], prev = buf[buf.length - 2];
+  if (!prev || nowMs - last.t > 120) return null;
+  const span = (last.t - prev.t) / 1000;
+  if (span < 0.001 || span > 0.12) return null;
+  const distance = Math.hypot(last.x - prev.x, last.y - prev.y);
+  if (distance > Math.max(Math.abs(last.v), Math.abs(prev.v)) * span + 2) return null;
+
+  const dt = Math.min(0.075, Math.max(0, nowMs - last.t) / 1000);
+  const da = last.a - prev.a;
+  const yaw = Math.atan2(Math.sin(da), Math.cos(da)) / span;
+  const turn = Math.max(-3, Math.min(3, yaw)) * dt;
+  const accel = Math.max(-45, Math.min(20, (last.v - prev.v) / span));
+  // 刹停时不能因外推加速度而把对手倒推回赛道。
+  const speed = Math.sign(last.v) * Math.max(0, Math.abs(last.v) + Math.sign(last.v) * accel * dt);
+  const travel = (last.v + speed) * 0.5 * dt;
+  return {
+    x: last.x + Math.cos(last.a + turn * 0.5) * travel,
+    y: last.y + Math.sin(last.a + turn * 0.5) * travel,
+    angle: last.a + turn,
+    speed,
+  };
+}
+
 // 时钟偏移估计：观测值 obs = 到达时刻 - 采样时刻 = 真实时钟差 + 本次网络延迟，
 // 取历史最小值即"真实时钟差 + 最小网络延迟"→ 天然剔除网络抖动。
 // 每次只允许极缓慢上浮，容忍两端时钟漂移。
@@ -165,13 +191,13 @@ export function createClockOffset({ warmup = 40, relockMs = 300 } = {}) {
 // 自适应延迟不碰这条闭环：额外的缓冲需求走独立的时间轴偏移 offsetMs，
 // 采样时用 playMs（= renderMs − offsetMs）。offsetMs 以 20ms/s 移动（≈播放速度 2%，
 // 肉眼不可见），好处是加减延迟完全可逆，也不会被死区吃掉或把延迟永久顶高。
-export function createPlayoutClock({ delayMs = 120, deadBandMs = 60, offsetRateMs = 20 } = {}) {
+export function createPlayoutClock({ delayMs = 120, initialDelayMs = delayMs, deadBandMs = 60, offsetRateMs = 20 } = {}) {
   const s = {
     renderMs: -1,
     refMs: -1,
     baseDelayMs: delayMs,   // 标称延迟：时钟目标只认它，永不改变
-    delayMs,                // 目标总延迟（标称 + 自适应增量），由 setDelay 设置
-    offsetMs: 0,            // playMs 相对 renderMs 的额外滞后（0 ~ 120）
+    delayMs: initialDelayMs, // 目标总延迟（标称 + 自适应增量），由 setDelay 设置
+    offsetMs: initialDelayMs - delayMs,            // playMs 相对 renderMs 的额外滞后（0 ~ 120）
     deadBandMs,
     offsetRateMs,
   };
@@ -187,8 +213,8 @@ export function createPlayoutClock({ delayMs = 120, deadBandMs = 60, offsetRateM
     reset() {
       s.renderMs = -1;
       s.refMs = -1;
-      s.offsetMs = 0;
-      s.delayMs = s.baseDelayMs;
+      s.offsetMs = initialDelayMs - s.baseDelayMs;
+      s.delayMs = initialDelayMs;
     },
 
     // 自适应播放延迟：设置"目标总延迟"。多出来的部分靠缓慢移动 offsetMs 实现，
@@ -224,7 +250,11 @@ export function createPlayoutClock({ delayMs = 120, deadBandMs = 60, offsetRateM
     update(dt) {
       if (s.refMs < 0) return s.renderMs;
       const target = s.refMs - s.baseDelayMs;
-      if (s.renderMs < 0) s.renderMs = target;
+      // 首包已是本帧的参考，不能再提前走一帧（30fps 会凭空少 33ms 缓冲）。
+      if (s.renderMs < 0) {
+        s.renderMs = target;
+        return s.renderMs;
+      }
 
       // 自适应偏移：缓慢靠近目标（≈播放速度 ±2%，察觉不到）
       const wantOffset = Math.max(0, Math.min(120, s.delayMs - s.baseDelayMs));
@@ -234,7 +264,8 @@ export function createPlayoutClock({ delayMs = 120, deadBandMs = 60, offsetRateM
 
       // err > 0：时钟落后（延时变多、画得更旧） · err < 0：时钟超前（有断流风险）
       const err = target - s.renderMs;
-      if (Math.abs(err) > 300) {          // 重连 / 长时间切后台：直接对齐
+      // 卡顿恢复时可以向前赶上服务器。缺包时参考点会暂时停住，不能倒回旧坐标。
+      if (err > 300) {
         s.renderMs = target;
         return s.renderMs;
       }
@@ -256,26 +287,27 @@ export function createPlayoutClock({ delayMs = 120, deadBandMs = 60, offsetRateM
 // 只有真的快断流才说明延迟不够，用它做反馈不会误判。
 //
 // 策略：
-//   · 一帧里只要有"正常帧率的对端"缓冲见底（正在直线外推）就累计饿死时长
+//   · 调用方确认多辆车同时缺包时累计断流时长
 //   · 累计满 starveTriggerMs（默认 60ms）→ 延迟 +15ms（上限 150）
 //   · 连续 calmMs（默认 3s）没有饿死 → 每秒回退 2ms，直到标称值
 export function createDelayController({
   baseMs = 80,
+  initialMs = baseMs,
   maxMs = 150,
   riseMs = 15,
   fallMsPerSec = 2,
   starveTriggerMs = 60,
   calmMs = 3000,
 } = {}) {
-  let cur = baseMs;
+  let cur = initialMs;
   let starveMs = 0;
   let calmAcc = 0;
 
   return {
     get value() { return cur; },
-    reset() { cur = baseMs; starveMs = 0; calmAcc = 0; },
+    reset() { cur = initialMs; starveMs = 0; calmAcc = 0; },
 
-    // 每帧调用一次：starved = 本帧是否有"健康对端"的缓冲被掏空（需要更深的缓冲）
+    // 每帧调用一次，starved 由调用方按本帧缺包比例判断。
     update(dt, starved) {
       const ms = dt * 1000;
       if (starved) {

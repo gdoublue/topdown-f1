@@ -6,6 +6,7 @@
 //   - AI 补位车：服务器 30Hz 权威模拟（复用单机物理）
 //   - 服务器：比赛时钟（倒计时/开赛/结束）、状态广播、成绩收集与排名
 //   - 车辆间不发生实体碰撞（幽灵竞速）——在线竞速没有必须实时对撞的交互
+import { randomUUID } from "node:crypto";
 import { activateContext, createTrackContext } from "../../src/track/geometry.js";
 import { createCar, stepCar, nearestIndex, finishedCarInput, resolveCarCollisions, getCarDistance } from "../../src/car/physics.js";
 import { applyCarConfig, createAIInput, driveAI, AI_CONFIGS, isHeavyModelCar } from "../../src/game/ai.js";
@@ -18,6 +19,7 @@ const FX_STUB = { addSkid() {}, addDust() {}, clearEffects() {} };
 
 export class RaceSim {
   constructor(room, humans) {
+    this.raceId = randomUUID();
     this.room = room;
     this.humans = humans;             // [{ sid, nickname, carId }]
     this.trackCtx = createTrackContext(room.trackId);
@@ -107,7 +109,12 @@ export class RaceSim {
   //     真正的成绩仍以 race_finish 上报 + 理论最短圈校验为准（reportFinish）。
   setPlayerState(sid, s, now) {
     const g = this.ghosts.get(sid);
-    if (!g) return;
+    if (!g || g.gone || g.forfeited || (s.raceId != null && s.raceId !== this.raceId)) return false;
+    // 无序链路可能比快照晚到。先判顺序，再更新位置、输入、里程和新鲜度。
+    // 旧客户端允许全程无时间戳；一旦开始带时间戳，禁止退回无序模式。
+    const stPrev = g.st || 0;
+    const stNow = Number(s.st ?? 0);
+    if (!Number.isFinite(stNow) || stNow < 0 || (stPrev > 0 && stNow <= stPrev)) return false;
     const c = g.car;
     const vMax = (c.perf?.maxSpeed?.[0] ?? PHYS.maxSpeed[0]) * 1.05 + 5;
     const lapLen = Math.max(1, this.trackCtx.LAP_LENGTH || 5000);
@@ -120,8 +127,6 @@ export class RaceSim {
     //   · 接收端于是收到"时间在走、坐标不动"的重复样本 → 别人看到的就是这辆车一格一格地卡。
     // 用 st 差 + 到达间隔封顶（+0.35s）既能覆盖补推，也不给伪造 st 刷位移留太大口子。
     const arrivalDt = g.lastAt > 0 ? Math.min(1, Math.max(0, (now - g.lastAt) / 1000)) : 0.5;
-    const stPrev = Number(g.st) || 0;
-    const stNow = Number(s.st) || 0;
     const stDt = stNow > stPrev ? Math.min(2, (stNow - stPrev) / 1000) : 0;
     const dt = g.lastAt > 0
       ? Math.max(arrivalDt, Math.min(stDt, arrivalDt + 0.35))
@@ -162,9 +167,12 @@ export class RaceSim {
     c.lap = g.lastLap;
 
     // 完赛标记：必须里程到位（成绩另由 race_finish 校验）
-    c.finished = !!s.fin && rd >= endDist - 5;
-    c.total = Number(s.tot) || 0;
-    c.best = Number(s.best) || 0;
+    // 完赛消息走可靠通道，可能先于最后几帧位姿到达。
+    if (!this.finishReports.has(sid)) {
+      c.finished = !!s.fin && rd >= endDist - 5;
+      c.total = Number(s.tot) || 0;
+      c.best = Number(s.best) || 0;
+    }
     // 踏板 / 方向输入：中继给其他玩家（对手算法可据此判断前车是否在刹车）
     c.inBrake = Math.max(0, Math.min(2, Number(s.b) | 0));
     c.inUp = !!s.u;
@@ -175,7 +183,9 @@ export class RaceSim {
     // 采样时刻由发送端给出（毫秒，客户端自己的单调时钟）：
     // 服务端原样中继，不用"收到时刻"或"快照 tick"给样本打时间戳，
     // 否则一帧样本会被对齐到 33ms 网格，接收端插值必然出现快慢交替的顿挫。
-    g.st = Number(s.st) || 0;
+    g.st = stNow;
+    g.poseDirty = true;
+    return true;
   }
 
   // 玩家认输 / 放弃比赛
@@ -233,6 +243,7 @@ export class RaceSim {
 
   // 玩家完赛上报（本地计时）；服务器做合理性校验
   reportFinish(sid, r) {
+    if (r.raceId != null && r.raceId !== this.raceId) return;
     const g = this.ghosts.get(sid);
     if (!g || this.finishReports.has(sid)) return;
     const minLap = minLapMsFor(this.room.trackId, g.carId);
@@ -376,7 +387,7 @@ export class RaceSim {
       s: Math.round((c.inSteer || 0) * 100) / 100,
     });
     return {
-      t: "snapshot",
+      t: "snapshot", raceId: this.raceId,
       tick: this.tickNo++,
       ts,
       wall: Math.round((Number(wall) || 0) * 100) / 100,
