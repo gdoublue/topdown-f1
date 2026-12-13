@@ -17,17 +17,31 @@ let groundAt = null;   // 每次 buildTrackScene 重建；buildXXX 里取地面�
 let _nearGridY = null; // 近处 256×256 精细草地网格顶点高度缓存（供车辆/镜头精确三角形插值）
 let _nearCx = 0, _nearCz = 0, _nearSpan = 1, _nearSeg = 256;
 
-const pavement = new Map();
-const cellKey = (x, z) => Math.floor(x / 12) + 65536 * Math.floor(z / 12);
+// 车身和镜头只查询附加铺装。胎印还需要主路、路肩和标线，分开索引以免改变车身高度。
+const pavement = new Map(), road = new Map(), paint = new Map();
+const CELL = 4;
+const cellKey = (x, z) => Math.floor(x / CELL) + 65536 * Math.floor(z / CELL);
+export let surfaceVersion = 0;
 
 export function prepareGroundSampler() {
   pavement.clear();
+  road.clear();
+  paint.clear();
+  _nearGridY = null;
+  surfaceVersion++;
   groundAt = makeGroundSampler();
   return groundAt;
 }
 
-// 只索引额外的铺装面。以车轮所在的 12 m 网格缩小查询范围，避免遍历整个缓冲区。
 export function registerPavement(geometry) {
+  indexSurface(pavement, geometry);
+}
+
+export function registerSkidSurface(geometry) {
+  indexSurface(road, geometry);
+}
+
+function indexSurface(grid, geometry) {
   const p = geometry.attributes.position.array, indices = geometry.index.array;
   for (let i = 0; i < indices.length; i += 3) {
     const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
@@ -35,14 +49,14 @@ export function registerPavement(geometry) {
     const dx = p[b] - x, dz = p[b + 2] - z, ex = p[c] - x, ez = p[c + 2] - z;
     const det = dx * ez - dz * ex;
     if (Math.abs(det) < 1e-6) continue;
-    const face = { p, a, b, c, dx, dz, ex, ez, det };
-    const left = Math.floor(Math.min(x, p[b], p[c]) / 12) * 12;
-    const top = Math.floor(Math.min(z, p[b + 2], p[c + 2]) / 12) * 12;
-    for (let u = left; u <= Math.max(x, p[b], p[c]); u += 12) {
-      for (let v = top; v <= Math.max(z, p[b + 2], p[c + 2]); v += 12) {
+    const face = { p, a, b, c };
+    const left = Math.floor(Math.min(x, p[b], p[c]) / CELL) * CELL;
+    const top = Math.floor(Math.min(z, p[b + 2], p[c + 2]) / CELL) * CELL;
+    for (let u = left; u <= Math.max(x, p[b], p[c]); u += CELL) {
+      for (let v = top; v <= Math.max(z, p[b + 2], p[c + 2]); v += CELL) {
         const key = cellKey(u, v);
-        if (!pavement.has(key)) pavement.set(key, []);
-        pavement.get(key).push(face);
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(face);
       }
     }
   }
@@ -52,7 +66,9 @@ function surfaceHeight(x, z, grass) {
   const faces = pavement.get(cellKey(x, z));
   if (!faces) return grass;
   let height = grass;
-  for (const { p, a, b, c, dx, dz, ex, ez, det } of faces) {
+  for (const { p, a, b, c } of faces) {
+    const dx = p[b] - p[a], dz = p[b + 2] - p[a + 2];
+    const ex = p[c] - p[a], ez = p[c + 2] - p[a + 2], det = dx * ez - dz * ex;
     const u = x - p[a], v = z - p[a + 2];
     const s = (u * ez - v * ex) / det, t = (dx * v - dz * u) / det;
     if (s >= 0 && t >= 0 && s + t <= 1) {
@@ -60,6 +76,42 @@ function surfaceHeight(x, z, grass) {
     }
   }
   return height;
+}
+
+// 从最上层的标线开始，同一个面可能横跨多格，只需裁剪一次。
+export function visitSkidSurfaces(x0, z0, x1, z1, visit) {
+  const seen = new Set();
+  for (const grid of [paint, road, pavement]) {
+    for (let x = Math.floor(x0 / CELL) * CELL; x <= x1; x += CELL) {
+      for (let z = Math.floor(z0 / CELL) * CELL; z <= z1; z += CELL) {
+        const faces = grid.get(cellKey(x, z));
+        if (!faces) continue;
+        for (const face of faces) {
+          const { p, a, b, c } = face;
+          if (x0 > Math.max(p[a], p[b], p[c]) || x1 < Math.min(p[a], p[b], p[c]) ||
+              z0 > Math.max(p[a + 2], p[b + 2], p[c + 2]) || z1 < Math.min(p[a + 2], p[b + 2], p[c + 2])) continue;
+          if (seen.has(face)) continue;
+          seen.add(face);
+          if (visit(p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2], p[c], p[c + 1], p[c + 2])) return;
+        }
+      }
+    }
+  }
+}
+
+// 草地是规则网格，直接按行列取三角形，避免再索引整张地形。
+export function visitGrassSurfaces(x0, z0, x1, z1, visit) {
+  if (!_nearGridY) return;
+  const step = _nearSpan / _nearSeg, row = _nearSeg + 1;
+  const left = _nearCx - _nearSpan / 2, top = _nearCz - _nearSpan / 2;
+  for (let i = Math.max(0, Math.floor((x0 - left) / step)); i < _nearSeg && left + i * step <= x1; i++) {
+    for (let j = Math.max(0, Math.floor((z0 - top) / step)); j < _nearSeg && top + j * step <= z1; j++) {
+      const x = left + i * step, z = top + j * step, k = j * row + i;
+      const y = _nearGridY;
+      visit(x, y[k], z, x, y[k + row], z + step, x + step, y[k + 1], z);
+      visit(x, y[k + row], z + step, x + step, y[k + row + 1], z + step, x + step, y[k + 1], z);
+    }
+  }
 }
 
 /* 精确采样 3D 草地三角形网格在世界坐标 (x, z) 处的实际渲染高度：
@@ -157,7 +209,7 @@ export function buildGround() {
 
 // 以实际弧长采样前后弯的曲率，沿外侧入弯、内侧过弯、外侧出弯布置积胶。
 // 贴图 UV 仍在整幅路面上均匀展开，避免骨料与铺装缝跟着走线扭动。
-function asphaltGeometry() {
+export function asphaltGeometry() {
   const positions = [], colors = [], uv = [], indices = [];
   const strength = s => Math.tanh(65 * curvS[indexAtDistance(s)]);
   const columns = isLinear ? 12 : 20;
@@ -193,6 +245,7 @@ function asphaltGeometry() {
 
 export function buildAsphalt() {
   const geo = asphaltGeometry();
+  registerSkidSurface(geo);
   const tex = asphaltTextures();
   const mat = new THREE.MeshStandardMaterial({
     map: tex.map,
@@ -230,6 +283,7 @@ export function buildEdgeLines() {
       0.054,
       () => [1, 1, 1]
     );
+    indexSurface(paint, geo);
     const line = new THREE.Mesh(geo, mat);
     line.receiveShadow = true;     // 树影/看台影落在路面上时，白线也要跟着变暗
     group.add(line);
@@ -268,6 +322,7 @@ export function buildKerbs() {
       null,
       2.4
     );
+    registerSkidSurface(geo);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     group.add(mesh);
@@ -315,6 +370,7 @@ export function buildStartLine() {
       polygonOffsetFactor: -1.5,
       polygonOffsetUnits: -1.5,
     });
+    indexSurface(paint, g);
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
     group.add(m);
@@ -384,6 +440,7 @@ export function buildStartLine() {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    indexSurface(paint, gGeo);
     const gridMesh = new THREE.Mesh(gGeo, gMat);
     gridMesh.receiveShadow = true;
     group.add(gridMesh);

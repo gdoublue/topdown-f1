@@ -1,6 +1,8 @@
 // 特效：刹车痕与草地尘土
 export const skids = [];
 export const dust = [];
+// 用寿命作时间单位，3D 顶点只写一次到期时间，暂停和倍速跟随同一时钟。
+export let skidClock = 0;
 
 // 在线模式里远端车也会落印（netrace.emitRemoteSkid 本地推算，4 条/车），
 // 8 车同场时峰值产出约是单人的 8 倍，池子上限从 5200 提到 9000：
@@ -8,12 +10,8 @@ export const dust = [];
 const MAX_SKIDS = 9000;
 const MAX_DUST = 240;
 
-let _chainSeq = 0;
-
-// yA / yB：段两端各自的路面高度。3D 里一个印子段可能跨过纵向坡度或横坡，
-// 两端共用同一高度会让远端扎进沥青（斯帕 14% 坡上 1m 段就差 14cm）。
-// 通过在端点对象 b 上挂载法向 (_nx/_ny) 与强度 (_i)，相邻帧自动共享接缝顶点与起止透明度，
-// 形成连续无接缝的丝带网格，彻底消除逐帧重叠黑节与阶梯断层。
+// yA / yB 是两端轮心估算的地面高度，供 3D 投影区分立交上下层。
+// 端点 b 保留法向、强度和里程，使相邻帧共享接缝顶点与胎纹。
 export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, intensityA = null, meta = null) {
   const hw = Math.max(0.05, (width || 0.38) * 0.5) * 1.08;
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -43,7 +41,6 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
   const iA = intensityA != null
     ? Math.max(0.0, Math.min(1.0, intensityA))
     : (chained ? a._i : 0.0);
-  const chainId = chained ? a._chainId : (_chainSeq++);
   const alongA = chained ? (a._along || 0) : 0;
   const alongB = alongA + len;
 
@@ -51,7 +48,6 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     b._nx = nxB;
     b._ny = nyB;
     b._i = iB;
-    b._chainId = chainId;
     b._along = alongB;
     b._style = style;
   }
@@ -61,8 +57,6 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     b: { x: b.x, y: b.y },
     nxA, nyA,
     nxB, nyB,
-    chained,
-    chainId,
     alongA,
     alongB,
     style,
@@ -95,11 +89,15 @@ export function addDust(x, y, vx, vy, z = 0, isSmoke = false) {
 }
 
 export function updateEffects(dt) {
-  // 刹车印留存时间延长 5 倍（衰减速率由 0.09 调整为 0.018，留存约 55 秒，覆盖大半圈到整圈）
-  for (let i = skids.length - 1; i >= 0; i--) {
-    skids[i].life -= dt * 0.018;
-    if (skids[i].life <= 0) skids.splice(i, 1);
+  // 所有胎印留存约 55 秒，按生成顺序从队首过期。
+  const decay = dt * 0.018;
+  skidClock += decay;
+  let expired = 0;
+  for (const s of skids) {
+    s.life -= decay;
+    if (s.life <= 0) expired++;
   }
+  if (expired) skids.splice(0, expired);
   for (let i = dust.length - 1; i >= 0; i--) {
     const p = dust[i];
     p.x += p.vx * dt; p.y += p.vy * dt;
@@ -190,5 +188,6 @@ export function drawEffects(ctx, view) {
 
 export function clearEffects() {
   skids.length = 0;
+  skidClock = 0;
   dust.length = 0;
 }

@@ -1,7 +1,7 @@
 import { buildPitBuilding } from "./pitBuilding.js";
 export { buildCircuitGrandstands } from "./grandstands.js";
 import { inPitLane } from "./barriers.js";
-import { sampleGroundMeshY } from "./props.js";
+import { registerSkidSurface, sampleGroundMeshY } from "./props.js";
 // 真实赛道写实 3D 景观共享组件库（零外部资源依赖，全程序化高清贴图 + GPU InstancedMesh）
 
 /* ================= 1. 程序化高清 Canvas 贴图 ================= */
@@ -213,6 +213,7 @@ export function buildGravelTraps(ctx, baseColor = "#c8ba9f", width = 6.2) {
       }
       geo.computeVertexNormals();
     }
+    registerSkidSurface(geo);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     group.add(mesh);

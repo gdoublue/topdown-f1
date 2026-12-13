@@ -2,7 +2,7 @@ import { FORMULA } from "../../car/handling.js";
 // F1 赛车 3D 视觉体：2024–2026 地面效应赛车架构，全部程序化曲面放样 + 翼型几何（零外部资源）。
 // 车头朝局部 +x；挂载到场景时 rotation.y = -car.angle（2D 画布角度 → three 坐标）。
 // 车身几何与 2D 物理包围盒一致（长 5.6m / 宽 2.0m）；轮位与 physics.js 落印坐标严格对齐，
-// 刹车印才能精确压在轮胎正下方。车体所有底面保持在 y >= 0.09m，避开 y≈0.058m 的刹车印。
+// 刹车印才能精确压在轮胎正下方。
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { CAR_LIVERIES } from "../../car/render.js";

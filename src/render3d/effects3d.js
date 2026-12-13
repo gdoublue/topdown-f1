@@ -1,47 +1,27 @@
-// 3D 特效：刹车痕（GPU 顶点池，平铺路面）、草地尘土/锁胎白烟（点精灵）与 F1 底板钛合金摩擦火花（速度拉伸光轨）
-// 数据源复用 2D 的 fx.skids / fx.dust 数组（轮胎印的触发与高度由 physics / netrace 写入）
+// 3D 特效：贴地刹车痕、草地尘土/锁胎白烟与 F1 底板钛合金摩擦火花。
 import * as THREE from "three";
-import { skids, dust, addDust } from "../game/effects.js";
-import { sampleGroundMeshY } from "./track/props.js";
+import { skids, skidClock, dust, addDust } from "../game/effects.js";
+import { sampleGroundMeshY, surfaceVersion } from "./track/props.js";
+import { projectSkid } from "./skidProjection.js";
 
-const MAX_SKIDS = 9000;   // 与 effects.js 的池子上限一致
 const MAX_DUST = 240;
 const MAX_SPARKS = 320;   // F1 底板钛合金火花粒子上限
 
-/* ================= 刹车痕：连续无缝丝带网格（多胎型花纹 + 沥青颗粒穿透 + 热融渐变 + ABS颤振） ================= */
-const skidGeo = new THREE.BufferGeometry();
-{
-  const pos = new Float32Array(MAX_SKIDS * 4 * 3);
-  const alpha = new Float32Array(MAX_SKIDS * 4);
-  const side = new Float32Array(MAX_SKIDS * 4);
-  const along = new Float32Array(MAX_SKIDS * 4);
-  const meta = new Float32Array(MAX_SKIDS * 4 * 3); // x: style, y: chatter, z: heat
-  const idx = new Uint32Array(MAX_SKIDS * 6);
-  for (let i = 0; i < MAX_SKIDS; i++) {
-    const b = i * 4, j = i * 6;
-    // 两个三角形都必须朝上（+y）：顶点序 a+nA(0), b+nB(1), b-nB(2), a-nA(3)
-    idx[j] = b; idx[j + 1] = b + 1; idx[j + 2] = b + 2;
-    idx[j + 3] = b; idx[j + 4] = b + 2; idx[j + 5] = b + 3;
-    // 横向坐标（±1 = 左右胎肩边缘）
-    side[b] = 1; side[b + 1] = 1; side[b + 2] = -1; side[b + 3] = -1;
-    along[b] = 0; along[b + 1] = 1; along[b + 2] = 1; along[b + 3] = 0;
-  }
-  skidGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
-  skidGeo.setAttribute("aAlpha", new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
-  skidGeo.setAttribute("aSide", new THREE.BufferAttribute(side, 1));
-  skidGeo.setAttribute("aAlong", new THREE.BufferAttribute(along, 1).setUsage(THREE.DynamicDrawUsage));
-  skidGeo.setAttribute("aMeta", new THREE.BufferAttribute(meta, 3).setUsage(THREE.DynamicDrawUsage));
-  skidGeo.setIndex(new THREE.BufferAttribute(idx, 1));
-  skidGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);   // 永不剔除
-}
+/* ================= 刹车痕：多胎型花纹 + 沥青颗粒穿透 + 热融渐变 + ABS 颤振 ================= */
 const skidMat = new THREE.ShaderMaterial({
   transparent: true,
   depthWrite: false,
-  // 深度偏好：向相机方向微推，杜绝与沥青/路肩共面闪烁
+  // 直接降低路面反射亮度，保留原有的沥青明暗、阴影和路肩底色。
+  blending: THREE.MultiplyBlending,
+  premultipliedAlpha: true,
+  // 顶点与路面共面，只在深度测试时偏移，不再抬高几何体。
   polygonOffset: true,
-  polygonOffsetFactor: -4,
-  polygonOffsetUnits: -4,
+  polygonOffsetFactor: -1.75,
+  polygonOffsetUnits: -2,
+  uniforms: { uClock: { value: 0 } },
   vertexShader: `
+    uniform float uClock;
+    attribute float aExpiry;
     attribute float aAlpha;
     attribute float aSide;
     attribute float aAlong;
@@ -52,7 +32,8 @@ const skidMat = new THREE.ShaderMaterial({
     varying vec3 vMeta;
     varying vec2 vWorldXZ;
     void main() {
-      vA = aAlpha;
+      float life = clamp(aExpiry - uClock, 0.0, 1.0);
+      vA = aAlpha * smoothstep(0.0, 0.35, life) * mix(0.85, 1.0, life);
       vSide = aSide;
       vAlong = aAlong;
       vMeta = aMeta;
@@ -110,17 +91,18 @@ const skidMat = new THREE.ShaderMaterial({
 
       // 胎型接地压力与花纹分布
       float tread = 1.0;
-      vec3 col;
+      vec3 tint;  // 乘到已受光的路面颜色上
       if (style > 2.5) {
         // 3: 草地/泥土车辙（深棕泥土 + 被翻开的草皮边缘）
         float rutProfile = 0.78 + 0.22 * smoothstep(0.2, 0.85, absS);
         float clods = 0.76 + 0.24 * nFine;
         tread = rutProfile * clods;
-        col = mix(vec3(0.115, 0.088, 0.052), vec3(0.062, 0.048, 0.028), clamp(vA * 1.15 + nMacro * 0.25, 0.0, 1.0));
+        tint = mix(vec3(0.58, 0.22, 0.16), vec3(0.31, 0.12, 0.08), clamp(vA * 1.15 + nMacro * 0.25, 0.0, 1.0));
       } else {
         if (style < 0.5) {
           // 0: F1 宽光头胎：重刹/弯中胎肩双峰承压（|vSide|≈0.62 处最浓），胎冠细腻纵向橡胶拉丝
-          float shoulderPeak = 0.84 + 0.22 * exp(-pow((absS - 0.62) / 0.25, 2.0));
+          float shoulderDist = (absS - 0.62) / 0.25;
+          float shoulderPeak = 0.84 + 0.22 * exp(-shoulderDist * shoulderDist);
           float centerRib = 0.94 + 0.06 * cos(vSide * 6.0) * (1.0 - smoothstep(0.12, 0.45, fwSide));
           tread = shoulderPeak * centerRib * (0.91 + 0.12 * nStreak);
         } else if (style < 1.5) {
@@ -145,96 +127,97 @@ const skidMat = new THREE.ShaderMaterial({
 
         // 沥青骨料颗粒穿透：轻搓时仅挂在沥青石子顶面（显颗粒感），炽热锁胎时融胶填满缝隙变实
         float aggBreak = mix(0.72 + 0.28 * nFine, 0.92 + 0.08 * nFine, heat);
-        tread *= aggBreak;
+        tread *= aggBreak * (1.0 + (nMacro - 0.5) * 0.18 * alongDetail);
 
         // 热融色温分级：轻度冷搓呈灰炭色，重刹炽热核心呈深焦黑，胎肩羽化边缘带极细微暗暖棕橡胶底色
-        vec3 coldScrub = vec3(0.088, 0.092, 0.102);
-        vec3 hotRubber = vec3(0.015, 0.016, 0.020);
-        vec3 warmEdge  = vec3(0.048, 0.040, 0.034);
-        col = mix(coldScrub, hotRubber, clamp(heat * 0.85 + vA * 0.35, 0.0, 1.0));
-        col = mix(warmEdge, col, smoothstep(0.05, 0.38, across));
+        vec3 coldScrub = vec3(0.30, 0.31, 0.35);
+        vec3 hotRubber = vec3(0.09, 0.095, 0.11);
+        vec3 warmEdge  = vec3(0.17, 0.14, 0.12);
+        tint = mix(coldScrub, hotRubber, clamp(heat * 0.85 + vA * 0.35, 0.0, 1.0));
+        tint = mix(warmEdge, tint, smoothstep(0.05, 0.38, across));
       }
 
-      float a = vA * edgeFeather * tread;
+      float a = min(0.85, vA * edgeFeather * tread);
       if (a < 0.004) discard;
-      gl_FragColor = vec4(col, min(0.92, a));
+      gl_FragColor = vec4(tint * a, a);
     }`,
 });
-const skidMesh = new THREE.Mesh(skidGeo, skidMat);
+const skidMesh = new THREE.Mesh(new THREE.BufferGeometry(), skidMat);
+skidMesh.visible = false;
 skidMesh.frustumCulled = false;
 skidMesh.renderOrder = 2;
 
-const _sp = skidGeo.getAttribute("position");
-const _sa = skidGeo.getAttribute("aAlpha");
-const _sal = skidGeo.getAttribute("aAlong");
-const _sm = skidGeo.getAttribute("aMeta");
+// 一段可能被裁成多个三角形。跟随 skids 的先进先出顺序追加，过期时只移动绘制起点。
+// offsets 和 end 以浮点数为单位，使用绝对位置，压紧缓冲区时只需更新 base。
+const STRIDE = 10;
+const pending = [];
+let buffer = null, base = 0, end = 0;
+let offsets = new WeakMap(), version = -1;
 
-// 分段稳定 ID：同条连续轮胎印共享同一个 chainId，处于完全相同的高度层
-let _skidSeq = 0;
-function skidChainLayer(s) {
-  if (s.chainId != null) return s.chainId;
-  if (s._v3id == null) s._v3id = _skidSeq++;
-  return s._v3id;
+function allocateSkidBuffer(count) {
+  const data = new THREE.InterleavedBuffer(new Float32Array(count), STRIDE);
+  data.setUsage(THREE.DynamicDrawUsage);
+  const geo = new THREE.BufferGeometry();
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
+  const attr = (name, size, offset) => geo.setAttribute(name, new THREE.InterleavedBufferAttribute(data, size, offset));
+  attr("position", 3, 0);
+  attr("aSide", 1, 3);
+  attr("aAlong", 1, 4);
+  attr("aAlpha", 1, 5);
+  attr("aMeta", 3, 6);
+  attr("aExpiry", 1, 9);
+  skidMesh.geometry.dispose();
+  skidMesh.geometry = geo;
+  return data;
 }
 
-function intensityToAlpha(inten, life) {
-  const v = Math.max(0, Math.min(1, inten || 0));
-  if (v <= 0.002) return 0;
-  // 非线性留存衰减：前 70% 生命周期保持清晰锐利，尾段自然柔和淡出
-  const l = Math.max(0, Math.min(1, life));
-  const lifeFade = l < 0.35 ? (l / 0.35) * (l / 0.35) * (3 - 2 * (l / 0.35)) : (0.85 + 0.15 * ((l - 0.35) / 0.65));
-  return Math.min(0.90, Math.pow(v, 0.76) * 0.92) * lifeFade;
+function skidAlpha(intensity) {
+  return Math.min(0.9, Math.pow(intensity, 0.76) * 0.92);
 }
 
 function updateSkids() {
-  const n = Math.min(skids.length, MAX_SKIDS);
-  const p = _sp.array, a = _sa.array, al = _sal.array, m = _sm.array;
-  for (let i = 0; i < n; i++) {
+  if (version !== surfaceVersion) {
+    version = surfaceVersion;
+    offsets = new WeakMap();
+    base = end = 0;
+  }
+  skidMesh.visible = skids.length > 0;
+  if (!skidMesh.visible) return;
+  skidMat.uniforms.uClock.value = skidClock;
+  const start = offsets.get(skids[0]) ?? end;
+  let firstNew = skids.length;
+  while (firstNew > 0 && !offsets.has(skids[firstNew - 1])) firstNew--;
+  pending.length = 0;
+  for (let i = firstNew; i < skids.length; i++) {
     const s = skids[i];
-    const hw = Math.max(0.05, (s.width || 0.38) * 0.5) * 1.08;
-    let nxA = s.nxA, nyA = s.nyA, nxB = s.nxB, nyB = s.nyB;
-    if (nxA == null || nxB == null) {
-      const dx = s.b.x - s.a.x, dz = s.b.y - s.a.y;
-      const len = Math.hypot(dx, dz);
-      const nx = len > 1e-4 ? (-dz / len) * hw : hw;
-      const nz = len > 1e-4 ? (dx / len) * hw : 0;
-      nxA = nxB = nx;
-      nyA = nyB = nz;
-    }
-    // 同一条连续轮胎痕共享同一高度偏移，相邻段严格共面且共享顶点，绝不重叠出深色横杠
-    const yOff = 0.056 + (skidChainLayer(s) % 4) * 0.0008;
-    const ya = (s.ya != null ? s.ya : s.y || 0) + yOff;
-    const yb = (s.yb != null ? s.yb : s.ya || 0) + yOff;
-    const iA = s.intensityA != null ? s.intensityA : (s.intensity || 0.5);
-    const iB = s.intensity != null ? s.intensity : 0.5;
-    const alphaA = intensityToAlpha(iA, s.life);
-    const alphaB = intensityToAlpha(iB, s.life);
-    const alongA = s.alongA || 0;
-    const alongB = s.alongB != null ? s.alongB : alongA + 1;
-    const st = s.style || 0;
-    const ch = s.chatter != null ? s.chatter : 0.15;
-    const ht = s.heat != null ? s.heat : iB;
+    offsets.set(s, end + pending.length);
+    const alphaA = skidAlpha(s.intensityA), alphaB = skidAlpha(s.intensity);
+    projectSkid(s, (x, y, z, side, t) => {
+      pending.push(x, y, z, side, s.alongA + t * (s.alongB - s.alongA),
+        alphaA + t * (alphaB - alphaA), s.style, s.chatter, s.heat, skidClock + s.life);
+    });
+  }
 
-    const b = i * 12, ba = i * 4;
-    // 顶点 0, 3 为段首 (s.a ± nA)，顶点 1, 2 为段尾 (s.b ± nB)
-    p[b]     = s.a.x + nxA; p[b + 1]  = ya; p[b + 2]  = s.a.y + nyA;
-    p[b + 3] = s.b.x + nxB; p[b + 4]  = yb; p[b + 5]  = s.b.y + nyB;
-    p[b + 6] = s.b.x - nxB; p[b + 7]  = yb; p[b + 8]  = s.b.y - nyB;
-    p[b + 9] = s.a.x - nxA; p[b + 10] = ya; p[b + 11] = s.a.y - nyA;
-    a[ba] = alphaA; a[ba + 1] = alphaB; a[ba + 2] = alphaB; a[ba + 3] = alphaA;
-    al[ba] = alongA; al[ba + 1] = alongB; al[ba + 2] = alongB; al[ba + 3] = alongA;
-    m[b]     = st; m[b + 1]  = ch; m[b + 2]  = ht;
-    m[b + 3] = st; m[b + 4]  = ch; m[b + 5]  = ht;
-    m[b + 6] = st; m[b + 7]  = ch; m[b + 8]  = ht;
-    m[b + 9] = st; m[b + 10] = ch; m[b + 11] = ht;
+  const used = end - start;
+  if (!buffer || end - base + pending.length > buffer.array.length) {
+    // 尾部空间不足时回收队首。预留余量，满池持续落印时也无需每帧搬移。
+    const capacity = buffer?.array.length ?? 0;
+    const live = buffer?.array.subarray(start - base, end - base);
+    if (!buffer || capacity < (used + pending.length) * 1.25) {
+      buffer = allocateSkidBuffer(Math.max(4096 * STRIDE, (used + pending.length) * 2));
+    }
+    if (used) buffer.array.set(live);
+    base = start;
+    buffer.clearUpdateRanges();
+    if (used) buffer.addUpdateRange(0, used);
   }
-  skidGeo.setDrawRange(0, n * 6);
-  if (n > 0) {
-    _sp.needsUpdate = true;
-    _sa.needsUpdate = true;
-    _sal.needsUpdate = true;
-    _sm.needsUpdate = true;
+  if (pending.length) {
+    buffer.array.set(pending, end - base);
+    buffer.addUpdateRange(end - base, pending.length);
+    buffer.needsUpdate = true;
+    end += pending.length;
   }
+  skidMesh.geometry.setDrawRange((start - base) / STRIDE, (end - start) / STRIDE);
 }
 
 /* ================= 尘土与锁胎白烟：点精灵（支持高程贴合与烟尘分色） ================= */
