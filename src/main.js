@@ -19,6 +19,7 @@ import {
 } from "./ui/menuPanels.js";
 import { trackThumbUrl } from "./ui/trackThumb.js";
 import { initTouchControls, syncTouchControlsVisibility } from "./ui/TouchControls.js";
+import { MobileRaceControls, stepCarByRank, isMobileRaceUI } from "./ui/MobileRaceControls.js";
 import {
   initAutopilot, isAutopilotOn, getAutopilotDriver, openAutopilot, onAutopilotChange, toggleAutopilot
 } from "./ui/autopilot.js";
@@ -213,22 +214,25 @@ function switchFocusCar(idx) {
   resetCamera(target);
   audio.syncCarAudio(target);
 
-  // 在线观赛：没有"自己的车"，切视角只是换一台车看实时画面
-  if (isSpectating()) {
-    showMsg("👀 观战中 · " + driverLabel(target), "1-7 / Tab 或点击计时塔切换观看的赛车", 1400);
+  // 全 AI 观战 / 在线观赛：没有"自己的车"，切视角只是换一台车看实时画面
+  if (isSpectating() || mode === "spectate") {
+    const subHint = isMobileRaceUI() ? "点击下方 ‹ / › 或右上「排位」切换赛车" : "1-7 / Tab 或点击计时塔切换观看的赛车";
+    showMsg("👀 观战 · " + driverLabel(target), subHint, 1200);
     return;
   }
 
-  // 在线对战允许换视角，但你的车不能没人开：
+  // 对战 AI / 在线对战允许换看他人视角，但自己的车不能无人驾驶：
   //  · 换到别人视角时若自动驾驶没开 → 用【玩家本地算法】临时接管（不写偏好设置）
-  //  · 切回自己的车 → 若这次接管是换视角引起的，就把键盘交还
-  if (mode !== "onlinerace") return;
+  //  · 切回自己的车 → 若这次接管是换视角引起的，立即归还手动操控
+  if (mode !== "onlinerace" && mode !== "vs") return;
   if (!target.isPlayer) {
     if (!isAutopilotOn()) {
       focusAutopilot = true;
       toggleAutopilot(true, { persist: false });
       updateHelpText();
-      showMsg("自动驾驶接管", "看别人视角时，你的车由本地算法驾驶", 1800);
+      showMsg("👀 观战 · " + driverLabel(target), "你的赛车已由自动驾驶临时接管（回自车即恢复手驾）", 1600);
+    } else {
+      showMsg("👀 视角 · " + driverLabel(target), carModelLabel(target), 1100);
     }
   } else if (focusAutopilot) {
     releaseFocusAutopilot();
@@ -259,7 +263,7 @@ function releaseFocusAutopilot(silent = false) {
   focusAutopilot = false;
   toggleAutopilot(false, { persist: false });
   updateHelpText();
-  if (!silent) showMsg("已交还键盘", "自动驾驶已关闭", 1200);
+  if (!silent) showMsg(isMobileRaceUI() ? "已切回手动驾驶" : "已交还键盘", "自动驾驶已关闭", 1200);
 }
 setOnSelectCar(switchFocusCar);
 
@@ -638,13 +642,10 @@ window.addEventListener("keydown", (e) => {
     cycleSpeed(-1);
     return;
   }
-  // V：切换 3D 机位（追尾 / 转播远景 / 俯瞰）
+  // V：切换 3D 机位（追尾 / 低机位 / 转播远景 / 俯瞰）
   if ((e.key === "v" || e.key === "V") && !isModalOpen) {
     e.preventDefault();
-    const label = cycleCamera3D();
-    showMsg("📷 " + label,
-      label.includes("俯瞰") ? "VIEW 面板可调俯视角度（40°~90°，最高垂直向下）" : "再按 V 切换机位",
-      label.includes("俯瞰") ? 1600 : 1100);
+    cycleCameraWithToast(false);
     return;
   }
   // 换视角：对战/观战/在线都支持（在线换走会自动开自动驾驶，见 switchFocusCar）
@@ -2144,8 +2145,21 @@ function frame(ts) {
   // 在线退出确认是例外：自动驾驶仍在跑，引擎声继续
   const anyModalOpen = syncModalOpen();
   const canTouchDrive = started && !anyModalOpen && !resultsShown
-    && mode !== "spectate" && !isSpectating() && !isAutopilotOn();
+    && mode !== "spectate" && !isSpectating() && !isAutopilotOn()
+    && (mode === "solo" || Boolean(activeCar?.isPlayer));
   syncTouchControlsVisibility(canTouchDrive);
+  mobileRaceControls.sync({
+    started,
+    anyModalOpen,
+    resultsShown,
+    mode,
+    isSpectating: isSpectating(),
+    isAutopilotOn: isAutopilotOn(),
+    cars,
+    focusIndex,
+    camLabel: getCamera3DLabel(),
+    speedMult,
+  });
   const raceAudible = started && race.state === "racing" && !resultsShown && (!anyModalOpen || onlineQuitConfirmOpen);
   audio.updateAudio(activeCar, activeCtrl, dt, raceAudible);
   tickMsg(performance.now());
@@ -2169,8 +2183,43 @@ function frame(ts) {
 
 applyQuality3D(getQualityMode());
 resize();
+function cycleCameraWithToast(fromTouch = false) {
+  const label = cycleCamera3D();
+  const sub = fromTouch
+    ? "继续点击「视角」可切换 4 种机位"
+    : (label.includes("俯瞰") ? "VIEW 面板可调俯视角度（40°~90°，最高垂直向下）" : "再按 V 切换机位");
+  showMsg("📷 " + label, sub, label.includes("俯瞰") && !fromTouch ? 1600 : 1000);
+  return label;
+}
+
+const mobileRaceControls = new MobileRaceControls({
+  onCycleCamera: () => cycleCameraWithToast(true),
+  onCycleSpeed: () => {
+    if (mode === "onlinerace") return;
+    const mobileSteps = [1, 2, 4, 8];
+    const cur = mobileSteps.indexOf(speedMult);
+    const next = mobileSteps[(cur + 1) % mobileSteps.length];
+    setSpeedMult(next);
+    showMsg("⏩ 观战倍速 " + next + "×", "", 850);
+  },
+  onStepCar: (dir) => {
+    if (mode !== "vs" && mode !== "spectate" && mode !== "onlinerace") return;
+    const nextIdx = stepCarByRank(cars, focusIndex, dir);
+    if (nextIdx !== focusIndex) switchFocusCar(nextIdx);
+  },
+  onReturnMyCar: () => {
+    const myIdx = cars.findIndex(c => c.isPlayer);
+    if (myIdx >= 0) switchFocusCar(myIdx);
+  },
+  shouldAutoCloseStandings: () => {
+    const cur = cars[focusIndex];
+    return Boolean(cur?.isPlayer && !isAutopilotOn() && mode !== "spectate" && !isSpectating());
+  },
+});
+
 initInput(reset);
 initTouchControls();
+mobileRaceControls.mount();
 audio.setupAudio();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) audio.silenceAudio();

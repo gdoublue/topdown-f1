@@ -31,19 +31,25 @@ export function initHud(aiMode = false, onSelectCar = null) {
   document.body.classList.toggle("ai-mode", !!isAI);
 
   if (isAI) {
-    // 在排行榜容器上使用全局事件委托，保证点击 100% 灵敏响应，不受 DOM 刷新影响
-    if (el.standingsList) {
-      const handleRowClick = (e) => {
+    // 在排行榜容器上使用一次性事件委托，避免重开比赛重复绑定及触摸设备双触发
+    if (el.standingsList && !el.standingsList._bound) {
+      el.standingsList._bound = true;
+      let lastTapAt = 0;
+      const handleRowSelect = (e) => {
+        const now = performance.now();
+        if (now - lastTapAt < 180) return;
         const row = e.target.closest(".standing-row");
         if (row && onSelectCarCallback) {
           const idx = Number(row.getAttribute("data-idx"));
           if (!isNaN(idx)) {
+            lastTapAt = now;
             onSelectCarCallback(idx);
+            window.dispatchEvent(new CustomEvent("standingsrowselect", { detail: { idx } }));
           }
         }
       };
-      el.standingsList.addEventListener("click", handleRowClick);
-      el.standingsList.addEventListener("pointerdown", handleRowClick);
+      el.standingsList.addEventListener("pointerdown", handleRowSelect);
+      el.standingsList.addEventListener("click", handleRowSelect);
     }
   }
 }

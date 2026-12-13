@@ -120,7 +120,215 @@ body.is-mobile textarea {
   -webkit-touch-callout: default !important;
 }
 
-@media (max-width: 960px), (max-height: 540px) and (pointer: coarse) {
+/* 手机端比赛内「切换镜头视角 / 倍速 / 排位」右上工具条 + 底部「观赛切换赛车」操控舱（QQ 飞车手游白青通透玻璃风） */
+.mrc-toolbar {
+  position: fixed;
+  top: calc(var(--safe-t) + 30px);
+  right: var(--safe-r);
+  z-index: 48;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mrc-toolbar.hidden,
+.mrc-spectate-dock.hidden,
+.mrc-pill.hidden,
+.mrc-return-btn.hidden {
+  display: none !important;
+}
+.mrc-pill {
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 5px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.22), rgba(8, 18, 38, 0.56));
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-top: 1.5px solid rgba(125, 211, 252, 0.85);
+  color: #f8fafc;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  transform: skewX(-10deg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.mrc-pill > * {
+  transform: skewX(10deg);
+  pointer-events: none;
+}
+.mrc-pill:active,
+.mrc-pill.active {
+  background: linear-gradient(135deg, rgba(0, 212, 255, 0.45), rgba(37, 99, 235, 0.62));
+  border-color: #7dd3fc;
+  color: #fff;
+  box-shadow: 0 0 16px rgba(0, 229, 255, 0.48);
+}
+.mrc-ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+}
+
+/* 底部居中观赛切车舱：包裹在 #carStatusPanel 上方与左右两翼 */
+.mrc-spectate-dock {
+  position: fixed;
+  left: 50%;
+  bottom: max(10px, env(safe-area-inset-bottom, 10px));
+  transform: translateX(-50%);
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mrc-spec-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+.mrc-driver-pill {
+  pointer-events: auto;
+  height: 26px;
+  max-width: min(320px, 76vw);
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  background: rgba(8, 18, 38, 0.62);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  border-top: 1.5px solid rgba(0, 229, 255, 0.85);
+  color: #f8fafc;
+  font-family: var(--font-ui);
+  transform: skewX(-10deg);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.mrc-driver-pill > * {
+  transform: skewX(10deg);
+  pointer-events: none;
+}
+.mrc-driver-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 8px currentColor;
+  flex-shrink: 0;
+}
+.mrc-driver-rank {
+  font-family: var(--font-num);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 900;
+  color: #fde047;
+  flex-shrink: 0;
+}
+.mrc-driver-name {
+  font-size: 11px;
+  font-weight: 900;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mrc-driver-model {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: rgba(186, 230, 253, 0.86);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 110px;
+}
+.mrc-driver-caret {
+  font-size: 9px;
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+.mrc-return-btn {
+  pointer-events: auto;
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid rgba(253, 224, 71, 0.72);
+  background: linear-gradient(135deg, rgba(255, 59, 92, 0.82), rgba(255, 122, 24, 0.86));
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 900;
+  transform: skewX(-10deg);
+  box-shadow: 0 4px 14px rgba(255, 59, 92, 0.42);
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.mrc-return-btn > * {
+  transform: skewX(10deg);
+  pointer-events: none;
+}
+.mrc-spec-arrows {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.mrc-spec-spacer {
+  width: 230px;
+  height: 44px;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+.mrc-car-arrow {
+  pointer-events: auto;
+  width: 54px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.09));
+  border: 1.5px solid rgba(255, 255, 255, 0.52);
+  color: #fff;
+  transform: skewX(-10deg);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.08s ease, background 0.08s ease, box-shadow 0.08s ease;
+}
+.mrc-car-arrow > * {
+  transform: skewX(10deg);
+  pointer-events: none;
+}
+.mrc-car-arrow:active {
+  transform: skewX(-10deg) scale(0.93);
+  background: linear-gradient(160deg, rgba(0, 229, 255, 0.45), rgba(255, 255, 255, 0.28));
+  border-color: #fff;
+  box-shadow: 0 0 20px rgba(0, 229, 255, 0.55);
+}
+.mrc-arrow-svg {
+  width: 24px;
+  height: 24px;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.5));
+}
+
+@media (max-width: 960px), (max-width: 1024px) and (pointer: coarse), (max-height: 540px) and (pointer: coarse) {
   /* 隐藏电脑端冗杂面板：按键说明、版权条、视图工具、大号 8 行计时塔（改由底部 QQ 飞车仪表呈现名次/圈数/时速） */
   #help,
   #credits,
@@ -282,12 +490,74 @@ body.is-mobile textarea {
   #carStatusPanel .status-stats .row:nth-child(n+3) {
     display: none !important;
   }
+  /* 观赛切车舱激活时：固定底部遥测条宽度，确保左右 ‹ › 切车键像素级对称包裹且数值变化不抖动 */
+  body.mobile-spectate-dock #carStatusPanel {
+    width: 226px !important;
+    max-width: 226px !important;
+    height: 44px !important;
+    justify-content: center !important;
+  }
 
-  /* 单人计时模式：右上轻盈计时 + 底部通透时速表 */
+  /* 手机端可折叠实时排位切车抽屉（点击右上「排位」或车手名牌展开，点选任意车手即切视角） */
+  body.ai-mode.mobile-standings-open #standingsPanel {
+    display: flex !important;
+    right: var(--safe-r) !important;
+    top: calc(var(--safe-t) + 62px) !important;
+    width: 196px !important;
+    max-height: min(214px, calc(100dvh - var(--safe-t) - var(--safe-b) - 74px)) !important;
+    z-index: 60 !important;
+    border-radius: 10px !important;
+    background: rgba(7, 15, 34, 0.84) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(56, 189, 248, 0.42) !important;
+    border-top: 2px solid #00e5ff !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6) !important;
+  }
+  body.ai-mode.mobile-standings-open #standingsPanel .panel-header {
+    padding: 5px 9px !important;
+    font-size: 9px !important;
+    background: linear-gradient(90deg, rgba(0, 229, 255, 0.2), transparent) !important;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.2) !important;
+  }
+  body.ai-mode.mobile-standings-open #standingsList {
+    padding: 4px !important;
+    gap: 3px !important;
+    max-height: none !important;
+    flex: 1 1 auto !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  body.ai-mode.mobile-standings-open .standing-row {
+    grid-template-columns: 24px 3px minmax(0, 1fr) !important;
+    gap: 5px !important;
+    padding: 5px 6px 5px 2px !important;
+    border-radius: 5px !important;
+  }
+  body.ai-mode.mobile-standings-open .standing-rank {
+    font-size: 12.5px !important;
+  }
+  body.ai-mode.mobile-standings-open .standing-color-bar {
+    min-height: 18px !important;
+  }
+  body.ai-mode.mobile-standings-open .standing-name {
+    font-size: 11px !important;
+  }
+  body.ai-mode.mobile-standings-open .standing-gap {
+    font-size: 9.5px !important;
+  }
+  body.ai-mode.mobile-standings-open .standing-bottom,
+  body.ai-mode.mobile-standings-open .standing-code,
+  body.ai-mode.mobile-standings-open .standing-seat,
+  body.ai-mode.mobile-standings-open #standingsPanel .timing-legend {
+    display: none !important;
+  }
+
+  /* 单人计时模式：右上轻盈计时（下移至「视角」胶囊下方，互不遮挡）+ 底部通透时速表 */
   #stats {
     left: auto !important;
     right: var(--safe-r) !important;
-    top: calc(var(--safe-t) + 30px) !important;
+    top: calc(var(--safe-t) + 62px) !important;
     width: auto !important;
     min-width: 106px;
     padding: 4px 8px !important;
