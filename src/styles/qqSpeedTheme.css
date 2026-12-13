@@ -229,33 +229,66 @@
   border-radius: 7px !important;
 }
 
-/* ================= 5. 在线联机大厅 / 房间 / 排行榜 (#onlineWrap) 全面主题化 ================= */
+/* ================= 5. 在线联机大厅 / 双栏对战房间 / 练习房 / 聊天窗 全面 QQ 飞车手游主题化 ================= */
 .qq-online-card {
-  max-width: 680px;
+  max-width: 720px;
   margin: 16px auto;
-  padding: 24px 26px;
+  padding: 22px 26px;
   border-radius: 12px;
-  background: linear-gradient(155deg, rgba(15, 28, 58, 0.88), rgba(7, 14, 30, 0.94));
-  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: linear-gradient(155deg, rgba(15, 28, 58, 0.9), rgba(7, 14, 30, 0.95));
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
 }
 .qq-online-card-head h3 {
-  margin: 10px 0 4px;
+  margin: 8px 0 4px;
   font-size: 20px;
   font-weight: 900;
   font-style: italic;
   color: #fff;
 }
 .qq-online-card-head p {
-  margin: 0 0 16px;
+  margin: 0 0 14px;
   font-size: 12px;
   color: #94a3b8;
 }
+.online-addr-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.ol-addr-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ol-addr-field.ol-addr-url {
+  flex: 1.35;
+}
+.ol-field-lbl {
+  font-size: 11px;
+  font-weight: 800;
+  color: #7dd3fc;
+  letter-spacing: 0.03em;
+}
+.ol-addr-field input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px !important;
+}
+.online-connect-cta {
+  height: 40px;
+  padding: 0 20px !important;
+  flex-shrink: 0;
+}
+
 #onlineWrap input[type="text"],
 #onlineWrap select,
 .nick-input,
 .share-link {
-  background: rgba(5, 11, 26, 0.86) !important;
-  border: 1px solid rgba(56, 189, 248, 0.32) !important;
+  background: rgba(5, 11, 26, 0.88) !important;
+  border: 1px solid rgba(56, 189, 248, 0.34) !important;
   border-radius: 7px !important;
   color: #f1f5f9 !important;
 }
@@ -265,8 +298,38 @@
   border-color: #00e5ff !important;
   box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
 }
-#onlineWrap .online-tabs {
-  border-bottom: 1px solid rgba(56, 189, 248, 0.2);
+
+/* 联机大厅一体化顶栏（左 Tab 切换 + 右在线状态与练习/断开） */
+.ol-lobby-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px !important;
+  padding-bottom: 0 !important;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+  flex-shrink: 0;
+  flex-wrap: nowrap !important;
+}
+.ol-lobby-bar .online-tabs {
+  margin-bottom: 0 !important;
+  border-bottom: none !important;
+  flex-shrink: 0;
+}
+.online-lobby-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  min-width: 0;
+}
+.online-conn-info {
+  color: #6ee7b7;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #onlineWrap .online-tab.active {
   color: #fff;
@@ -279,16 +342,73 @@
 #onlineWrap .online-tab.active small {
   color: #7dd3fc;
 }
-#onlineWrap .online-create,
-#onlineWrap .practice-preview {
-  background: rgba(12, 24, 52, 0.66) !important;
-  border: 1px solid rgba(56, 189, 248, 0.22) !important;
+
+/* 一行式快速建房栏 */
+.ol-create-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px !important;
+  margin-bottom: 10px !important;
+  background: rgba(12, 24, 52, 0.72) !important;
+  border: 1px solid rgba(56, 189, 248, 0.26) !important;
   border-radius: 10px !important;
+  flex-wrap: nowrap !important;
+  flex-shrink: 0;
 }
+.ol-create-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ol-create-track .online-track-mini {
+  width: 84px;
+  height: 36px;
+  border-radius: 5px;
+  border-color: rgba(56, 189, 248, 0.28);
+}
+.ol-create-track select {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px !important;
+  font-weight: 800;
+}
+.ol-ai-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 7px;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #e0f2fe;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ol-ai-switch input {
+  accent-color: #00e5ff;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+.ol-create-cta {
+  height: 36px;
+  padding: 0 18px !important;
+  font-size: 12.5px !important;
+  flex-shrink: 0;
+}
+
+/* 房间列表双行清晰卡片 + 大触控加入按钮 */
 #onlineWrap .online-row {
-  background: rgba(14, 26, 54, 0.65) !important;
-  border: 1px solid rgba(56, 189, 248, 0.14) !important;
-  border-radius: 8px !important;
+  background: rgba(14, 26, 54, 0.68) !important;
+  border: 1px solid rgba(56, 189, 248, 0.16) !important;
+  border-radius: 9px !important;
 }
 #onlineWrap .online-row.online-head {
   background: transparent !important;
@@ -296,42 +416,513 @@
   color: #7dd3fc !important;
 }
 #onlineWrap .online-row.is-me {
-  border-color: rgba(0, 229, 255, 0.55) !important;
-  background: linear-gradient(90deg, rgba(0, 198, 255, 0.18), rgba(14, 26, 54, 0.7)) !important;
+  border-color: rgba(0, 229, 255, 0.6) !important;
+  background: linear-gradient(90deg, rgba(0, 198, 255, 0.2), rgba(14, 26, 54, 0.75)) !important;
+}
+.ol-room-card {
+  padding: 9px 12px !important;
+  gap: 10px !important;
+}
+.ol-room-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ol-room-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ol-room-host {
+  font-size: 13px;
+  font-weight: 900;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-room-id {
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #7dd3fc;
+  background: rgba(0, 229, 255, 0.12);
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.ol-room-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+.ol-mates {
+  color: #cbd5e1;
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-join-btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 7px;
+  border: 1px solid rgba(186, 230, 253, 0.6);
+  background: linear-gradient(135deg, #00c6ff 0%, #2563eb 100%);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 900;
+  font-style: italic;
+  transform: skewX(-10deg);
+  box-shadow: 0 4px 14px rgba(0, 198, 255, 0.32);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.ol-join-btn:hover {
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.55);
+}
+.ol-join-btn:active {
+  transform: skewX(-10deg) scale(0.95);
+}
+.ol-join-btn.is-watch {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.85), rgba(217, 119, 6, 0.9));
+  border-color: rgba(253, 224, 71, 0.65);
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.3);
+}
+
+/* 排行榜横向赛道胶囊条 */
+.ol-board-chips {
+  display: flex;
+  flex-wrap: nowrap !important;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  gap: 6px;
+  padding-bottom: 4px;
+  margin-bottom: 8px !important;
+  flex-shrink: 0;
 }
 #onlineWrap .online-chip {
   border-radius: 5px;
   border-color: rgba(56, 189, 248, 0.25);
   background: rgba(14, 26, 54, 0.75);
   transform: skewX(-8deg);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 #onlineWrap .online-chip.active {
   background: linear-gradient(135deg, #00c6ff, #2563eb) !important;
   border-color: #bae6fd !important;
   color: #fff !important;
 }
-#onlineWrap .results-btn.primary {
-  background: linear-gradient(135deg, #ff3b5c 0%, #ff7a18 70%, #fbbf24 100%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.35) !important;
-  border-radius: 7px !important;
-  font-weight: 900 !important;
+
+/* ================= 双栏对战房间 & 单人冲榜房座舱 (.ol-room-cockpit) ================= */
+.ol-room-cockpit {
+  display: grid;
+  grid-template-columns: 1.14fr 0.86fr;
+  gap: 14px;
+  min-height: 360px;
+  flex: 1;
+}
+.ol-cockpit-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(12, 24, 52, 0.82), rgba(7, 14, 30, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  overflow: hidden;
+}
+.ol-cockpit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.ol-room-meta-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ol-room-badge,
+.ol-room-cap,
+.ol-room-ai {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.ol-room-badge {
+  background: rgba(0, 229, 255, 0.16);
+  border: 1px solid rgba(0, 229, 255, 0.42);
+  color: #e0f2fe;
+  font-family: var(--font-num);
+}
+.ol-room-cap {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+}
+.ol-room-ai {
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+.ol-invite-btn {
+  height: 28px !important;
+  padding: 0 11px !important;
+  font-size: 11px !important;
+}
+.ol-players-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none !important;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ol-seat-card {
+  padding: 8px 11px !important;
+  gap: 9px !important;
+}
+.ol-seat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ol-seat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ol-seat-nick {
+  font-size: 13px;
+  font-weight: 900;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-seat-car {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-you {
+  color: #7dd3fc !important;
+  border-color: rgba(0, 229, 255, 0.5) !important;
+  background: rgba(0, 229, 255, 0.14);
+}
+
+/* 右侧控制台：赛道规则卡 + 我的出战座驾卡 + 底部主按钮 */
+.ol-cockpit-right {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.ol-setup-card {
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: linear-gradient(160deg, rgba(14, 27, 58, 0.84), rgba(8, 15, 34, 0.94));
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ol-track-card-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.ol-track-card-row .online-track-mini {
+  width: 96px;
+  height: 58px;
+  border-radius: 7px;
+  border-color: rgba(56, 189, 248, 0.3);
+  background: rgba(4, 9, 22, 0.72);
+  padding: 3px;
+}
+.ol-track-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ol-inline-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ol-inline-field > span {
+  font-size: 11px;
+  font-weight: 800;
+  color: #94a3b8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ol-inline-field > select {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  font-weight: 800;
+}
+.ol-inline-split {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ol-inline-split .ol-inline-field {
+  flex: 1;
+}
+.ol-inline-split .ol-ai-switch {
+  height: 32px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.ol-guest-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ol-guest-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  color: #7dd3fc;
+}
+.ol-guest-track b {
+  font-size: 15px;
+  font-weight: 900;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-guest-track small {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.ol-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ol-box-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 900;
+  color: #e0f2fe;
+}
+.ol-mycar-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  box-shadow: 0 0 8px currentColor;
+}
+.ol-auto-pill {
+  height: 26px !important;
+  padding: 0 10px !important;
+  font-size: 11px !important;
+}
+.ol-car-stepper {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ol-step-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.18);
+  color: #f0f9ff;
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+.ol-step-btn:hover {
+  background: rgba(0, 212, 255, 0.35);
+  border-color: #7dd3fc;
+}
+.ol-step-btn:active {
+  transform: scale(0.92);
+}
+.ol-car-stepper select {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px !important;
+  font-size: 12.5px !important;
+  font-weight: 800;
+}
+.ol-spec-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #94a3b8;
+}
+
+/* 单人冲榜房左侧赛道展示 */
+.ol-practice-hero {
+  justify-content: space-between;
+}
+.ol-practice-map-box {
+  flex: 1;
+  min-height: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 9px;
+  background: rgba(4, 9, 22, 0.58);
+}
+.ol-practice-map {
+  max-width: 100%;
+  max-height: 135px;
+  object-fit: contain;
+}
+.ol-practice-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ol-practice-summary b {
+  font-size: 16px;
+  font-weight: 900;
   font-style: italic;
-  transform: skewX(-10deg);
-  box-shadow: 0 6px 20px rgba(255, 59, 92, 0.4) !important;
+  color: #fff;
 }
-#onlineWrap .results-btn:not(.primary) {
-  background: rgba(14, 165, 233, 0.16) !important;
-  border: 1px solid rgba(56, 189, 248, 0.4) !important;
-  border-radius: 6px !important;
-  color: #e0f2fe !important;
-  transform: skewX(-10deg);
+.ol-practice-summary span {
+  font-size: 11.5px;
+  color: #94a3b8;
 }
+
+.ol-cockpit-actions {
+  margin-top: auto;
+  display: flex;
+}
+.ol-main-cta {
+  width: 100%;
+  height: 44px;
+  justify-content: center;
+  font-size: 14px !important;
+}
+.ol-main-cta:disabled {
+  opacity: 0.58;
+  filter: saturate(0.35);
+  cursor: not-allowed;
+}
+.ol-main-cta.is-ready {
+  border-color: rgba(52, 211, 153, 0.7) !important;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(6, 182, 212, 0.24)) !important;
+  color: #a7f3d0 !important;
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.25);
+}
+
 #onlineWrap .online-error {
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 11.5px;
   border-color: rgba(56, 189, 248, 0.4);
   border-left: 3px solid #00e5ff;
   background: rgba(0, 198, 255, 0.12);
   color: #e0f2fe;
   border-radius: 6px;
+  flex-shrink: 0;
+}
+
+/* ================= 6. 在线聊天窗口 (#chatPanel) QQ 飞车赛博蓝玻璃化 ================= */
+.chat-mini-bar,
+.chat-scope-pills {
+  display: none;
+}
+.chat-panel {
+  background: linear-gradient(165deg, rgba(10, 20, 44, 0.78), rgba(5, 11, 26, 0.88)) !important;
+  border: 1px solid rgba(56, 189, 248, 0.34) !important;
+  border-top: 2px solid #00e5ff !important;
+  border-radius: 10px !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5) !important;
+}
+.chat-title {
+  font-size: 10.5px !important;
+  font-weight: 900 !important;
+  letter-spacing: 0.06em !important;
+  color: #bae6fd !important;
+}
+.chat-scope {
+  background: rgba(5, 11, 26, 0.82) !important;
+  border-color: rgba(56, 189, 248, 0.36) !important;
+  border-radius: 5px !important;
+}
+.chat-toggle {
+  border-color: rgba(56, 189, 248, 0.35) !important;
+  background: rgba(14, 165, 233, 0.14) !important;
+  color: #e0f2fe !important;
+  border-radius: 5px !important;
+  font-weight: 800;
+}
+.chat-line.mine b {
+  color: #38bdf8 !important;
+}
+.chat-input {
+  background: rgba(4, 9, 22, 0.82) !important;
+  border: 1px solid rgba(56, 189, 248, 0.32) !important;
+  border-radius: 6px !important;
+}
+.chat-input:focus {
+  border-color: #00e5ff !important;
+}
+.chat-send {
+  background: linear-gradient(135deg, #00c6ff 0%, #2563eb 100%) !important;
+  border-radius: 6px !important;
+  padding: 0 13px !important;
+  font-size: 11px !important;
+  box-shadow: 0 4px 12px rgba(0, 198, 255, 0.3);
+}
+:is(.online-list, .chat-log, .track-modal-card, .autopilot-code) {
+  scrollbar-color: rgba(0, 229, 255, 0.45) rgba(255, 255, 255, 0.04) !important;
+}
+:is(.online-list, .chat-log, .track-modal-card, .autopilot-code)::-webkit-scrollbar-thumb {
+  border-color: rgba(125, 211, 252, 0.4) !important;
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 60%, #1e3a8a 100%) !important;
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.35) !important;
 }
 
 /* 比赛加载遮罩也同步 QQ 飞车赛博蓝风格 */

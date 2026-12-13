@@ -24,7 +24,7 @@ export function getRoom(roomId) {
 
 export function listRooms() {
   return [...rooms.values()]
-    .filter(r => r.state === "lobby" || r.state === "racing")   // 大厅只展示可加入/可观的房间
+    .filter(r => r.state === "lobby" || r.isRacing())   // 大厅展示等待中与进行中（含 loading / countdown / racing）的房间
     .map(r => r.view());
 }
 

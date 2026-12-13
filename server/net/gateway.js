@@ -141,7 +141,7 @@ function raceStartPayload(room, spectate = false) {
 function checkRoomLoadingComplete(room) {
   if (!room || room.state !== "loading" || !room.sim) return;
   const racers = room.racers();
-  const allLoaded = racers.length > 0 && racers.every(m => {
+  const allLoaded = racers.every(m => {
     return (room.loadProgress.get(m.session.id) || 0) >= 100;
   });
   const timeout = room.loadingStartedAt && (Date.now() - room.loadingStartedAt > 30000);
@@ -151,11 +151,12 @@ function checkRoomLoadingComplete(room) {
     }
     room.state = "countdown";
     room.sim.race.state = "countdown";
-    // 广播进入倒计时
+    // 广播进入倒计时，并同步大厅房间状态
     broadcastRoom(room, "race_countdown", {
       countdown: room.sim.race.countdown,
       countdownTotal: room.sim.race.countdownTotal,
     });
+    broadcastLobby();
   }
 }
 
@@ -385,7 +386,7 @@ function simLoop() {
         if (room.state === "loading") checkRoomLoadingComplete(room);
 sim.tick(SIM_DT, now);
         // 房间状态跟随模拟器（倒计时结束 → racing），离开房间判定/大厅展示都依赖它
-        if (sim.race.state === "racing" && room.state !== "racing") room.state = "racing";
+        if (sim.race.state === "racing" && room.state !== "racing") { room.state = "racing"; broadcastLobby(); }
         // 不足 2 名真人的比赛：真人全部冲线后，剩下的 AI 直接无渲染快进到终局，
         // 立刻广播结算，玩家不用再等 AI 跑完剩余圈数。
         // 用 racerCount 而不是 members.size：观赛者不是参赛车，不能把"单人局"算成双人局。
@@ -812,6 +813,8 @@ function route(session, msg) {
     case "load_progress": {
       const room = findRoomOf(session.id);
       if (!room || room.state !== "loading") break;
+      const member = room.members.get(session.id);
+      if (!member || member.spectating) break;
       const progress = Math.max(0, Math.min(100, Math.round(Number(msg.progress) || 0)));
       room.loadProgress.set(session.id, progress);
       const list = room.racers().map(m => ({

@@ -719,8 +719,9 @@ function update(dt, finalStep = true, simNowMs = 0) {
     audio.updateAudio(null, null, dt, false);
     return;
   }
-  // 在线退出确认期间比赛照常推进，避免自己的车停在赛道上被撞/被超
-  if (isModalOpen && !onlineQuitConfirmOpen) return;
+  // 单机/对战 AI：弹窗或模型加载遮罩打开时暂停本地模拟；
+  // 在线对战（onlinerace）服务端实时推进，绝不能因本地遮罩/弹窗冻结 updateNetRace，否则快照与状态同步会锁死
+  if (isModalOpen && !onlineQuitConfirmOpen && mode !== "onlinerace") return;
 
   // 比赛时钟与物理同源推进：倍速快进时圈速/总时也按模拟时间计算
   advanceSimClock(dt * 1000);
@@ -729,10 +730,10 @@ function update(dt, finalStep = true, simNowMs = 0) {
   if (mode === "onlinerace") {
     // 发车灯：灯数来自服务端快照（与单机同一套 F1 灯灭规则）。
     // 必须"先跑 updateNetRace 再渲染"：状态翻转就发生在它内部的快照处理里。
-    // 灯灭就是发车信号：不再弹 "GO!" 文字，只留一声提示音（画面不打断）
     const wasCountdown = race.state === "countdown";
-    const ev = updateNetRace(dt, input, simNowMs || performance.now(), fx, finalStep);
-    if (race.state === "countdown" || race.state === "racing") hideRaceLoading();
+    const netCtrl = (isModalOpen && !onlineQuitConfirmOpen) ? NO_INPUT : input;
+    const ev = updateNetRace(dt, netCtrl, simNowMs || performance.now(), fx, finalStep);
+    if (netSpectating || race.state === "countdown" || race.state === "racing") hideRaceLoading();
     updateStartLights();
     if (wasCountdown && race.state !== "countdown") {
       audio.beep(1200, 0.35, 0.2);
@@ -1395,7 +1396,7 @@ function initStartFlow() {
   // 已经回到主菜单（不在在线流程里）时，直接拒绝，避免被别人的房间拽进对局
   
   conn.on("load_progress", (msg) => {
-    if (mode === "onlinerace") {
+    if (mode === "onlinerace" && !netSpectating) {
       updateMultiProgress(msg.players, conn.session?.sid);
     }
   });
@@ -1440,27 +1441,31 @@ function startOnlineRace(msg) {
   // 在线对战的玩家车在本地模拟：自动驾驶算法交给 netrace 驱动
   setNetAutopilot(isAutopilotOn(), getAutopilotDriver());
   cars = startNetRace(msg, conn.session?.sid);
-
-  // 联机模式赛车模型加载与多端同步
-  showMultiLoading("正在加载比赛赛车模型…", "等待所有车手加载完毕后统一发车");
-  preloadCars(cars, (progress) => {
-    const pct = Math.round(progress * 100);
-    if (conn.isOpen()) {
-      conn.send({ t: "load_progress", progress: pct });
-    }
-  }).then(() => {
-    if (conn.isOpen()) {
-      conn.send({ t: "load_progress", progress: 100 });
-    }
-  }).catch(err => {
-    console.error("[main] online preload err:", err);
-    if (conn.isOpen()) {
-      conn.send({ t: "load_progress", progress: 100 });
-    }
-  });
-
-  // 参赛名单里没有自己的车 = 观赛（比赛中进房 / 中途转观赛）：只渲染实时画面，不模拟自车
+  // 先判定是否为观赛身份（比赛中途进房 / 观赛席）：观赛者绝不弹出"等待所有车手加载完毕"遮罩，
+  // 因为场上车手已经在比赛中，3D 车模在后台异步静默预热并热替换即可，0 阻塞直入实时画面！
   netSpectating = msg.spectate === true || !cars.some(c => c.isPlayer);
+  if (netSpectating) {
+    hideRaceLoading();
+    preloadCars(cars).catch(err => console.warn("[main] spectate preload:", err));
+  } else {
+    // 参赛车手开赛前同步全员模型加载进度
+    showMultiLoading("正在加载比赛赛车模型…", "等待所有车手加载完毕后统一发车");
+    preloadCars(cars, (progress) => {
+      const pct = Math.round(progress * 100);
+      if (conn.isOpen()) {
+        conn.send({ t: "load_progress", progress: pct });
+      }
+    }).then(() => {
+      if (conn.isOpen()) {
+        conn.send({ t: "load_progress", progress: 100 });
+      }
+    }).catch(err => {
+      console.error("[main] online preload err:", err);
+      if (conn.isOpen()) {
+        conn.send({ t: "load_progress", progress: 100 });
+      }
+    });
+  }
   // startNetRace 内部按服务端下发的 trackId 切了赛道上下文（房间里换赛道后可能和上一局不同）：
   // 贴图与小地图必须同步重建，否则这一局画面还停在旧赛道
   rebuildTrackVisuals();

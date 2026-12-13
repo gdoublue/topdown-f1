@@ -609,13 +609,178 @@ body.is-mobile textarea {
     font-size: 12.5px !important;
   }
 
-  /* 手机端聊天窗：紧凑贴边，位于左方向键上方 */
-  #chatPanel {
-    width: min(210px, 52vw) !important;
-    max-height: 30vh !important;
+  /* ================= 手机端在线聊天面板：默认收起为单行弹幕胶囊，点击展开顶置防虚拟键盘遮挡抽屉 ================= */
+  #chatPanel.hidden {
+    display: none !important;
+  }
+  /* 收起态（默认）：透明无框外壳，仅渲染 #chatMiniBar 单行胶囊，绝不遮挡大厅房间或赛车方向盘 */
+  #chatPanel.collapsed {
+    position: fixed !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    z-index: 125 !important;
+  }
+  /* 比赛中收起态：贴在左上雷达小地图正下方，远离左下方向键与右下踏板 */
+  #startModal:not(.open) ~ #chatPanel.collapsed {
+    top: calc(var(--safe-t) + 82px) !important;
     left: var(--safe-l) !important;
-    bottom: calc(var(--safe-b) + 112px) !important;
+    right: auto !important;
+    bottom: auto !important;
+  }
+  /* 在线大厅 / 对战房间收起态：嵌入顶部导航栏「智驾」按钮左侧，零遮挡下方任何列表或操作键 */
+  #startModal.open ~ #chatPanel.collapsed {
+    top: calc(var(--safe-t) + 1px) !important;
+    right: calc(var(--safe-r) + 92px) !important;
+    left: auto !important;
+    bottom: auto !important;
+  }
+  #chatPanel.collapsed .chat-head,
+  #chatPanel.collapsed .chat-log,
+  #chatPanel.collapsed .chat-input-row {
+    display: none !important;
+  }
+  #chatPanel.collapsed .chat-mini-bar {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    max-width: clamp(128px, 23vw, 220px);
+    padding: 0 10px;
+    border-radius: 6px;
+    background: rgba(8, 18, 38, 0.72);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-top: 1.5px solid #00e5ff;
+    color: #e2e8f0;
+    font-family: var(--font-ui);
+    font-size: 10.5px;
+    transform: skewX(-10deg);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+    cursor: pointer;
+    touch-action: manipulation;
+    white-space: nowrap;
+  }
+  #chatPanel.collapsed .chat-mini-bar > * {
+    transform: skewX(10deg);
+    pointer-events: none;
+  }
+  .chat-mini-ico {
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+  .chat-mini-scope {
+    font-style: normal;
+    font-size: 9.5px;
+    font-weight: 900;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(56, 189, 248, 0.22);
+    color: #7dd3fc;
+    flex-shrink: 0;
+  }
+  .chat-mini-scope.is-room {
+    background: rgba(16, 185, 129, 0.26);
+    color: #6ee7b7;
+  }
+  .chat-mini-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #cbd5e1;
+    font-weight: 700;
+  }
+  .chat-unread-badge {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 99px;
+    background: linear-gradient(135deg, #ff3b5c, #ff7a18);
+    color: #fff;
+    font-family: var(--font-num);
+    font-size: 9.5px;
+    font-weight: 900;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 0 8px rgba(255, 59, 92, 0.65);
+  }
+  .chat-unread-badge.hidden {
+    display: none !important;
+  }
+
+  /* 展开态：顶置居中半透明抽屉（锚定屏幕顶部，弹出手机底部软键盘时输入框依然完整可见！） */
+  #chatPanel:not(.collapsed) {
+    position: fixed !important;
+    top: var(--safe-t) !important;
+    left: 50% !important;
+    right: auto !important;
+    bottom: auto !important;
+    transform: translateX(-50%) !important;
+    width: min(430px, calc(100vw - var(--safe-l) - var(--safe-r))) !important;
+    max-height: min(228px, calc(100dvh - var(--safe-t) - 12px)) !important;
+    padding: 9px 12px 10px !important;
+    gap: 7px !important;
+    z-index: 165 !important;
+    background: linear-gradient(165deg, rgba(9, 19, 42, 0.95), rgba(5, 10, 24, 0.97)) !important;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.78), 0 0 28px rgba(0, 229, 255, 0.18) !important;
+  }
+  #chatPanel:not(.collapsed) .chat-mini-bar,
+  #chatPanel:not(.collapsed) .chat-scope {
+    display: none !important;
+  }
+  #chatPanel:not(.collapsed) .chat-scope-pills:not(.hidden) {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .chat-scope-pill {
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 5px;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    background: rgba(255, 255, 255, 0.06);
+    color: #94a3b8;
+    font-family: var(--font-ui);
+    font-size: 10.5px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .chat-scope-pill.active {
+    background: linear-gradient(135deg, #00c6ff, #2563eb);
+    border-color: #bae6fd;
+    color: #fff;
+  }
+  #chatPanel:not(.collapsed) .chat-toggle {
+    height: 25px !important;
+    padding: 0 10px !important;
     font-size: 10.5px !important;
+  }
+  #chatPanel:not(.collapsed) .chat-log {
+    flex: 1 1 auto !important;
+    min-height: 70px !important;
+    height: 112px !important;
+    font-size: 11px !important;
+  }
+  #chatPanel:not(.collapsed) .chat-input {
+    height: 32px !important;
+    font-size: 12.5px !important;
+    padding: 0 10px !important;
+  }
+  #chatPanel:not(.collapsed) .chat-send {
+    height: 32px !important;
+    padding: 0 15px !important;
+    font-size: 11.5px !important;
   }
 
   /* ================= 3. 二级全屏面板（切换赛道 / 结算 / 智驾）：全屏无边框适配，轻量对话框除外 ================= */
@@ -772,16 +937,217 @@ body.is-mobile textarea {
     font-size: 11.5px !important;
   }
 
-  /* 在线联机面板适配 */
-  .online-addr-row {
-    flex-direction: column !important;
-    align-items: stretch !important;
+  /* ================= 手机端在线联机面板 / 对战房间 / 冲榜练习房 一屏横屏精调 ================= */
+  /* 1. 连接服务器页：居中单屏双列横排输入 + 主按钮 */
+  #onlineAddrStep.qq-online-card {
+    margin: auto !important;
+    width: min(640px, 100%) !important;
+    padding: 14px 18px !important;
+  }
+  #onlineAddrStep .qq-online-card-head h3 {
+    font-size: 16px !important;
+    margin: 5px 0 2px !important;
+  }
+  #onlineAddrStep .qq-online-card-head p {
+    font-size: 11px !important;
+    margin: 0 0 10px !important;
+  }
+  #onlineAddrStep .online-addr-row {
+    flex-direction: row !important;
+    align-items: flex-end !important;
+    gap: 8px !important;
+    margin-bottom: 6px !important;
+  }
+  #onlineAddrStep .ol-addr-field input,
+  #onlineAddrStep .online-connect-cta {
+    height: 36px !important;
+    font-size: 12px !important;
+  }
+  @media (max-width: 540px) {
+    #onlineAddrStep .online-addr-row {
+      flex-direction: column !important;
+      align-items: stretch !important;
+    }
+  }
+
+  /* 2. 联机大厅：单行 34px 导航 + 单行 40px 建房栏 + 弹性滚动房间/排行榜列表 */
+  #onlineLobby .ol-lobby-bar {
+    margin-bottom: 6px !important;
     gap: 6px !important;
   }
-  .online-addr-row input,
-  .online-addr-row button {
-    width: 100% !important;
+  #onlineLobby .online-tab {
+    padding: 5px 10px 7px !important;
+    font-size: 11.5px !important;
+  }
+  #onlineLobby .online-tab small {
+    display: none !important;
+  }
+  #onlineLobby .online-conn-info {
+    font-size: 10.5px !important;
+    max-width: 150px;
+  }
+  #onlineLobby .online-lobby-actions .qq-pill-btn {
+    height: 26px !important;
+    padding: 0 9px !important;
+    font-size: 10.5px !important;
+  }
+  #lobbyBody {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    height: auto !important;
+  }
+  .ol-create-bar {
+    padding: 5px 9px !important;
+    margin-bottom: 6px !important;
+    gap: 8px !important;
+  }
+  .ol-create-track .online-track-mini {
+    width: 64px !important;
+    height: 28px !important;
+  }
+  .ol-create-track select,
+  .ol-ai-switch,
+  .ol-create-cta {
+    height: 30px !important;
+    font-size: 11px !important;
+  }
+  .ol-room-card {
+    padding: 6px 10px !important;
+    gap: 8px !important;
+  }
+  .ol-room-host {
     font-size: 12px !important;
+  }
+  .ol-room-meta {
+    font-size: 10px !important;
+    gap: 4px !important;
+  }
+  .ol-join-btn {
+    height: 30px !important;
+    padding: 0 13px !important;
+    font-size: 11.5px !important;
+  }
+  /* 手机端全服排行榜：紧凑 4 列（名次 / 色条 / 车手 / 车型 / 圈速），隐藏来源标签避免挤压时间 */
+  .ol-board-chips {
+    margin-bottom: 5px !important;
+  }
+  .ol-board-row {
+    padding: 6px 9px !important;
+    gap: 7px !important;
+    font-size: 11px !important;
+  }
+  .ol-board-row .ol-src {
+    display: none !important;
+  }
+
+  /* 3. 双栏对战房间 & 单人冲榜房：100% 适配一屏横屏，零外层滚动 */
+  .ol-room-cockpit {
+    grid-template-columns: 1.08fr 0.92fr !important;
+    gap: 9px !important;
+    min-height: 0 !important;
+    height: 100% !important;
+  }
+  .ol-cockpit-left {
+    padding: 8px 10px !important;
+    gap: 5px !important;
+  }
+  .ol-room-badge,
+  .ol-room-cap,
+  .ol-room-ai {
+    height: 22px !important;
+    padding: 0 7px !important;
+    font-size: 10px !important;
+  }
+  .ol-invite-btn {
+    height: 24px !important;
+    padding: 0 8px !important;
+    font-size: 10px !important;
+  }
+  .ol-seat-card {
+    padding: 5px 8px !important;
+    gap: 7px !important;
+  }
+  .ol-seat-nick {
+    font-size: 11.5px !important;
+  }
+  .ol-seat-car {
+    font-size: 10px !important;
+  }
+  .ol-cockpit-right {
+    gap: 6px !important;
+    overflow-y: auto;
+  }
+  .ol-setup-card {
+    padding: 7px 9px !important;
+    gap: 5px !important;
+  }
+  .ol-track-card-row {
+    gap: 8px !important;
+  }
+  .ol-track-card-row .online-track-mini {
+    width: 72px !important;
+    height: 44px !important;
+  }
+  .ol-track-fields {
+    gap: 5px !important;
+  }
+  .ol-inline-field > select,
+  .ol-inline-split .ol-ai-switch {
+    height: 28px !important;
+    font-size: 11px !important;
+  }
+  .ol-guest-track b {
+    font-size: 13px !important;
+  }
+  .ol-guest-track small {
+    font-size: 10px !important;
+  }
+  .ol-box-title {
+    font-size: 11px !important;
+  }
+  .ol-auto-pill {
+    height: 23px !important;
+    padding: 0 8px !important;
+    font-size: 10px !important;
+  }
+  .ol-step-btn,
+  .ol-car-stepper select {
+    height: 30px !important;
+    font-size: 11.5px !important;
+  }
+  .ol-step-btn {
+    width: 30px !important;
+    font-size: 17px !important;
+  }
+  .ol-practice-map {
+    max-height: 76px !important;
+  }
+  .ol-practice-summary b {
+    font-size: 13.5px !important;
+  }
+  .ol-practice-summary span {
+    font-size: 10.5px !important;
+  }
+  .ol-main-cta {
+    height: 36px !important;
+    font-size: 12.5px !important;
+  }
+
+  /* 窄竖屏（用户点「暂用竖屏」时）双栏自动折叠为上下布局，聊天胶囊退到底部安全角 */
+  @media (max-width: 620px) and (orientation: portrait) {
+    .ol-room-cockpit {
+      grid-template-columns: 1fr !important;
+      overflow-y: auto !important;
+    }
+    .ol-create-bar {
+      flex-wrap: wrap !important;
+    }
+    #startModal.open ~ #chatPanel.collapsed {
+      top: auto !important;
+      right: auto !important;
+      left: var(--safe-l) !important;
+      bottom: 8px !important;
+    }
   }
 
   /* 手机横屏触屏控件：按双手横屏握持大拇指自然落点弧线向内、向上内收（符合手游人体工学） */

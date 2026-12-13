@@ -5,7 +5,7 @@ import { TRACKS } from "../track/tracks.js";
 import { AI_CONFIGS, isHeavyModelCar } from "../game/ai.js";
 import { conn } from "./connection.js";
 import { getFingerprint } from "./fingerprint.js";
-import { isAutopilotOn } from "../ui/autopilot.js";
+import { isAutopilotOn, onAutopilotChange } from "../ui/autopilot.js";
 import { trackThumbUrl } from "../ui/trackThumb.js";
 
 const el = {};
@@ -191,6 +191,10 @@ export function initOnlineUI(callbacks = {}) {
   el.roomView.addEventListener("change", onRoomChange);
   el.practiceView?.addEventListener("click", onPracticeClick);
   el.practiceView?.addEventListener("change", onPracticeChange);
+  onAutopilotChange(() => {
+    if (activeOnlineView === "room" && room && !el.roomView?.classList.contains("hidden")) renderRoom();
+    else if (activeOnlineView === "practice" && !el.practiceView?.classList.contains("hidden")) renderPracticeRoom();
+  });
 
   // 服务端拒绝（not_all_ready / not_host / already_racing ...）必须可见，
   // 否则"点击没反应"根本无从排查
@@ -387,28 +391,58 @@ function renderPracticeRoom() {
   const laps = practiceLaps || track.laps;
 
   el.practiceView.innerHTML = `
-    <p class="track-modal-desc">单人练习房 · 先选好赛道与圈数再发车，完赛成绩自动上传服务器排行榜</p>
-    <div class="practice-preview">
-      <img class="track-mini" src="${trackThumbUrl(track.id)}" alt="${escapeHtml(track.name)} 赛道图">
-      <div class="practice-preview-info">
-        <span class="practice-preview-tag">PRACTICE ROOM</span>
-        <b>${track.flag} ${escapeHtml(track.name)}</b>
-        <span class="ol-sub">${(track.length / 1000).toFixed(2)} km · ${track.turns} 弯 · ${laps} 圈 · 计时赛</span>
+    <div class="ol-room-cockpit ol-practice-cockpit">
+      <div class="ol-cockpit-left ol-practice-hero">
+        <div class="ol-cockpit-head">
+          <span class="ol-room-badge">⏱ 单人冲榜房</span>
+          <span class="ol-room-ai">✓ 完赛自动上传全服榜</span>
+        </div>
+        <div class="ol-practice-map-box">
+          <img class="ol-practice-map" src="${trackThumbUrl(track.id)}" alt="${escapeHtml(track.name)} 赛道图">
+        </div>
+        <div class="ol-practice-summary">
+          <b>${track.flag} ${escapeHtml(track.name)}</b>
+          <span>${(track.length / 1000).toFixed(2)} km · ${track.turns} 弯 · ${laps} 圈计时赛</span>
+        </div>
       </div>
-    </div>
-    <div class="online-create">
-      <label>赛道 <select id="practiceTrackSel">${trackOpts}</select></label>
-      <label>圈数 <select id="practiceLapsSel">${lapsOpts}</select></label>
-      <label>赛车 <select id="practiceCarSel">${carOpts}</select></label>
-    </div>
-    <div class="online-room-actions">
-      <button class="qq-cta-btn qq-cta-fire online-btn" id="practiceStartBtn" type="button"><span>🏁 立即发车</span><em>▸</em></button>
-      <button class="qq-pill-btn online-btn ${isAutopilotOn() ? "on" : ""}" id="practiceAutopilotBtn" type="button"
-        title="开启后由算法驾驶你的赛车（本地运行，支持自定义算法）">🤖 自动驾驶：${isAutopilotOn() ? "开" : "关"}</button>
+
+      <div class="ol-cockpit-right">
+        <div class="ol-setup-card">
+          <label class="ol-inline-field"><span>🏁 赛道</span><select id="practiceTrackSel">${trackOpts}</select></label>
+          <label class="ol-inline-field"><span>🔄 圈数</span><select id="practiceLapsSel">${lapsOpts}</select></label>
+        </div>
+
+        <div class="ol-setup-card ol-car-card">
+          <div class="ol-box-head">
+            <span class="ol-box-title"><i class="ol-mycar-dot" style="background:${carColor(practiceCarId)}"></i>出战座驾</span>
+            <button class="qq-pill-btn ol-auto-pill ${isAutopilotOn() ? "on" : ""}" id="practiceAutopilotBtn" type="button">🤖 智驾:${isAutopilotOn() ? "开" : "关"}</button>
+          </div>
+          <div class="ol-car-stepper">
+            <button type="button" class="ol-step-btn" data-practice-car-step="-1" aria-label="上一辆赛车">‹</button>
+            <select id="practiceCarSel">${carOpts}</select>
+            <button type="button" class="ol-step-btn" data-practice-car-step="1" aria-label="下一辆赛车">›</button>
+          </div>
+        </div>
+
+        <div class="ol-cockpit-actions">
+          <button class="qq-cta-btn qq-cta-fire ol-main-cta" id="practiceStartBtn" type="button"><span>🏁 立即发车冲榜</span><em>▸</em></button>
+        </div>
+      </div>
     </div>`;
 }
 
 function onPracticeClick(e) {
+  const stepBtn = e.target.closest("[data-practice-car-step]");
+  if (stepBtn) {
+    const dir = Number(stepBtn.getAttribute("data-practice-car-step")) || 1;
+    const idx = Math.max(0, AI_CONFIGS.findIndex(c => c.id === practiceCarId));
+    const next = AI_CONFIGS[(idx + dir + AI_CONFIGS.length) % AI_CONFIGS.length];
+    if (next) {
+      practiceCarId = next.id;
+      renderPracticeRoom();
+    }
+    return;
+  }
   if (e.target.closest("#practiceStartBtn")) {
     cb.onStartPractice?.({
       trackId: practiceTrackId,
@@ -531,14 +565,15 @@ export async function joinSharedRoom({ wsUrl, roomId } = {}) {
 function lobbyInfoText() {
   const s = conn.session;
   if (!s) return "";
-  const online = s.online != null ? ` · 🟢 ${s.online} 人在线` : "";
-  return `已连接 ${conn.url} · 身份 ${s.nickname}${online}`;
+  const online = s.online != null ? `🟢 ${s.online} 在线 · ` : "🟢 ";
+  return `${online}${s.nickname}`;
 }
 
 function renderLobby() {
   const s = conn.session;
   if (!s) return;
   el.connInfo.textContent = lobbyInfoText();
+  el.connInfo.title = `已连接 ${conn.url} · 身份 ${s.nickname}`;
   renderLobbyBody();
 }
 
@@ -551,6 +586,7 @@ function refreshLobby() {
   const s = conn.session;
   if (!s || !el.wrap || el.wrap.classList.contains("hidden")) return;
   el.connInfo.textContent = lobbyInfoText();
+  el.connInfo.title = `已连接 ${conn.url} · 身份 ${s.nickname}`;
   if (el.lobby.classList.contains("hidden")) return;
   if (performance.now() - lastLobbyInteract < 500) {
     if (!lobbyRefreshTimer) {
@@ -565,7 +601,6 @@ function refreshLobby() {
 }
 
 function renderLobbyBody() {
-  // 保留创建房间表单的选择，避免刷新把玩家选好的赛道/开关冲掉
   const prevTrack = $("createTrackSel")?.value;
   const prevFillAI = $("createFillAI")?.checked;
   el.lobbyBody.innerHTML = (roomError ? `<p class="online-error">⚠️ ${escapeHtml(roomError)}</p>` : "")
@@ -580,11 +615,11 @@ function renderLobbyBody() {
 function boardsHtml() {
   const s = conn.session;
   const chips = s.tracks.map(t =>
-    `<button class="online-chip ${t.id === boardTrackId ? "active" : ""}" data-board-track="${t.id}">
+    `<button class="online-chip ${t.id === boardTrackId ? "active" : ""}" type="button" data-board-track="${t.id}">
       ${t.flag} ${t.name}</button>`).join("");
   const entries = (s.leaderboards[boardTrackId] || []);
   const head = `
-      <div class="online-row online-head">
+      <div class="online-row online-head ol-board-row">
         <b class="ol-rank">#</b>
         <span class="ol-color-spacer"></span>
         <span class="ol-name">车手</span>
@@ -597,7 +632,7 @@ function boardsHtml() {
       const rankClass = r.rank <= 3 ? ` rank-${r.rank}` : "";
       const num = carNumber(r.carId);
       return `
-        <div class="online-row${rankClass}">
+        <div class="online-row ol-board-row${rankClass}">
           <b class="ol-rank">${r.rank}</b>
           <span class="ol-color" style="background:${carColor(r.carId)}"></span>
           <span class="ol-name">${escapeHtml(r.nickname)}</span>
@@ -609,45 +644,56 @@ function boardsHtml() {
                   : "单人练习：客户端上传，经理论最短圈校验后入榜"}">${r.source === "online_race" ? "房间对战" : "单人练习"}</span>
         </div>`;
     }).join("")
-    : `<div class="online-empty">该赛道还没有有效成绩，来做第一个刷榜的人！</div>`;
+    : `<div class="online-empty">🏆 该赛道暂无有效圈速，快去「练习冲榜」或开房破纪录吧！</div>`;
   return `
-    <p class="track-modal-desc">各赛道最快单圈榜 · 单人练习与房间对战都会入榜（右侧标注成绩来源）</p>
-    <div class="online-chips">${chips}</div>
-    <div class="online-list">${entries.length ? head : ""}${rows}</div>`;
+    <div class="online-chips ol-board-chips">${chips}</div>
+    <div class="online-list ol-board-list">${entries.length ? head : ""}${rows}</div>`;
 }
 
 function roomsHtml() {
   const s = conn.session;
   const roomRows = s.rooms?.length
     ? s.rooms.map(r => {
-      // 列表里认人靠昵称：房主 + 房内玩家昵称，房间号只作副标题
       const host = r.players?.find(p => p.id === r.hostId);
       const hostName = host?.nickname || "未命名房主";
       const names = (r.players || []).map(p => p.nickname).filter(Boolean);
       const others = names.filter(n => n !== hostName);
+      const racing = r.state === "racing" || r.state === "countdown" || r.state === "loading";
       return `
-        <div class="online-row${r.state === "racing" ? " is-racing" : ""}">
-          <b class="ol-rank">👑</b>
+        <div class="online-row ol-room-card${racing ? " is-racing" : ""}">
+          <b class="ol-rank">${racing ? "🔥" : "👑"}</b>
           <span class="ol-color" style="background:${carColor(host?.carId)}"></span>
-          <span class="ol-name">${escapeHtml(hostName)}<small class="ol-sub">${r.id}</small></span>
-          <span class="ol-car">${escapeHtml(trackLabel(r.trackId))} · ${r.laps ? r.laps + " 圈" : "默认圈数"} · ${r.playerCount}/${r.maxPlayers} 人${r.spectatorCount ? ` · 👀 ${r.spectatorCount} 观战` : ""}${r.fillAI === false ? " · 纯玩家" : " · 含 AI"}</span>
-          <span class="ol-sub ol-players">${escapeHtml(others.length ? "车内：" + others.join("、") : "车内只有房主")}</span>
-          <span class="ol-src ${r.state === "racing" ? "live" : ""}">${r.state === "racing" ? "● 比赛中" : "等待中"}</span>
-          <button class="vt-mini" data-join-room="${r.id}"
-            title="${r.state === "racing" ? "比赛进行中：以观赛身份进入，可切换任意赛车观看实时画面" : "加入房间，和房主同场竞速"}">${r.state === "racing" ? "👀 观赛" : "加入"}</button>
+          <div class="ol-room-main">
+            <div class="ol-room-top">
+              <b class="ol-room-host">${escapeHtml(hostName)} 的房间</b>
+              <span class="ol-room-id">#${escapeHtml(r.id)}</span>
+              <span class="ol-src ${racing ? "live" : "ready"}">${racing ? "● 比赛中" : "● 等待中"}</span>
+            </div>
+            <div class="ol-room-meta">
+              <span>${escapeHtml(trackLabel(r.trackId))}</span>
+              <span>· ${r.laps ? r.laps + " 圈" : "默认圈"}</span>
+              <span>· 👥 ${r.playerCount}/${r.maxPlayers}</span>
+              ${r.spectatorCount ? `<span>· 👀 ${r.spectatorCount}</span>` : ""}
+              <span>· ${r.fillAI === false ? "纯玩家" : "含 AI"}</span>
+              ${others.length ? `<span class="ol-mates">· 车手: ${escapeHtml(others.join("、"))}</span>` : ""}
+            </div>
+          </div>
+          <button class="ol-join-btn${racing ? " is-watch" : ""}" type="button" data-join-room="${r.id}"
+            title="${racing ? "比赛进行中：以观赛身份进入，可切换任意赛车观看实时画面" : "加入房间，和房主同场竞速"}">${racing ? "👀 观赛" : "加入 ▸"}</button>
         </div>`;
     }).join("")
-    : `<div class="online-empty">暂无房间，创建一个吧</div>`;
+    : `<div class="online-empty">🏠 当前暂无活跃房间，在上方一键创建房间邀请好友同场 PK！</div>`;
   const trackOpts = s.tracks.map(t => `<option value="${t.id}">${t.flag} ${t.name}</option>`).join("");
   return `
-    <p class="track-modal-desc">创建房间与好友同场 PK · 可自行决定是否加 AI 补位车</p>
-    <div class="online-create">
-      <select id="createTrackSel">${trackOpts}</select>
-      ${trackPreview(s.tracks[0]?.id, "createTrackPreview")}
-      <label class="online-ck"><input type="checkbox" id="createFillAI" checked> 加入 AI 补位车（取消则仅玩家对战）</label>
-      <button class="results-btn primary online-btn" id="createRoomBtn">➕ 创建房间</button>
+    <div class="online-create ol-create-bar">
+      <div class="ol-create-track">
+        ${trackPreview(s.tracks[0]?.id, "createTrackPreview")}
+        <select id="createTrackSel" aria-label="选择建房赛道">${trackOpts}</select>
+      </div>
+      <label class="online-ck ol-ai-switch"><input type="checkbox" id="createFillAI" checked><span>🤖 AI 补位</span></label>
+      <button class="qq-cta-btn ol-create-cta" id="createRoomBtn" type="button"><span>➕ 创建房间</span><em>▸</em></button>
     </div>
-    <div class="online-list">${roomRows}</div>`;
+    <div class="online-list ol-rooms-list">${roomRows}</div>`;
 }
 
 function onLobbyClick(e) {
@@ -732,30 +778,38 @@ function renderRoom() {
   const isHost = room.hostId === mySid;
   const me = room.players.find(p => p.id === mySid);
   const iAmSpectating = !!me?.spectating;
-  // 参赛车手 / 观赛者分开渲染：观赛不占发车位，也不参与开赛校验
   const racers = room.players.filter(p => !p.spectating);
   const viewers = room.players.filter(p => p.spectating);
+
   const players = racers.map(p => {
     const isHostRow = p.id === room.hostId;
     const isMe = p.id === mySid;
     const num = p.carId ? carNumber(p.carId) : "";
     return `
-    <div class="online-row room-player${isMe ? " is-me" : ""}">
-      <b class="ol-rank">${isHostRow ? "👑" : "·"}</b>
-      <span class="ol-color" style="background:${p.carId ? carColor(p.carId) : "rgba(255,255,255,.14)"}"></span>
-      <span class="ol-name">${escapeHtml(p.nickname || "车手")}${isMe ? '<small class="ol-you">YOU</small>' : ""}</span>
-      <span class="ol-car">${p.carId ? escapeHtml(carLabel(p.carId)) + `<small class="ol-num">${num}</small>` : '<span class="ol-none">未选车</span>'}</span>
-      <span class="ol-src ${!isHostRow && p.ready ? "ready" : ""}">${isHostRow ? "房主 · HOST" : (p.ready ? "✔ READY" : "等待就绪")}</span>
+    <div class="online-row room-player ol-seat-card${isMe ? " is-me" : ""}">
+      <b class="ol-rank">${isHostRow ? "👑" : (p.ready ? "✔" : "·")}</b>
+      <span class="ol-color" style="background:${p.carId ? carColor(p.carId) : "rgba(255,255,255,.18)"}"></span>
+      <div class="ol-seat-main">
+        <div class="ol-seat-top">
+          <span class="ol-seat-nick">${escapeHtml(p.nickname || "车手")}${isMe ? '<small class="ol-you">YOU</small>' : ""}</span>
+          <span class="ol-src ${isHostRow ? "tag-race" : (p.ready ? "ready" : "")}">${isHostRow ? "👑 房主" : (p.ready ? "✔ 已就绪" : "⏳ 未就绪")}</span>
+        </div>
+        <div class="ol-seat-car">${p.carId ? escapeHtml(carLabel(p.carId)) + `<small class="ol-num">${num}</small>` : '<span class="ol-none">正在挑选赛车…</span>'}</div>
+      </div>
     </div>`;
   }).join("") + viewers.map(p => {
     const isMe = p.id === mySid;
     return `
-    <div class="online-row room-player is-viewer${isMe ? " is-me" : ""}">
+    <div class="online-row room-player ol-seat-card is-viewer${isMe ? " is-me" : ""}">
       <b class="ol-rank">👀</b>
-      <span class="ol-color" style="background:rgba(255,255,255,.14)"></span>
-      <span class="ol-name">${escapeHtml(p.nickname || "车手")}${isMe ? '<small class="ol-you">YOU</small>' : ""}</span>
-      <span class="ol-car"><span class="ol-none">观赛中 · 不占发车位</span></span>
-      <span class="ol-src live">👀 观战</span>
+      <span class="ol-color" style="background:rgba(125,211,252,.35)"></span>
+      <div class="ol-seat-main">
+        <div class="ol-seat-top">
+          <span class="ol-seat-nick">${escapeHtml(p.nickname || "车手")}${isMe ? '<small class="ol-you">YOU</small>' : ""}</span>
+          <span class="ol-src live">👀 观赛席</span>
+        </div>
+        <div class="ol-seat-car"><span class="ol-none">观赛中 · 不占发车位</span></div>
+      </div>
     </div>`;
   }).join("");
 
@@ -764,123 +818,144 @@ function renderRoom() {
     `<option value="${t.id}" ${t.id === room.trackId ? "selected" : ""}>${t.flag} ${t.name}</option>`).join("");
   const carOpts = AI_CONFIGS.map(c =>
     `<option value="${c.id}" ${c.id === myCarId ? "selected" : ""}>${c.team} · ${c.model} (#${c.number})</option>`).join("");
-  // 认输后回到房间时本场可能仍在进行：此时不能开下一局，只展示等待提示
-  const inRace = room.state === "racing" || room.state === "countdown";
-  // 房主不需要准备就绪：只要自己选好车、其他车手全部"选车 + 就绪"即可开赛
+  const inRace = room.state === "racing" || room.state === "countdown" || room.state === "loading";
   const othersReady = racers.filter(p => p.id !== room.hostId).every(p => p.carId && p.ready);
   const canStart = !inRace && isHost && racers.length > 0 && !!myCarId && othersReady;
-  // 禁用时把原因直接写在按钮上，避免"看着能点、点了没反应"
   const waitingNames = racers
     .filter(p => p.id !== room.hostId && (!p.carId || !p.ready))
     .map(p => p.nickname || "车手");
   const startReason = inRace
-    ? "本场比赛还在进行中"
+    ? "本场比赛进行中"
     : !myCarId
-      ? "先选择你的赛车"
+      ? "请先选择赛车"
       : (waitingNames.length ? `等待 ${waitingNames.join("、")} 就绪` : "全员就绪，开赛！");
-  // AI 补位数量与服务器一致：maxPlayers - 真人车手数量（不超过可补位的车型数量）。
-  // 大车模车型（小米 / 仰望）只有房里有人选了才补位，规则同 RaceSim._buildAI。
+
   const humanCarIds = new Set(racers.map(p => p.carId).filter(Boolean));
   const aiPool = AI_CONFIGS.filter(c => !isHeavyModelCar(c) || humanCarIds.has(c.id));
   const aiCount = room.fillAI
     ? Math.max(0, Math.min(aiPool.length, (room.maxPlayers || 8) - racers.length))
     : 0;
-  const fieldText = room.fillAI
-    ? `🤖 AI 补位 ${aiCount} 台 · 共 ${racers.length + aiCount} 车`
-    : "👥 纯玩家对战 · 无 AI";
   const lapsOpts = [0, 1, 2, 3, 5, 8, 10, 15, 20].map(n =>
-    `<option value="${n}" ${roomLaps === n ? "selected" : ""}>${n === 0 ? "赛道默认圈数" : n + " 圈"}</option>`).join("");
-  const lapsText = roomLaps ? `${roomLaps} 圈` : `赛道默认${track?.laps ? `（${track.laps} 圈）` : ""}`;
-  // 房主可以改赛道 / 圈数 / 玩法；其他人只读展示房主的同一份设定（不能改，但必须看得到）
-  const rulesHtml = isHost
-    ? `<div class="online-create">
-        <label>赛道 <select id="roomTrackSel">${trackOpts}</select></label>
-        ${trackPreview(room.trackId, "roomTrackPreview")}
-        <label>圈数 <select id="roomLapsSel">${lapsOpts}</select></label>
-        <label class="online-ck"><input type="checkbox" id="roomFillAI" ${room.fillAI ? "checked" : ""}> AI 补位车</label>
-      </div>`
-    : `<div class="online-create room-rules" title="赛道 / 圈数 / 玩法由房主决定">
-        <span class="rule-name">🏁 赛道</span><b>${track ? track.flag + " " + track.name : escapeHtml(room.trackId)}</b>
-        ${trackPreview(room.trackId, "roomTrackPreview")}
-        <span class="rule-name">🔄 圈数</span><b>${lapsText}</b>
-        <span class="rule-name">🎮 玩法</span><b>${room.fillAI ? `AI 补位 ${aiCount} 台` : "纯玩家对战"}</b>
-        <span class="ol-sub">由房主决定</span>
-      </div>`;
-
-  const viewerText = viewers.length ? ` · 👀 ${viewers.length} 人观战` : "";
-  // 全员已就绪 → 服务端 5 秒后自动开赛（房主不点也照样开）；房主按钮上直接标出来。
-  // 房里只有房主一个参赛车手时不会自动开始（服务端不发 autoStartInMs）；观赛者不算准备的人。
+    `<option value="${n}" ${roomLaps === n ? "selected" : ""}>${n === 0 ? "默认(" + (track?.laps || 3) + "圈)" : n + " 圈"}</option>`).join("");
+  const lapsText = roomLaps ? `${roomLaps} 圈` : `默认 ${track?.laps || 3} 圈`;
+  const viewerText = viewers.length ? ` · 👀${viewers.length}` : "";
   const autoStartMs = Number(room.autoStartInMs) || 0;
-  const autoStartText = autoStartMs > 0 ? ` · ${Math.ceil(autoStartMs / 1000)} 秒后自动开始` : "";
+  const autoStartText = autoStartMs > 0 ? ` (${Math.ceil(autoStartMs / 1000)}s)` : "";
   const hasOtherRacers = racers.some(p => p.id !== room.hostId);
   const startBtnHint = hasOtherRacers
     ? "房主无需准备 · 全员就绪 5 秒后自动开始"
-    : "只有你一个人在参赛名单里，不会自动开始（需手动开赛）";
-  // 提示条：观赛身份 / 比赛进行中 / 全员就绪即将自动开赛
+    : "单人房主可直接点击开始比赛";
+
   const hintHtml = iAmSpectating
-    ? `<p class="online-error viewer-hint">👀 你当前是观赛身份：比赛进行中可切换任意赛车观看实时画面；点「加入下一局」回到参赛名单</p>`
+    ? `<p class="online-error viewer-hint">👀 当前为观赛席位 · 点右下方「加入下一局」回到参赛车位</p>`
     : inRace
-      ? `<p class="online-error">⏳ 本场比赛仍在进行中，结束后即可开始下一局（也可以点「观战本场比赛」）</p>`
+      ? `<p class="online-error">⏳ 赛道激战中，可点「观战本场比赛」观看实时画面</p>`
       : autoStartMs > 0
-        ? `<p class="online-error viewer-hint">⏱ 全员已就绪 · ${Math.ceil(autoStartMs / 1000)} 秒后自动开始（房主也可立即开赛）</p>`
+        ? `<p class="online-error viewer-hint">⏱ 全员已就绪 · ${Math.ceil(autoStartMs / 1000)} 秒后自动发车</p>`
         : "";
-  // 观赛身份没有发车位：隐藏选车 / 就绪，改成"加入下一局"
-  const selfHtml = iAmSpectating
-    ? `<div class="online-create">
-        <span class="ol-sub">观赛中：不占发车位、不参与本局排名</span>
+
+  const trackSetupHtml = isHost
+    ? `<div class="ol-setup-card ol-track-card">
+        <div class="ol-track-card-row">
+          ${trackPreview(room.trackId, "roomTrackPreview")}
+          <div class="ol-track-fields">
+            <label class="ol-inline-field"><span>赛道</span><select id="roomTrackSel">${trackOpts}</select></label>
+            <div class="ol-inline-split">
+              <label class="ol-inline-field"><span>圈数</span><select id="roomLapsSel">${lapsOpts}</select></label>
+              <label class="online-ck ol-ai-switch"><input type="checkbox" id="roomFillAI" ${room.fillAI ? "checked" : ""}><span>AI补位</span></label>
+            </div>
+          </div>
+        </div>
       </div>`
-    : `<div class="online-create">
-        <label>选择赛车 <select id="roomCarSel">${carOpts}</select></label>
-        ${isHost
-      ? `<span class="ol-sub">房主无需准备，选好车即可开赛${autoStartText}</span>`
-      : `<button class="results-btn online-btn" id="roomReadyBtn" ${myReady ? "" : 'title="15 秒内未准备会自动就绪"'}
-          >${myReady ? "取消就绪" : "✔ 准备就绪"}</button>`}
+    : `<div class="ol-setup-card ol-track-card is-guest">
+        <div class="ol-track-card-row">
+          ${trackPreview(room.trackId, "roomTrackPreview")}
+          <div class="ol-guest-track">
+            <span class="ol-guest-kicker">🏁 本场赛道（房主设定）</span>
+            <b>${track ? track.flag + " " + escapeHtml(track.name) : escapeHtml(room.trackId)}</b>
+            <small>${lapsText} · ${room.fillAI ? `AI 补位 ${aiCount} 台` : "纯玩家对战"}</small>
+          </div>
+        </div>
       </div>`;
 
+  const myCarHtml = iAmSpectating
+    ? `<div class="ol-setup-card ol-car-card is-spectating">
+        <span class="ol-box-title">👀 观赛模式</span>
+        <p class="ol-spec-note">观赛不占用参赛席位，可随时在比赛中自由切换跟随任意车手。</p>
+      </div>`
+    : `<div class="ol-setup-card ol-car-card">
+        <div class="ol-box-head">
+          <span class="ol-box-title"><i class="ol-mycar-dot" style="background:${carColor(myCarId)}"></i>我的出战赛车</span>
+          <button class="qq-pill-btn ol-auto-pill ${isAutopilotOn() ? "on" : ""}" id="roomAutopilotBtn" type="button"
+            title="开启后由算法驾驶你的赛车">🤖 智驾:${isAutopilotOn() ? "开" : "关"}</button>
+        </div>
+        <div class="ol-car-stepper">
+          <button type="button" class="ol-step-btn" data-room-car-step="-1" aria-label="上一辆赛车">‹</button>
+          <select id="roomCarSel" aria-label="选择出战赛车">${carOpts}</select>
+          <button type="button" class="ol-step-btn" data-room-car-step="1" aria-label="下一辆赛车">›</button>
+        </div>
+      </div>`;
+
+  let primaryActionHtml = "";
+  if (iAmSpectating) {
+    primaryActionHtml = `<button class="qq-cta-btn ol-main-cta" id="roomJoinNextBtn" type="button" title="回到参赛名单，参加下一局"><span>🏁 加入下一局参赛</span><em>▸</em></button>`;
+  } else if (inRace) {
+    primaryActionHtml = `<button class="qq-cta-btn ol-main-cta" id="roomSpectateBtn" type="button" title="以观赛身份进入本场比赛观看实时画面"><span>👀 观战本场比赛</span><em>▸</em></button>`;
+  } else if (isHost) {
+    primaryActionHtml = `<button class="qq-cta-btn qq-cta-fire ol-main-cta" id="roomStartBtn" type="button" ${canStart ? "" : "disabled"} title="${startReason}（${startBtnHint}）"><span>${canStart ? `🏁 开始比赛${autoStartText}` : `⏳ ${startReason}`}</span>${canStart ? "<em>▸</em>" : ""}</button>`;
+  } else {
+    primaryActionHtml = myReady
+      ? `<button class="qq-btn-secondary ol-main-cta is-ready" id="roomReadyBtn" type="button">✔ 已准备就绪（点击取消）</button>`
+      : `<button class="qq-cta-btn qq-cta-fire ol-main-cta" id="roomReadyBtn" type="button" title="准备就绪后等待房主发车"><span>✔ 准备就绪</span><em>▸</em></button>`;
+  }
+
   el.roomView.innerHTML = `
-    <p class="track-modal-desc">
-      房间 <b>${escapeHtml(room.id)}</b> · ${track ? track.flag + " " + track.name : escapeHtml(room.trackId)}
-      · ${fieldText}
-      · 即时网络碰撞 · 0 延迟阻挡 · 动量防穿模
-      · ${racers.length}/${room.maxPlayers} 人${viewerText}
-    </p>
-    ${hintHtml}
-    <div class="online-list">${players}</div>
-    ${roomError ? `<p class="online-error">⚠️ ${escapeHtml(roomError)}</p>` : ""}
-    ${rulesHtml}
-    ${selfHtml}
-    <div class="online-room-actions">
-      ${iAmSpectating
-      ? `<button class="results-btn primary online-btn" id="roomJoinNextBtn"
-          title="回到参赛名单：可以选车、就绪，参加下一局">🏁 加入下一局</button>`
-      : ""}
-      ${inRace && !iAmSpectating
-      ? `<button class="results-btn primary online-btn" id="roomSpectateBtn"
-          title="以观赛身份进入本场比赛：可以切换任意赛车观看实时画面，不影响比赛结果">👀 观战本场比赛</button>`
-      : ""}
-      ${isHost && !iAmSpectating ? `
-      <button class="results-btn primary online-btn" id="roomStartBtn" ${canStart ? "" : "disabled"}
-        title="${startReason}（${startBtnHint}）">${canStart
-      ? `🏁 开始比赛${autoStartText}`
-      : "⏳ " + startReason}</button>` : ""}
-      ${iAmSpectating ? "" : `<button class="qq-pill-btn online-btn ${isAutopilotOn() ? "on" : ""}" id="roomAutopilotBtn" type="button"
-        title="开启后由算法驾驶你的赛车（本地运行，支持自定义算法）">🤖 自动驾驶：${isAutopilotOn() ? "开" : "关"}</button>`}
-      <button class="qq-pill-btn qq-pill-ghost online-btn" id="roomShareBtn" type="button"
-        title="生成邀请链接：好友点开自动连接本服务器并加入这个房间">🔗 邀请好友</button>
+    <div class="ol-room-cockpit">
+      <div class="ol-cockpit-left">
+        <div class="ol-cockpit-head">
+          <div class="ol-room-meta-pills">
+            <span class="ol-room-badge">🏠 房号 #${escapeHtml(room.id)}</span>
+            <span class="ol-room-cap">👥 ${racers.length}/${room.maxPlayers}${viewerText}</span>
+            <span class="ol-room-ai">${room.fillAI ? `🤖 AI×${aiCount}` : "纯玩家"}</span>
+          </div>
+          <button class="qq-pill-btn ol-invite-btn" id="roomShareBtn" type="button" title="复制邀请链接发给好友">🔗 邀请好友</button>
+        </div>
+        ${hintHtml}
+        ${roomError ? `<p class="online-error">⚠️ ${escapeHtml(roomError)}</p>` : ""}
+        <div class="online-list ol-players-list">${players}</div>
+      </div>
+
+      <div class="ol-cockpit-right">
+        ${trackSetupHtml}
+        ${myCarHtml}
+        <div class="ol-cockpit-actions">
+          ${primaryActionHtml}
+        </div>
+      </div>
     </div>`;
 }
 
 function onRoomClick(e) {
+  const stepBtn = e.target.closest("[data-room-car-step]");
+  if (stepBtn) {
+    const dir = Number(stepBtn.getAttribute("data-room-car-step")) || 1;
+    const idx = Math.max(0, AI_CONFIGS.findIndex(c => c.id === myCarId));
+    const next = AI_CONFIGS[(idx + dir + AI_CONFIGS.length) % AI_CONFIGS.length];
+    if (next) {
+      myCarId = next.id;
+      conn.send({ t: "room_set", carId: myCarId });
+      renderRoom();
+    }
+    return;
+  }
   if (e.target.closest("#roomStartBtn")) {
     conn.send({ t: "room_start", laps: roomLaps || undefined });
     return;
   }
-  // 观赛：服务端确认后会补发本局参赛名单（race_start），主流程自动切到观赛画面
   if (e.target.closest("#roomSpectateBtn")) {
     conn.send({ t: "room_spectate", on: true });
     return;
   }
-  // 结束观赛身份，回到参赛名单（可选车 / 就绪，参加下一局）
   if (e.target.closest("#roomJoinNextBtn")) {
     conn.send({ t: "room_spectate", on: false });
     return;
@@ -899,7 +974,6 @@ function onRoomClick(e) {
   }
   if (e.target.closest("#roomReadyBtn")) {
     myReady = !myReady;
-    // carId 为空时不要带上：服务端会把 null 转成字符串 "null" 污染选车状态
     conn.send(myCarId
       ? { t: "room_set", ready: myReady, carId: myCarId }
       : { t: "room_set", ready: myReady });

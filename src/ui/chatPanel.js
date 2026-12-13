@@ -1,30 +1,102 @@
-// 在线聊天面板（左下角，连上服务器后才出现）：
+// 在线聊天面板（QQ 飞车手游风格 · PC 端左下玻璃面板 + 手机端单行弹幕胶囊 / 顶置防遮挡抽屉）：
 //  · 大厅：只有全局频道（服务器广播给所有在线会话）
-//  · 房间 / 比赛中：可以切换发送范围「全局 / 房间」
-//  · 只保留最近 MAX_LINES 条，每条带发送时间；刚连上 / 刚进房由服务器补发历史记录
-// 输入框内的按键一律 stopPropagation：否则打字时 R 重开、T 换赛道、Esc 退出比赛会被误触发。
+//  · 房间 / 比赛中：可一键切换发送范围「🌐 全局 / 🏠 房间」
+//  · 手机端默认收起为轻量单行胶囊（实时滚动最新一条发言 + 未读气泡），绝不遮挡房间列表或驾驶视野；
+//    点击胶囊展开顶置聊天抽屉（避开手机底部虚拟键盘遮挡），点空白处或收起键恢复胶囊。
+//  · 输入框内的按键一律 stopPropagation：防止打字时误触 R 重开、T 换赛道、Esc 退出等快捷键。
 import { conn } from "../net/connection.js";
+import { detectMobileUI } from "./menu/menuData.js";
 
-const MAX_LINES = 10;     // 聊天记录只留最近 10 条
+const MAX_LINES = 16;     // 聊天记录保留最近 16 条
 
 let root = null, logEl = null, inputEl = null, scopeSel = null, scopeTagEl = null;
+let scopePillsEl = null, miniBarEl = null, miniScopeEl = null, miniPreviewEl = null, unreadEl = null;
 let toggleEl = null, sendBtn = null;
 let inRoom = false;
 let bound = false;
 let wantVisible = false;      // 主流程是否处于在线流程（真正显示还要 conn 已连上）
 let entries = [];             // { kind:"msg"|"sys", scope, nick, text, ts, mine }
+let unreadCount = 0;
 
 const $ = (id) => document.getElementById(id);
+
+function isMobileChatViewport() {
+  if (typeof window === "undefined") return false;
+  if (document.body.classList.contains("is-mobile")) return true;
+  if (detectMobileUI()) return true;
+  return window.innerWidth <= 960;
+}
 
 function currentScope() {
   return inRoom && scopeSel?.value === "room" ? "room" : "global";
 }
 
+function setScopeValue(nextScope) {
+  const s = inRoom && nextScope === "room" ? "room" : "global";
+  if (scopeSel) scopeSel.value = s;
+  syncScopeUi();
+  requestHistory(s);
+}
+
 function syncScopeUi() {
-  if (!scopeSel) return;
-  scopeSel.classList.toggle("hidden", !inRoom);
+  const cur = currentScope();
+  if (scopeSel) {
+    scopeSel.classList.toggle("hidden", !inRoom);
+    scopeSel.value = cur;
+  }
+  if (scopePillsEl) {
+    scopePillsEl.classList.toggle("hidden", !inRoom);
+    scopePillsEl.querySelectorAll("[data-scope]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-scope") === cur);
+    });
+  }
   scopeTagEl?.classList.toggle("hidden", inRoom);
-  scopeSel.value = currentScope();
+  if (miniScopeEl) {
+    miniScopeEl.textContent = cur === "room" ? "房间" : "全局";
+    miniScopeEl.classList.toggle("is-room", cur === "room");
+  }
+}
+
+function syncToggleLabel() {
+  if (!toggleEl || !root) return;
+  const collapsed = root.classList.contains("collapsed");
+  toggleEl.textContent = isMobileChatViewport()
+    ? (collapsed ? "展开" : "✕ 收起")
+    : (collapsed ? "+" : "—");
+}
+
+function setCollapsed(collapsed) {
+  if (!root) return;
+  root.classList.toggle("collapsed", !!collapsed);
+  if (!collapsed) {
+    unreadCount = 0;
+    syncUnreadUi();
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  } else {
+    inputEl?.blur();
+  }
+  syncToggleLabel();
+  syncHelpOffset();
+}
+
+function syncUnreadUi() {
+  if (!unreadEl) return;
+  unreadEl.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
+  unreadEl.classList.toggle("hidden", unreadCount <= 0);
+}
+
+function syncMiniPreview() {
+  if (!miniPreviewEl) return;
+  if (!entries.length) {
+    miniPreviewEl.textContent = "点击打开车手聊天…";
+    return;
+  }
+  const last = entries[entries.length - 1];
+  if (last.kind === "sys") {
+    miniPreviewEl.textContent = last.text;
+  } else {
+    miniPreviewEl.textContent = `${last.nick}: ${last.text}`;
+  }
 }
 
 // 面板展开时才把左下角操作说明顶上去
@@ -33,13 +105,19 @@ function syncHelpOffset() {
   document.body.classList.toggle("chat-on", expanded);
 }
 
-// 只有真的连上服务器（收到 welcome 且连接未断）才显示面板：
-// 站在地址输入页 / 掉线后都不出现，避免"没连上却能打字"的错觉
+// 只有真的连上服务器（收到 welcome 且连接未断）才显示面板
 function syncVisible() {
   if (!root) return;
   const show = wantVisible && conn.isOpen();
+  const wasHidden = root.classList.contains("hidden");
   root.classList.toggle("hidden", !show);
-  syncHelpOffset();
+  // 手机端首次展示聊天面板时，默认保持收起为轻量单行胶囊，避免盖住大厅/房间操作区
+  if (show && wasHidden && isMobileChatViewport()) {
+    setCollapsed(true);
+  } else {
+    syncToggleLabel();
+    syncHelpOffset();
+  }
 }
 
 function fmtTime(ts) {
@@ -78,21 +156,26 @@ function renderLog() {
   logEl.textContent = "";
   for (const e of entries) logEl.appendChild(buildLine(e));
   logEl.scrollTop = logEl.scrollHeight;
+  syncMiniPreview();
 }
 
 function trim() {
   if (entries.length > MAX_LINES) entries = entries.slice(-MAX_LINES);
 }
 
-function pushEntry(entry) {
+function pushEntry(entry, { countUnread = false } = {}) {
   entries.push(entry);
   trim();
+  if (countUnread && root?.classList.contains("collapsed") && entry.kind === "msg" && !entry.mine) {
+    unreadCount++;
+    syncUnreadUi();
+  }
   renderLog();
 }
 
 export function pushSystemChat(text) {
   if (!text) return;
-  pushEntry({ kind: "sys", text, ts: Date.now() });
+  pushEntry({ kind: "sys", text, ts: Date.now() }, { countUnread: false });
 }
 
 function send() {
@@ -104,6 +187,10 @@ function send() {
   }
   conn.send({ t: "chat", scope: currentScope(), text });
   inputEl.value = "";
+  // 手机端发送完毕自动失焦收起虚拟键盘，避免键盘一直占着半个横屏
+  if (isMobileChatViewport()) {
+    inputEl.blur();
+  }
 }
 
 function mySid() {
@@ -111,8 +198,6 @@ function mySid() {
 }
 
 function toEntry(m, fallbackScope) {
-  // 服务端公告（谁加入/离开观赛等）：不按普通聊天渲染，用系统行样式更醒目。
-  // 带上 scope：补发历史时同一频道的旧行会被整体替换，不会重复显示。
   if (m.sys) {
     return {
       kind: "sys",
@@ -133,31 +218,26 @@ function toEntry(m, fallbackScope) {
 
 function onChatMessage(m) {
   if (!m || !m.text) return;
-  pushEntry(toEntry(m, "global"));
+  pushEntry(toEntry(m, "global"), { countUnread: true });
 }
 
-// 服务器补发的历史：用它替换同频道的本地缓存（历史里已包含这些消息，避免重复）
 function onChatHistory(m) {
   const scope = m.scope === "room" ? "room" : "global";
   const items = Array.isArray(m.items) ? m.items : [];
   const hist = items
     .map(it => toEntry(it, scope))
     .filter(e => e.text);
-  // 保留：其它频道的消息 + 本地系统提示（没有 scope 的那类）。
-  // 服务端公告已经进了历史，同频道的本地副本要一起去掉，避免重复。
   entries = entries.filter(e => e.scope !== scope || (e.kind === "sys" && !e.scope));
   entries = [...hist, ...entries].sort((a, b) => (a.ts || 0) - (b.ts || 0));
   trim();
   renderLog();
 }
 
-// 主动向服务器要某个频道的历史（切频道 / 面板重新显示时补齐最近 10 条）
 function requestHistory(scope) {
   if (!conn.isOpen()) return;
   conn.send({ t: "chat_history_req", scope: scope === "room" ? "room" : "global" });
 }
 
-// 是否在房间里：决定能不能选「房间」频道
 export function setChatRoom(isRoom) {
   const next = !!isRoom;
   if (next !== inRoom && scopeSel) scopeSel.value = next ? "room" : "global";
@@ -166,7 +246,6 @@ export function setChatRoom(isRoom) {
   requestHistory(currentScope());
 }
 
-// 进入 / 离开在线流程：真正是否显示由"是否已连上服务器"决定（见 syncVisible）
 export function showChat(visible) {
   wantVisible = !!visible;
   syncVisible();
@@ -182,38 +261,76 @@ export function initChatPanel() {
   logEl = $("chatLog");
   inputEl = $("chatInput");
   scopeSel = $("chatScope");
+  scopePillsEl = $("chatScopePills");
   scopeTagEl = $("chatScopeTag");
+  miniBarEl = $("chatMiniBar");
+  miniScopeEl = $("chatMiniScope");
+  miniPreviewEl = $("chatMiniPreview");
+  unreadEl = $("chatUnreadBadge");
   toggleEl = $("chatToggle");
   sendBtn = $("chatSend");
 
+  // 初始若为手机视口，直接设为收起胶囊态
+  if (isMobileChatViewport()) {
+    root.classList.add("collapsed");
+  }
+
   sendBtn?.addEventListener("click", send);
+
   scopeSel?.addEventListener("change", () => {
     syncScopeUi();
-    requestHistory(currentScope());   // 切到「全局」也能立刻看到全局历史
+    requestHistory(currentScope());
   });
 
-  toggleEl?.addEventListener("click", () => {
-    root.classList.toggle("collapsed");
-    toggleEl.textContent = root.classList.contains("collapsed") ? "+" : "—";
-    syncHelpOffset();
+  scopePillsEl?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-scope]");
+    if (!btn) return;
+    setScopeValue(btn.getAttribute("data-scope"));
+  });
+
+  miniBarEl?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setCollapsed(false);
+  });
+
+  toggleEl?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setCollapsed(!root.classList.contains("collapsed"));
+  });
+
+  // 手机端：聊天抽屉展开时点击面板外部任意区域，自动收起回单行胶囊，绝不阻碍点房间按钮或开车
+  document.addEventListener("pointerdown", (e) => {
+    if (!root || root.classList.contains("hidden") || root.classList.contains("collapsed")) return;
+    if (!isMobileChatViewport()) return;
+    if (!root.contains(e.target)) {
+      setCollapsed(true);
+    }
+  }, { passive: true });
+
+  window.addEventListener("resize", () => {
+    syncToggleLabel();
   });
 
   inputEl?.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.key === "Enter") { e.preventDefault(); send(); }
-    else if (e.key === "Escape") { e.preventDefault(); inputEl.blur(); }
+    else if (e.key === "Escape") {
+      e.preventDefault();
+      inputEl.blur();
+      if (isMobileChatViewport()) setCollapsed(true);
+    }
   });
 
   conn.on("chat", onChatMessage);
   conn.on("chat_history", onChatHistory);
   conn.on("chat_slow", () => pushSystemChat("⚠️ 发送太快了，稍等一下再发"));
-  // 连接建立 / 断开：面板跟着显隐（历史记录由服务器紧接着补发）
   conn.on("welcome", () => {
     syncVisible();
-    pushSystemChat(`已连接服务器 · 大厅为全局频道，进房后可切到房间频道`);
+    pushSystemChat("已连接服务器 · 大厅为全局频道，进房后可切房间频道");
   });
   conn.on("_closed", () => syncVisible());
 
   syncScopeUi();
+  syncToggleLabel();
   syncVisible();
 }

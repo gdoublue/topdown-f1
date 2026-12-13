@@ -21,29 +21,37 @@ import {
 const ONLINE_INNER_HTML = `
   <div id="onlineAddrStep" class="qq-online-card">
     <div class="qq-online-card-head">
-      <span class="qmb-tag gold">🌐 SERVER CONNECT</span>
+      <span class="qmb-tag gold">🌐 MULTIPLAYER SERVER</span>
       <h3>连接联机竞速服务器</h3>
-      <p>输入昵称与服务器地址（服务端位于 server/ 目录，<code>npm start</code> 启动）</p>
+      <p>填写车手昵称与联机服务器地址，进入好友对战房间与全服赛道排行榜</p>
     </div>
     <div class="online-addr-row">
-      <input id="nicknameInput" type="text" maxlength="12" placeholder="你的车手昵称（留空自动生成）" title="昵称将显示在房间与排行榜中">
-      <input id="serverAddrInput" type="text" spellcheck="false" placeholder="ws://localhost:8081">
-      <button id="serverConnectBtn" class="qq-cta-btn online-connect-cta" type="button"><span>连接服务器</span><em>▸</em></button>
+      <label class="ol-addr-field">
+        <span class="ol-field-lbl">👤 车手昵称</span>
+        <input id="nicknameInput" type="text" maxlength="12" placeholder="1-12 字车手名" title="昵称将显示在房间与排行榜中">
+      </label>
+      <label class="ol-addr-field ol-addr-url">
+        <span class="ol-field-lbl">🔗 服务器地址</span>
+        <input id="serverAddrInput" type="text" spellcheck="false" placeholder="ws://localhost:8081">
+      </label>
+      <button id="serverConnectBtn" class="qq-cta-btn online-connect-cta" type="button"><span>连接大厅</span><em>▸</em></button>
     </div>
     <div id="onlineStatus" class="online-status"></div>
   </div>
 
   <div id="onlineLobby" class="qq-online-lobby hidden">
-    <div class="online-lobby-head">
-      <span id="onlineConnInfo" class="online-conn-info"></span>
-      <span class="online-lobby-actions">
-        <button id="onlinePracticeBtn" class="qq-pill-btn qq-pill-accent" type="button" title="进入单人在线练习房，完赛成绩自动上传排行榜">⏱ 单人练习冲榜</button>
-        <button id="onlineDisconnectBtn" class="qq-pill-btn qq-pill-ghost" type="button">断开连接</button>
-      </span>
-    </div>
-    <div class="online-tabs">
-      <button class="online-tab active" data-tab="rooms" type="button">对战房间 <small>ROOMS</small></button>
-      <button class="online-tab" data-tab="boards" type="button">全服排行榜 <small>LEADERBOARD</small></button>
+    <div class="online-lobby-head ol-lobby-bar">
+      <div class="online-tabs">
+        <button class="online-tab active" data-tab="rooms" type="button">🏠 对战房间 <small>ROOMS</small></button>
+        <button class="online-tab" data-tab="boards" type="button">🏆 全服排行榜 <small>RANK</small></button>
+      </div>
+      <div class="online-lobby-right">
+        <span id="onlineConnInfo" class="online-conn-info"></span>
+        <span class="online-lobby-actions">
+          <button id="onlinePracticeBtn" class="qq-pill-btn qq-pill-accent" type="button" title="进入单人在线练习房，完赛成绩自动上传排行榜">⏱ 练习冲榜</button>
+          <button id="onlineDisconnectBtn" class="qq-pill-btn qq-pill-ghost" type="button">断开</button>
+        </span>
+      </div>
     </div>
     <div id="lobbyBody" class="qq-lobby-body"></div>
   </div>

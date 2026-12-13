@@ -1373,8 +1373,22 @@
 .qqm-start-btn { padding: 8px 18px; font-size: 13px; }
 
 .qqm-online-stage {
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.qqm-online-stage > #onlineLobby,
+.qqm-online-stage > #onlineRoom,
+.qqm-online-stage > #onlinePracticeRoom {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.qqm-online-stage > .hidden {
+  display: none !important;
 }
 
 /* 手机竖屏保底兼容（若用户点「暂用竖屏」） */
