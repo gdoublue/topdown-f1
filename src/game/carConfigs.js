@@ -146,10 +146,11 @@ export const AI_CONFIGS = [
   },
   {
     id: "smooth-cruiser",
-    name: "小米 SU8 Ultra #7 (1548PS · 三电机弹射与碳陶瓷深刹)",
-    shortName: "SU8 Ultra #7",
+    // 按量产版实车标定：1138 kW / 2360 kg / 0-100 km/h 1.98s / 极速 350 km/h / 100-0 制动 30.8m
+    name: "小米 SU7 Ultra #7 (1548PS · 三电机弹射与碳陶瓷深刹)",
+    shortName: "SU7 Ultra #7",
     team: "小米",
-    model: "SU8 Ultra",
+    model: "SU7 Ultra",
     color: "#f5c518",
     livery: "su7ultra",
     heavyModel: true,          // 真车模 ~5MB：玩家不选它就不出场、不下载
@@ -166,13 +167,13 @@ export const AI_CONFIGS = [
     driver: geminiDriver,
     perf: {
       chassis: "roadEV",
-      maxSpeed: [133.2, 88.0, 63.6],
-      latGrip: 16.2,
+      maxSpeed: [97.2, 87.5, 33.6],   // 350 km/h 电子限速；路肩 315；草地同其余车
+      latGrip: 12.75,                 // 赛道半热熔胎 ≈1.30g
       maxOmega: 3.50,
-      powerKW: 1740,
-      massKg: 2300,
-      launchAccel: 14.2,
-      brakeMult: 0.29,
+      powerKW: 1138,                  // 1548PS
+      massKg: 2360,                   // 整备质量
+      launchAccel: 14.2,              // 0-100 km/h ≈1.98s
+      brakeMult: 0.21,                // 100-0 km/h ≈30.7m（实车 30.8m）
       steerRate: 9.5
     }
   },

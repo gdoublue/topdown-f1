@@ -15,6 +15,7 @@ import {
 import {
   buildMobileShellMarkup,
   renderMobileCarGarage,
+  previewMobileCar,
   renderMobileTrackStage,
 } from "./menu/MobileLobbyView.js";
 
@@ -175,7 +176,7 @@ export class LobbyMenu {
         this.cb.onSelectCar?.(this.selectedCarId);
         return;
       }
-      const carCard = e.target.closest(".car-card");
+      const carCard = e.target.closest(".car-card, .qqm-dock-card");
       if (carCard) {
         const id = carCard.getAttribute("data-car-id");
         this.selectPreviewCar(id);
@@ -203,7 +204,7 @@ export class LobbyMenu {
     // PC 双击快捷交互：双击赛车卡直接选定进赛道页；双击赛道卡直接发车
     this.root.addEventListener("dblclick", (e) => {
       if (this.isMobile) return;
-      const carCard = e.target.closest(".car-card");
+      const carCard = e.target.closest(".car-card, .qqm-dock-card");
       if (carCard) {
         const id = carCard.getAttribute("data-car-id");
         if (id) {
@@ -231,7 +232,7 @@ export class LobbyMenu {
         this.cb.onSelectMode?.(modeCard.getAttribute("data-mode"));
         return;
       }
-      const carCard = e.target.closest(".car-card");
+      const carCard = e.target.closest(".car-card, .qqm-dock-card");
       if (carCard) {
         e.preventDefault();
         const id = carCard.getAttribute("data-car-id");
@@ -388,6 +389,8 @@ export class LobbyMenu {
     const cfg = AI_CONFIGS.find(c => c.id === carId) || AI_CONFIGS[0];
     if (!cfg) return;
     this.selectedCarId = cfg.id;
+    // 手机端：原地更新选中态与展示台，避免整条车库坞重建导致横向滚动位置回到最左
+    if (this.isMobile && previewMobileCar(this.root, cfg.id)) return;
     this.renderCarCards();
   }
 

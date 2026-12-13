@@ -86,7 +86,13 @@ export function buildMobileShellMarkup(onlineInnerMarkup) {
       <!-- 手机视图 2：赛车车库（上方左右分栏展示 + 底部横向滑动车库坞） -->
       <section id="carSelectWrap" class="qqm-stage qqm-garage-stage hidden">
         <div class="qqm-car-showcase" id="garageShowcase"></div>
-        <div id="carCardsGrid" class="qqm-car-dock"></div>
+        <div class="qqm-dock-wrap">
+          <div class="qqm-dock-head">
+            <span>车库 · <b>${AI_CONFIGS.length}</b> 台可选</span>
+            <em>左右滑动 · 点按卡片预览</em>
+          </div>
+          <div id="mobileCarDock" class="qqm-car-dock"></div>
+        </div>
       </section>
 
       <!-- 手机视图 3：选择赛道与圈数（顶部圈数滑条 + 中部横向赛道海报 + 底部固定发车栏） -->
@@ -107,29 +113,69 @@ export function buildMobileShellMarkup(onlineInnerMarkup) {
   `;
 }
 
+// 车库坞单张车卡：等级 + 车队 + 车号 / 车型 / 极速·抓地，保证待选卡一眼能分辨
+function dockCardMarkup(cfg, isSel) {
+  const m = getCarStats(cfg);
+  return `
+    <div class="qqm-dock-card ${isSel ? "selected" : ""}" data-car-id="${cfg.id}"
+         role="button" tabindex="0" aria-pressed="${isSel}"
+         aria-label="${cfg.team} ${cfg.model} #${cfg.number}，极速 ${m.vmax} km/h，抓地 ${m.grip}G${isSel ? "，当前已选中" : ""}"
+         style="--team-color:${cfg.color}">
+      <span class="qdc-bar" aria-hidden="true"></span>
+      <div class="qdc-row1">
+        <span class="qq-grade grade-${m.grade.replace("+", "p")}">${m.grade}</span>
+        <span class="qdc-team">${cfg.team}</span>
+        <span class="qdc-num">#${cfg.number}</span>
+      </div>
+      <div class="qdc-model">${cfg.model}</div>
+      <div class="qdc-specs"><b>${m.vmax}</b><i>km/h</i><span class="qdc-sep">·</span><b>${m.grip}</b><i>G</i></div>
+      ${isSel ? '<span class="qdc-check" aria-hidden="true">✓</span>' : ""}
+    </div>`;
+}
+
 export function renderMobileCarGarage(root, selectedCarId) {
-  const dock = root.querySelector("#carCardsGrid");
+  const dock = root.querySelector("#mobileCarDock");
   if (!dock) return;
   const active = AI_CONFIGS.find(c => c.id === selectedCarId) || AI_CONFIGS[0];
 
-  dock.innerHTML = AI_CONFIGS.map((cfg) => {
-    const m = getCarStats(cfg);
-    const isSel = cfg.id === active.id;
-    return `
-      <div class="qqm-dock-card car-card ${isSel ? "selected" : ""}" data-car-id="${cfg.id}"
-           role="button" tabindex="0" style="--team-color:${cfg.color}">
-        <div class="qdc-bar"></div>
-        <div class="qdc-top">
-          <span class="qq-grade grade-${m.grade.replace("+", "p")}">${m.grade}</span>
-          <span class="qdc-num">#${cfg.number}</span>
-        </div>
-        <div class="qdc-model">${cfg.model}</div>
-        <div class="qdc-team">${cfg.team} · ${m.vmax}</div>
-      </div>
-    `;
-  }).join("");
+  dock.innerHTML = AI_CONFIGS.map(cfg => dockCardMarkup(cfg, cfg.id === active.id)).join("");
+
+  // 让已选中的卡片在坞内居中显示（进入车库时若选中靠后的车也一目了然）
+  const card = dock.querySelector(".qqm-dock-card.selected");
+  if (card) {
+    dock.scrollLeft = Math.max(0, card.offsetLeft - (dock.clientWidth - card.offsetWidth) / 2);
+  }
 
   renderMobileCarSpotlight(root, active);
+}
+
+// 点按车库坞切换预览：只切换选中态与展示台，不重建 DOM，避免横向滚动位置被重置
+export function previewMobileCar(root, carId) {
+  const cfg = AI_CONFIGS.find(c => c.id === carId);
+  const dock = root.querySelector("#mobileCarDock");
+  if (!cfg || !dock) return false;
+
+  dock.querySelectorAll(".qqm-dock-card").forEach((el) => {
+    const on = el.getAttribute("data-car-id") === cfg.id;
+    el.classList.toggle("selected", on);
+    el.setAttribute("aria-pressed", String(on));
+    const check = el.querySelector(".qdc-check");
+    if (on && !check) {
+      const badge = document.createElement("span");
+      badge.className = "qdc-check";
+      badge.setAttribute("aria-hidden", "true");
+      badge.textContent = "✓";
+      el.appendChild(badge);
+    } else if (!on && check) {
+      check.remove();
+    }
+    if (on) {
+      el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    }
+  });
+
+  renderMobileCarSpotlight(root, cfg);
+  return true;
 }
 
 export function renderMobileCarSpotlight(root, cfg) {

@@ -106,7 +106,7 @@ const skidMat = new THREE.ShaderMaterial({
           float centerRib = 0.94 + 0.06 * cos(vSide * 6.0) * (1.0 - smoothstep(0.12, 0.45, fwSide));
           tread = shoulderPeak * centerRib * (0.91 + 0.12 * nStreak);
         } else if (style < 1.5) {
-          // 1: 高性能街车/超跑电车（SU8 / U9）：四道纵向排水沟槽（带 fwidth 抗锯齿，远景平滑融合）
+          // 1: 高性能街车/超跑电车（SU7 / U9）：四道纵向排水沟槽（带 fwidth 抗锯齿，远景平滑融合）
           float g1 = smoothstep(0.024, 0.024 + grooveAA, abs(absS - 0.21));
           float g2 = smoothstep(0.024, 0.024 + grooveAA, abs(absS - 0.56));
           float grooveVis = 1.0 - smoothstep(0.14, 0.42, fwSide);

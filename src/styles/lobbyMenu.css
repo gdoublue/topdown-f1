@@ -1164,8 +1164,9 @@
   color: #fff;
 }
 
-/* 手机阶段 2：上方左右分栏展示 + 底部 74px 横滑车库坞 */
+/* 手机阶段 2：上方左右分栏展示 + 底部横滑车库坞（坞高随屏高自适应） */
 .qqm-garage-stage {
+  --dock-h: clamp(74px, 22vh, 92px);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1232,29 +1233,85 @@
 .qmcs-bar b { color: #fff; font-family: var(--font-num); text-align: right; }
 .qqm-cta { width: 100%; padding: 8px 14px; font-size: 12.5px; }
 
+/* 车库坞：顶部提示行 + 横向滑动车卡 */
+.qqm-dock-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 0;
+}
+/* 右侧渐隐，提示还有更多车卡可滑动 */
+.qqm-dock-wrap::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  bottom: 0;
+  width: 30px;
+  height: var(--dock-h, 84px);
+  background: linear-gradient(90deg, rgba(6, 12, 26, 0), rgba(6, 12, 26, 0.92));
+  pointer-events: none;
+}
+.qqm-dock-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(148, 163, 184, 0.92);
+}
+.qqm-dock-head b {
+  color: #7dd3fc;
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+.qqm-dock-head em {
+  font-style: normal;
+  color: rgba(125, 211, 252, 0.78);
+}
+
 .qqm-car-dock {
-  flex: 0 0 72px;
-  height: 72px;
+  position: relative;
+  flex: 0 0 var(--dock-h, 84px);
+  height: var(--dock-h, 84px);
   display: flex;
   flex-direction: row;
   gap: 8px;
+  padding: 1px 2px 2px;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   scroll-snap-type: x proximity;
+  scroll-padding-left: 2px;
+  scrollbar-width: none;
 }
+.qqm-car-dock::-webkit-scrollbar { display: none; }
+
 .qqm-dock-card {
   position: relative;
-  flex: 0 0 128px;
+  flex: 0 0 148px;
+  min-height: 0;
   scroll-snap-align: start;
-  padding: 6px 9px 6px 12px;
-  border-radius: 9px;
-  background: rgba(14, 24, 48, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.14);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 10px 6px 12px;
+  border-radius: 9px;
+  background: rgba(14, 24, 48, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+}
+.qqm-dock-card:active { transform: scale(0.96); }
+.qqm-dock-card:focus-visible {
+  outline: 2px solid var(--team-color, #38bdf8);
+  outline-offset: 1px;
 }
 .qdc-bar {
   position: absolute;
@@ -1264,16 +1321,81 @@
   width: 4px;
   background: var(--team-color, #38bdf8);
 }
+.qqm-dock-card:not(.selected) .qdc-bar { opacity: 0.8; }
 .qqm-dock-card.selected {
   border-color: var(--team-color, #00e5ff);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--team-color, #00e5ff) 28%, rgba(14, 24, 48, 0.95)), rgba(8, 14, 30, 0.98));
-  box-shadow: 0 0 14px color-mix(in srgb, var(--team-color, #00e5ff) 32%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--team-color, #00e5ff) 30%, rgba(14, 24, 48, 0.95)), rgba(8, 14, 30, 0.98));
+  box-shadow:
+    0 0 14px color-mix(in srgb, var(--team-color, #00e5ff) 34%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--team-color, #00e5ff) 32%, transparent);
 }
-.qdc-top { display: flex; justify-content: space-between; align-items: center; }
-.qdc-top .qq-grade { font-size: 9.5px; padding: 1px 5px; }
-.qdc-num { font-family: var(--font-num); font-size: 10px; color: rgba(255, 255, 255, 0.6); }
-.qdc-model { font-size: 12.5px; font-weight: 900; font-style: italic; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.qdc-team { font-size: 9.5px; color: #7dd3fc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qdc-row1 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.qdc-row1 .qq-grade {
+  flex-shrink: 0;
+  font-size: 9px;
+  padding: 0 4px;
+  line-height: 1.5;
+}
+.qdc-team {
+  flex: 1;
+  min-width: 0;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: color-mix(in srgb, var(--team-color, #7dd3fc) 70%, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qdc-num {
+  flex-shrink: 0;
+  font-family: var(--font-num);
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.45);
+}
+.qdc-model {
+  font-size: 14px;
+  font-weight: 900;
+  font-style: italic;
+  line-height: 1.06;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qdc-specs {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  padding-right: 16px;
+  font-family: var(--font-num);
+  font-size: 9px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.qdc-specs b { font-size: 11px; font-weight: 900; color: #e2e8f0; }
+.qdc-specs i { font-style: normal; }
+.qdc-sep { color: rgba(148, 163, 184, 0.55); }
+.qqm-dock-card.selected .qdc-specs b { color: #fff; }
+.qdc-check {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--team-color, #00e5ff);
+  color: #04101d;
+  font-size: 9.5px;
+  font-weight: 900;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--team-color, #00e5ff) 55%, transparent);
+}
 
 /* 手机阶段 3：选赛道与圈数 */
 .qqm-track-stage {

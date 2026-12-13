@@ -46,7 +46,7 @@ export const BUILTIN_DRIVERS = {
     name: "geminiDriver",
     label: "🎯 geminiDriver (内置·双前瞻弯心释放)",
     badge: "双前瞻",
-    desc: "双前瞻不对称窗口与极窄刹车前瞻走线算法，阿斯顿·马丁 AMR24 与小米 SU8 内置的主力算法，弯道极限释放极快。",
+    desc: "双前瞻不对称窗口与极窄刹车前瞻走线算法，阿斯顿·马丁 AMR24 与小米 SU7 内置的主力算法，弯道极限释放极快。",
     fn: geminiDriver,
     template: [
       "// 内置 geminiDriver 算法调用",
@@ -102,7 +102,7 @@ export const BUILTIN_DRIVERS = {
     name: "smoothCruiser",
     label: "🚗 smoothCruiser (内置·重车平滑巡航)",
     badge: "重车巡航",
-    desc: "专门针对大马力、大车重车辆（如小米 SU8 Ultra / 仰望 U9X）调优的防打滑平滑巡航算法。",
+    desc: "专门针对大马力、大车重车辆（如小米 SU7 Ultra / 仰望 U9X）调优的防打滑平滑巡航算法。",
     fn: driveSmoothCruiser,
     template: [
       "// 内置 smoothCruiser 重车平滑巡航算法",

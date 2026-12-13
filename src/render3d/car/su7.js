@@ -1,4 +1,4 @@
-// 小米 SU8 Ultra 真实车模（livery === "su7ultra"）：
+// 小米 SU7 Ultra 真实车模（livery === "su7ultra"）：
 // public/models/su7/sm_car.gltf（EXT_meshopt + webp 贴图，来源 github.com/Yechuanjie/xiaomi-su7）
 // 车头朝 +x，车轮节点名 Wheel*，其子节点绕本地 z 自转，"body"/"body.001" 为车漆面（可换色）。
 // 转向：给前轮 Wheel 节点外包一层 pivot，绕轮毂中心的竖直轴转动（与仰望 U9 同一套转向手感）。
