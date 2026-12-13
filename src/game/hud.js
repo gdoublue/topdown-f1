@@ -61,7 +61,7 @@ export function updatePitNotice(car) {
   if (car && pitLane && !car.finished && race.state === "racing") {
     const p = car.pit;
     const side = pitLane.side > 0 ? "右" : "左";
-    const reverse = document.body.classList.contains("is-mobile") ? "长按重刹倒车" : "按住 L 倒车";
+    const reverse = document.body.classList.contains("is-mobile") ? "长按重刹倒车" : "按住 S / ↓ 倒车";
     if (!p) {
       const ahead = pitLane.start - pitDistance(pitLane,car.trackS);
       if (ahead <= 150 && ahead > -30) {

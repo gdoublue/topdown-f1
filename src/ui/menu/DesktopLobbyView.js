@@ -173,8 +173,8 @@ export function buildDesktopShellMarkup(onlineInnerMarkup) {
       <footer class="qq-footer start-footer" aria-hidden="true">
         <div class="qq-key-hints">
           <span><b>J / W</b> 油门</span>
-          <span><b>K</b> 轻刹</span>
-          <span><b>L</b> 重刹/倒车</span>
+          <span><b>空格</b> 刹车</span>
+          <span><b>S / ↓</b> 倒车</span>
           <span><b>A D / ← →</b> 转向</span>
           <span><b>V</b> 切换视角</span>
           <span><b>B</b> 自动驾驶</span>

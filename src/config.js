@@ -33,8 +33,8 @@ export const PHYS = {
   accelKerbFactor: 0.85,
   accelGrassFactor: 0.6,
   grassDrag: 0.4,
-  brake: 61.6,                       // 重刹（L）≈6.3g
-  lightBrakeFactor: 0.45,            // 轻刹（K）= 重刹的 45%
+  brake: 61.6,                       // 重刹（S / ↓ / L）≈6.3g
+  lightBrakeFactor: 0.45,            // 轻刹（空格 / K）= 重刹的 45%
   reverseAccel: 16.8,
   maxReverse: 15.4,                  // 倒挡极速 ≈55km/h（真实 F1 倒挡水平；121km/h 倒车不合理）
   coastDecel: 2.24,                  // 松油门引擎制动 ≈0.23g

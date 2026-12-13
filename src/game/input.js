@@ -1,5 +1,5 @@
 // 键盘 + 手机触屏融合输入
-// PC 方向键或 A/D 转向，↑/J/W 油门，↓/K/S 轻刹，L 重刹（停稳后继续按住倒车）
+// PC 方向键或 A/D 转向，↑/J/W 油门，空格/K 轻刹，S/↓/L 重刹（停稳后继续按住倒车）
 // 手机触屏：支持模拟油门/刹车踏板（0~1 无级开度）与连续转向，与键盘无缝共存
 const keys = new Set();
 
@@ -37,6 +37,10 @@ export function getTouchState() {
 
 const keyLeft = () => keys.has("ArrowLeft") || keys.has("a");
 const keyRight = () => keys.has("ArrowRight") || keys.has("d");
+// S / ↓ / L：重刹，停稳后继续按住进入倒车
+const keyHeavyBrake = () => keys.has("l") || keys.has("s") || keys.has("ArrowDown");
+// 空格 / K：轻刹（只减速，不会倒车）
+const keyLightBrake = () => keys.has("k") || keys.has(" ");
 
 export const input = {
   manual: true,
@@ -48,14 +52,14 @@ export const input = {
     return touchState.throttle > 0.02 ? touchState.throttle : undefined;
   },
   get brake() {
-    if (keys.has("l")) return 2;                               // 键盘重刹
-    if (keys.has("k") || keys.has("s") || keys.has("ArrowDown")) return 1;              // 键盘轻刹
+    if (keyHeavyBrake()) return 2;                             // 键盘重刹/倒车（S、↓、L）
+    if (keyLightBrake()) return 1;                             // 键盘轻刹（空格、K）
     if (touchState.brake >= 0.80) return 2;                    // 触屏重刹/倒车
     if (touchState.brake > 0.02) return 1;                     // 触屏轻刹/循迹刹车
     return 0;
   },
   get brakeAnalog() {
-    if (keys.has("l") || keys.has("k") || keys.has("s") || keys.has("ArrowDown")) return undefined;
+    if (keyHeavyBrake() || keyLightBrake()) return undefined;
     return touchState.brake > 0.02 ? touchState.brake : undefined;
   },
   get left() {

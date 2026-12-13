@@ -2,6 +2,7 @@
 .vscode/
 node_modules/
 dist/
+.tmp-build/
 
 # 本机部署配置（证书路径/域名等，不进仓库）
 .deploy/

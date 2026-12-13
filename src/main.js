@@ -1256,15 +1256,15 @@ function updateHelpText() {
     const focusAuto = focusAutopilot
       ? "<br>🤖 正在看别人的视角：你的车已交给本地算法驾驶（切回自己的车即交还键盘）"
       : (isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶" : "");
-    help.innerHTML = "在线竞速 · J 油门　K 轻刹　L 重刹 · 1-7 / Tab 换视角 · B 自动驾驶 · Esc 退出 (认输)" + focusAuto;
+    help.innerHTML = "在线竞速 · J 油门　空格 刹车　S/↓ 倒车 · 1-7 / Tab 换视角 · B 自动驾驶 · Esc 退出 (认输)" + focusAuto;
   } else if (mode === "solo" && onlinePractice) {
-    help.innerHTML = "在线练习 · J 油门　K 轻刹　L 重刹/倒车 · ← → / A D 转向 · B 自动驾驶 · T 换赛道 · R 重开 · Esc 退出到练习房" + auto;
+    help.innerHTML = "在线练习 · J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · B 自动驾驶 · T 换赛道 · R 重开 · Esc 退出到练习房" + auto;
   } else if (mode === "spectate") {
     help.innerHTML = "AI 锦标赛 · 点击顶部或按 T 选赛道 · 1-7 换视角 · V 切换镜头 · + / - 倍速快进 · R 重开 · Esc 菜单";
   } else if (mode === "vs") {
-    help.innerHTML = "J 油门　K 轻刹　L 重刹/倒车 · ← → / A D 转向 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · R 重开 · Esc 退出到赛道设置" + auto;
+    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · R 重开 · Esc 退出到赛道设置" + auto;
   } else {
-    help.innerHTML = "J 油门　K 轻刹　L 重刹/倒车 · ← → / A D 转向 · V 切换镜头 · B 自动驾驶 · T 选赛道 · R 重开 · Esc 退出到赛道设置" + auto;
+    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · V 切换镜头 · B 自动驾驶 · T 选赛道 · R 重开 · Esc 退出到赛道设置" + auto;
   }
 }
 
