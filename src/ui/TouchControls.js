@@ -81,8 +81,6 @@ export class TouchControls {
     this._cancelZones = [];
     this.root = null;
 
-    this._btnLightDown = false;
-    this._btnHeavyDown = false;
   }
 
   _loadMode() {
@@ -177,8 +175,6 @@ export class TouchControls {
 
   _releaseAll() {
     for (const cancel of this._cancelZones) cancel();
-    this._btnLightDown = false;
-    this._btnHeavyDown = false;
     resetTouchInput();
     this._renderSteer(0, false);
     this._renderPedal("throttle", 0);
@@ -327,80 +323,44 @@ export class TouchControls {
       },
     });
 
-    // ---- 2. 模式 A：拟真线性油门踏板 ----
-    const throttlePedal = root.querySelector("#tcThrottlePedal");
-    const applyThrottle = (clientY) => {
-      const rect = throttlePedal.getBoundingClientRect();
-      const yRatio = 1 - (clientY - rect.top) / Math.max(1, rect.height);
-      const val = Math.max(0, Math.min(1, (yRatio - 0.035) / 0.73));
-      setTouchInput({ throttle: val });
-      this._renderPedal("throttle", val);
+    // 同一根手指由整个右侧控件组跟踪，跨键时按当前位置重新命中。
+    const bindDrive = (selector, render) => {
+      const zone = root.querySelector(selector);
+      const update = (x, y) => render(document.elementFromPoint(x, y), y);
+      this._bindZone(zone, { onStart: update, onMove: update, onEnd: () => render(null) });
     };
-    this._bindZone(throttlePedal, {
-      onStart: (_x, y) => applyThrottle(y),
-      onMove: (_x, y) => applyThrottle(y),
-      onEnd: () => {
-        setTouchInput({ throttle: 0 });
-        this._renderPedal("throttle", 0);
-      },
+
+    const gas = root.querySelector("#tcThrottlePedal");
+    const stop = root.querySelector("#tcBrakePedal");
+    bindDrive("#tcPedalsWrap", (hit, y) => {
+      let throttle = 0, brake = 0;
+      const pedal = hit?.closest(".tc-pedal");
+      if (pedal === gas || pedal === stop) {
+        const rect = pedal.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (rect.bottom - y) / Math.max(1, rect.height)));
+        if (pedal === gas) {
+          throttle = Math.max(0, Math.min(1, (ratio - 0.035) / 0.73));
+        } else {
+          brake = ratio < 0.52
+            ? Math.max(0, (ratio - 0.04) / 0.48) * 0.80
+            : Math.min(1, 0.80 + (ratio - 0.52) * 0.6);
+        }
+      }
+      setTouchInput({ throttle, brake });
+      this._renderPedal("throttle", throttle);
+      this._renderPedal("brake", brake);
     });
 
-    // ---- 3. 模式 A：拟真双段线性刹车踏板 ----
-    const brakePedal = root.querySelector("#tcBrakePedal");
-    const applyBrake = (clientY) => {
-      const rect = brakePedal.getBoundingClientRect();
-      const yRatio = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / Math.max(1, rect.height)));
-      // 让 80% 重刹阈值落在踏板分界线，两段连续。
-      const val = yRatio < 0.52
-        ? Math.max(0, (yRatio - 0.04) / 0.48) * 0.80
-        : Math.min(1, 0.80 + (yRatio - 0.52) * 0.6);
-      setTouchInput({ brake: val });
-      this._renderPedal("brake", val);
-    };
-    this._bindZone(brakePedal, {
-      onStart: (_x, y) => applyBrake(y),
-      onMove: (_x, y) => applyBrake(y),
-      onEnd: () => {
-        setTouchInput({ brake: 0 });
-        this._renderPedal("brake", 0);
-      },
-    });
-
-    // ---- 4. 模式 B：经典按键模式 ----
     const btnGas = root.querySelector("#tcBtnGas");
-    const btnLight = root.querySelector("#tcBtnLightBrake");
-    const btnHeavy = root.querySelector("#tcBtnHeavyBrake");
-
-    this._bindZone(btnGas, {
-      onStart: () => { btnGas.classList.add("active"); setTouchInput({ throttle: 1 }); },
-      onMove: () => {},
-      onEnd: () => { btnGas.classList.remove("active"); setTouchInput({ throttle: 0 }); },
-    });
-    this._bindZone(btnLight, {
-      onStart: () => {
-        btnLight.classList.add("active");
-        this._btnLightDown = true;
-        setTouchInput({ brake: this._btnHeavyDown ? 1 : 0.45 });
-      },
-      onMove: () => {},
-      onEnd: () => {
-        btnLight.classList.remove("active");
-        this._btnLightDown = false;
-        setTouchInput({ brake: this._btnHeavyDown ? 1 : 0 });
-      },
-    });
-    this._bindZone(btnHeavy, {
-      onStart: () => {
-        btnHeavy.classList.add("active");
-        this._btnHeavyDown = true;
-        setTouchInput({ brake: 1 });
-      },
-      onMove: () => {},
-      onEnd: () => {
-        btnHeavy.classList.remove("active");
-        this._btnHeavyDown = false;
-        setTouchInput({ brake: this._btnLightDown ? 0.45 : 0 });
-      },
+    const light = root.querySelector("#tcBtnLightBrake");
+    const heavy = root.querySelector("#tcBtnHeavyBrake");
+    bindDrive("#tcButtonsWrap", hit => {
+      const button = hit?.closest(".tc-btn");
+      for (const el of [btnGas, light, heavy]) el.classList.toggle("active", el === button);
+      setTouchInput({
+        throttle: button === btnGas ? 1 : 0,
+        brake: button === heavy ? 1 : button === light ? 0.45 : 0,
+      });
     });
   }
 

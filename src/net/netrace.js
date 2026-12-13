@@ -131,6 +131,8 @@ const startSync = {
   goAtLocal: 0,      // 本机 perf 时钟上的发车时刻（0 = 未知 / 已发车）
 };
 let pingTimer = 0;
+// HUD 显示最近一次往返时间，发车校时仍使用最小 RTT。
+let latestPing = null;
 
 function startPingLoop() {
   if (pingTimer) return;
@@ -150,6 +152,7 @@ function onPong(msg) {
   if (!Number.isFinite(st) || !Number.isFinite(perf)) return;
   const rtt = now - st;
   if (rtt < 0 || rtt > 3000) return;
+  latestPing = { ms: Math.round(rtt), at: now };
   if (startSync.offPerf == null || rtt <= startSync.rtt || now - startSync.at > 15000) {
     startSync.rtt = rtt;
     startSync.at = now;
@@ -180,6 +183,9 @@ let finishResults = null;
 let lastBumpSoundTime = 0;
 
 export const netrace = {
+  get pingMs() {
+    return latestPing && performance.now() - latestPing.at < 3000 ? latestPing.ms : null;
+  },
   get active() { return active; },
   get cars() { return cars; },
   get results() { return finishResults; },
@@ -1120,6 +1126,7 @@ export function bindNetRaceHandlers() {
   // 换连接（重连 / 服务器重启）：旧偏移直接作废 —— 新进程的 performance.now() 从零开始，
   // 拿旧偏移去排发车时刻会排到几十秒以外。
   const resetClockSync = () => {
+    latestPing = null;
     startSync.offPerf = null;
     startSync.rtt = Infinity;
     startSync.at = 0;

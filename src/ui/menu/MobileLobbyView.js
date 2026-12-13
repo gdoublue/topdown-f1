@@ -170,7 +170,8 @@ export function previewMobileCar(root, carId) {
       check.remove();
     }
     if (on) {
-      el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      // 只移动卡片栏，避免浏览器连同外层菜单一起滚动。
+      dock.scrollTo({ left: el.offsetLeft - (dock.clientWidth - el.offsetWidth) / 2, behavior: "smooth" });
     }
   });
 

@@ -64,6 +64,8 @@ const canvas = document.getElementById("cv");
 const offTrackWarnEl = document.getElementById("offTrackWarn");
 const recoverTrackBtn = document.getElementById("recoverTrackBtn");
 const fpsValueEl = document.getElementById("fpsValue");
+const pingCounter = document.getElementById("pingCounter");
+const pingValue = document.getElementById("pingValue");
 let fpsFrames = 0;
 let fpsWindowStart = 0;
 // 【3D】画布交给 WebGL；分辨率仍由 renderQuality 动态机制控制（后备像素 ≠ CSS 尺寸）
@@ -2077,13 +2079,15 @@ function frame(ts) {
   let dt = rawDt;
   if (dt > 0.05) dt = 0.05;
 
-  // 右下方帧率角标：每 500ms 统计一次，避免逐帧数字抖动
+  // 帧率与联机延迟：每 500ms 统计一次，避免逐帧数字抖动
   if (fpsValueEl) {
     if (!fpsWindowStart) fpsWindowStart = ts;
-    fpsFrames++;
+    else fpsFrames++;
     const fpsSpan = ts - fpsWindowStart;
     if (fpsSpan >= 500) {
       fpsValueEl.textContent = String(Math.round((fpsFrames * 1000) / fpsSpan));
+      pingCounter.hidden = mode !== "onlinerace";
+      if (!pingCounter.hidden) pingValue.textContent = String(netrace.pingMs ?? "--");
       fpsFrames = 0;
       fpsWindowStart = ts;
     }

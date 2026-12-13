@@ -12,11 +12,11 @@ export const FORMULA = chassis({
 });
 export const ROAD_EV = chassis({
   frontX: 1.501, rearX: -1.484, frontZ: 0.800, rearZ: 0.80, frontW: 0.28, rearW: 0.32,
-  lock: 0.42, yawResponse: 23,
+  lock: 32 * Math.PI / 180, yawResponse: 23,
 });
 export const SPORT_EV = chassis({
   frontX: 1.361, rearX: -1.584, frontZ: 0.873, rearZ: 0.852, frontW: 0.28, rearW: 0.32,
-  lock: 0.42, yawResponse: 23,
+  lock: 32 * Math.PI / 180, yawResponse: 23,
 });
 export const TRUCK = chassis({
   frontX: 1.75, rearX: -1.75, frontZ: 0.82, rearZ: 0.84, frontW: 0.34, rearW: 0.36,
@@ -40,7 +40,9 @@ export function brakeLoad(car) {
 // 单轨模型。低速看轴距和机械限位，高速看横向加速度预算。
 function maxCurvature(car, v, grip, omega) {
   const body = chassisFor(car);
-  const lock = body.lock * clamp(Math.sqrt(omega / PHYS.maxOmega), 0.55, 1.12);
+  // 电车的机械限位独立于横摆角速度上限。
+  const lock = body === ROAD_EV || body === SPORT_EV ? body.lock
+    : body.lock * clamp(Math.sqrt(omega / PHYS.maxOmega), 0.55, 1.12);
   const mechanical = Math.tan(lock) / body.wheelbase;
   return v > 0 ? Math.min(mechanical, omega / v, grip / (v * v)) : mechanical;
 }
