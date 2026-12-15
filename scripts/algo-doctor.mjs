@@ -13,7 +13,7 @@ import { AI_CONFIGS } from "../src/game/ai.js";
 import { N } from "../src/track/geometry.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../src/car/physics.js";
 import {
-  DEFAULT_REF, fmtMs, listCars, loadAlgo, normalizeArgs, perfAccelAt, runRace,
+  BUILTIN_ALGOS, DEFAULT_REF, fmtMs, listCars, loadAlgo, normalizeArgs, perfAccelAt, runRace,
 } from "./lib/algo-harness.mjs";
 
 const USAGE = `
@@ -270,7 +270,7 @@ function main() {
   if (opt.list) {
     console.log("赛道：" + TRACKS.map((t) => t.id).join(" / "));
     console.log("赛车：" + listCars().join(" / "));
-    console.log("内置算法：superDriver / geminiDriver / apexHunter / vectorPursuit / classicBaseline / smoothCruiser");
+    console.log("内置算法：" + Object.keys(BUILTIN_ALGOS).join(" / "));
     return;
   }
   if (!opt.algo) { console.log(USAGE); process.exit(1); }

@@ -2086,11 +2086,22 @@ export function applyCarConfig(car, cfg) {
   return car;
 }
 
+// 控制量对象跨帧复用，切换到只写 up/brake 的算法时不能沿用上个算法的模拟踏板。
+const lastDriver = new WeakMap();
+
 // 所有算法调用的唯一入口：这里把 car / otherCars 换成只读视图再交给 driver。
 // 内置算法同样走这条路（它们只写 car._xxx），所以玩家代码与内置代码看到的世界完全一致。
 // this 用空对象：裸调用会让非严格模式函数的 this 变成全局对象（= 把 window 递过去）。
 export function driveAI(car, out, dt, otherCars) {
   // 兜底算法统一为 geminiDriver（AI_CONFIGS 里的所有车都已使用它）
   const driver = car.driver || (AI_CONFIGS.find(c => c.id === car.algorithm)?.driver) || geminiDriver;
+  const previous = lastDriver.get(out);
+  if (previous !== driver) {
+    if (previous) {
+      out.throttle = undefined;
+      out.brakeAnalog = 0;
+    }
+    lastDriver.set(out, driver);
+  }
   driver.call(DRIVER_THIS, driverCarView(car), out, dt, driverCarsView(otherCars));
 }

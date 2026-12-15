@@ -33,11 +33,9 @@ import vm from "node:vm";
 
 import { createCar, stepCar, resolveCarCollisions, finishedCarInput, getCarDistance, CAR_LENGTH } from "../src/car/physics.js";
 import {
-  AI_CONFIGS, buildGridSlots, applyCarConfig, createAIInput, lineX, lineY,
-  superDriver, driveApexHunter, driveVectorPursuit, driveClassicBaseline, driveSmoothCruiser,
+  AI_CONFIGS, buildGridSlots, rosterForPlayer, secondSeatConfig, applyCarConfig, createAIInput, lineX, lineY,
 } from "../src/game/ai.js";
-import { geminiDriver } from "../src/game/geminiDriver.js";
-import { zenithDriver } from "../src/game/zenithDriver.js";
+import { BUILTIN_ALGOS } from "./lib/algo-harness.mjs";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../src/game/race.js";
 import { switchTrack, N, pts, nor, hw, curvS, currentTrackId } from "../src/track/geometry.js";
 import { TRACKS, getTrack } from "../src/track/tracks.js";
@@ -62,15 +60,14 @@ const USAGE = `
 算法（可重复，缺省 = superDriver）：
   --algo=<文件.js>      玩家算法源码（需定义 driver 函数），也可写 别名=路径
   --algo=-              从 stdin 读取源码
-  --algo=superDriver    内置算法：zenithDriver / superDriver / geminiDriver /
-                        apexHunter / vectorPursuit / classicBaseline / smoothCruiser
+  --algo=astraDriver    内置算法：${Object.keys(BUILTIN_ALGOS).join(" / ")}
 
 选项：
   --track=<id|all>      赛道，缺省 shanghai；all = 全部赛道（默认每站 1 圈更省时）
   --car=<id|all>        赛车，缺省 all = 全部赛车各跑一场
   --laps=<n>            圈数，缺省 3（--track=all 且未显式指定时为 1）
-  --mode=solo|vs|duel   solo=单车计时（缺省）；vs=整场对局（其余车用内置 AI）；
-                        duel=同款车 1v1（你的算法 vs 该车内置算法）
+  --mode=<模式>         solo=单车计时（缺省），vs=每款车一台，duel=同款车 1v1
+                        teams=游戏对战阵容（每队两车，玩家坐二号车）
   --dt=<秒>             物理步长，缺省 1/60（0.0333 可模拟 30fps 低端机）
   --jitter              步长抖动 ±40%（模拟真实帧率波动）
   --seed=<n>            随机种子，缺省 1（同一 seed 结果可复现）
@@ -120,7 +117,7 @@ function parseArgs(argv) {
     else if (k === "baseline") o.baseline = v;
     else throw new Error(`未知参数：--${k}（--help 看用法）`);
   }
-  if (!["solo", "vs", "duel"].includes(o.mode)) throw new Error("--mode 只能是 solo / vs / duel");
+  if (!["solo", "vs", "duel", "teams"].includes(o.mode)) throw new Error("--mode 只能是 solo / vs / duel / teams");
   if (!o.laps) o.laps = o.tracks === "all" ? 1 : 3;
   return o;
 }
@@ -162,16 +159,6 @@ function apiValues(copy = true) {
 }
 
 /* ============================ 4. 算法加载 ============================ */
-
-const BUILTIN_ALGOS = {
-  zenithDriver,
-  superDriver,
-  geminiDriver,
-  apexHunter: driveApexHunter,
-  vectorPursuit: driveVectorPursuit,
-  classicBaseline: driveClassicBaseline,
-  smoothCruiser: driveSmoothCruiser,
-};
 
 function makeSandboxConsole(logs, verbose, label) {
   const push = (level) => (...args) => {
@@ -383,10 +370,13 @@ function runRace(job) {
     meIdx = pushCar(carCfg, 0, true);
     pushCar(carCfg, 1, false);        // 对手 = 该车内置算法
   } else {
-    const grid = buildGridSlots(AI_CONFIGS, randomGrid);
-    for (let i = 0; i < AI_CONFIGS.length; i++) {
-      const isMine = AI_CONFIGS[i].id === carCfg.id;
-      const idx = pushCar(AI_CONFIGS[i], grid[i], isMine);
+    const roster = mode === "teams"
+      ? rosterForPlayer(AI_CONFIGS, carCfg.id).flatMap(cfg => [{ ...cfg, seat: 1 }, secondSeatConfig(cfg)])
+      : AI_CONFIGS;
+    const grid = buildGridSlots(roster, randomGrid);
+    for (let i = 0; i < roster.length; i++) {
+      const isMine = roster[i].id === carCfg.id && (mode !== "teams" || i % 2 === 1);
+      const idx = pushCar(roster[i], grid[i], isMine);
       if (isMine) meIdx = idx;
     }
   }
@@ -406,6 +396,7 @@ function runRace(job) {
   const sandboxHits = new Map();      // 引擎沙箱拦截的越权写入（加固模式）
   const touchState = new Map();       // 当前处于接触状态的车辆对（用于去重计数）
   let contacts = 0;                   // 与自己有关的接触事件数
+  let collisionLoss = 0;              // 自车因碰撞累计损失的速度（m/s）
   let rearEnds = 0;                   // 其中「我撞他」的追尾次数
   let minLeadGap = Infinity;          // 全场最近一次「同车道正前方净空」（米）
   let dead = false;
@@ -421,7 +412,7 @@ function runRace(job) {
   };
 
   while (simMs < maxMs) {
-    const stepDt = jitter ? dt * (0.6 + Math.random() * 0.8) : dt;
+    const stepDt = jitter ? dt * (0.6 + job.jitterRandom() * 0.8) : dt;
     simMs += stepDt * 1000;
     steps++;
 
@@ -519,7 +510,9 @@ function runRace(job) {
       }
     }
 
+    const beforeContact = meCar.speed;
     resolveCarCollisions(cars);
+    collisionLoss += Math.max(0, beforeContact - meCar.speed);
 
     // 接触统计：只统计「与自己有关」的接触事件（进入接触的那一帧算 1 次，脱离时清零）
     if (cars.length > 1) {
@@ -576,6 +569,7 @@ function runRace(job) {
     const st = stats[i];
     return {
       isMine: i === meIdx,
+      gridPos: car.gridPos,
       carId: car.id,
       carName: car.shortName,
       finished: !!car.finished,
@@ -585,7 +579,7 @@ function runRace(job) {
       topSpeedKmh: Math.round(st.top * 10) / 10,
       grassPct: st.frames ? Math.round((st.grass / st.frames) * 1000) / 10 : 0,
       raceDist: Math.round(car.raceDist || 0),
-      driver: car.driver === algo.fn ? algo.name : "内置",
+      driver: i === meIdx ? algo.name : "内置",
     };
   });
 
@@ -627,6 +621,7 @@ function runRace(job) {
     violations: violationCount,
     violationSamples,
     contacts,
+    collisionLoss: Math.round(collisionLoss * 100) / 100,
     rearEnds,
     minLeadGap: isFinite(minLeadGap) ? Math.round(minLeadGap * 100) / 100 : null,
     errors,
@@ -705,6 +700,9 @@ function printTable(results, baseline) {
       + `${pad(laps || "—", 28)}│ ${pad(avg == null ? "—" : avg + " km/h", 10)}│ ${pad(me.topSpeedKmh + " km/h", 10)}│ `
       + `${pad(me.grassPct + "%", 6)}│ ${flag}${delta}`
     );
+    if (r.mode === "teams") {
+      console.log(`${pad("", 17)}└ ${r.trackName} · 发车 P${me.gridPos + 1} → P${me.rank}/${r.rows.length} · 碰撞累计掉速 ${r.collisionLoss} m/s`);
+    }
     if (r.rows.length > 1) {
       const others = r.rows.filter((x) => !x.isMine)
         .map((x) => `P${x.rank} ${x.carName}(${x.driver}) ${x.finished ? fmtMs(x.totalMs) : "DNF"}`).join(" · ");
@@ -794,10 +792,13 @@ function main() {
           switchTrack(trackId);
           const fn = compileForRun(algo, opt);
           if (algo.logs) algo.logs.length = 0;   // 只保留本场的 console 输出
+          // 同一 seed 下双车阵容逐场重置发车顺序，帧抖动独立于扬尘、完赛巡航等随机数。
+          if (opt.mode === "teams") Math.random = mulberry32(opt.seed);
           const job = {
             trackId, carCfg: cfg, mode: opt.mode,
             algo: { name: algo.name, fn, logs: algo.logs },
             laps: opt.laps, dt: opt.dt, jitter: opt.jitter,
+            jitterRandom: opt.mode === "teams" ? mulberry32(opt.seed ^ 0x51ced) : Math.random,
             randomGrid: opt.randomGrid, maxSeconds: opt.maxSeconds,
             harden: opt.strict, ignoreErrors: opt.ignoreErrors,
             verbose: opt.verbose,

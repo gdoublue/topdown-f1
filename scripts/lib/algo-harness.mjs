@@ -13,30 +13,22 @@ import vm from "node:vm";
 import { createCar, stepCar, resolveCarCollisions, finishedCarInput } from "../../src/car/physics.js";
 import {
   AI_CONFIGS, applyCarConfig, createAIInput, buildGridSlots, driveAI,
-  superDriver, driveApexHunter, driveVectorPursuit, driveClassicBaseline, driveSmoothCruiser,
 } from "../../src/game/ai.js";
-import { geminiDriver } from "../../src/game/geminiDriver.js";
-import { zenithDriver } from "../../src/game/zenithDriver.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../../src/game/race.js";
 import { switchTrack } from "../../src/track/geometry.js";
 import { PHYS, setRaceLaps } from "../../src/config.js";
 import {
-  autopilotFactoryCode, createAutopilotApiValues, API_PARAMS, DRIVER_PARAMS,
+  autopilotFactoryCode, createAutopilotApiValues, API_PARAMS, DRIVER_PARAMS, BUILTIN_DRIVERS,
 } from "../../src/ui/autopilot.js";
 import { driverCarView, driverCarsView, drainDriverViolations, DRIVER_THIS } from "../../src/game/driverSandbox.js";
 
 const FX = { addSkid() {}, addDust() {}, clearEffects() {} };
 const NO_DRIVER_MSG = "没有找到 driver(car, out, dt, otherCars) 函数（函数名必须是 driver）";
 
-export const BUILTIN_ALGOS = {
-  zenithDriver,
-  superDriver,
-  geminiDriver,
-  apexHunter: driveApexHunter,
-  vectorPursuit: driveVectorPursuit,
-  classicBaseline: driveClassicBaseline,
-  smoothCruiser: driveSmoothCruiser,
-};
+// 台架、体检和矩阵验收与玩家下拉框使用同一份算法注册表。
+export const BUILTIN_ALGOS = Object.fromEntries(
+  Object.entries(BUILTIN_DRIVERS).map(([id, driver]) => [id, driver.fn])
+);
 
 export const DEFAULT_REF = "geminiDriver";
 

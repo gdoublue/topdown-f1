@@ -117,6 +117,7 @@ function rowRefs(row) {
     rank: row.querySelector(".standing-rank"),
     bar: row.querySelector(".standing-color-bar"),
     name: row.querySelector(".standing-name"),
+    brand: row.querySelector(".standing-brand"),
     seat: row.querySelector(".standing-seat"),
     code: row.querySelector(".standing-code"),
     you: row.querySelector(".standing-you-tag"),
@@ -267,6 +268,7 @@ function ensureStandingRows(count) {
         <div class="standing-main">
           <div class="standing-top">
             <span class="standing-name">DRIVER</span>
+            <span class="standing-brand">CAR</span>
             <span class="standing-seat"></span>
             <span class="standing-code"></span>
             <span class="standing-you-tag">YOU</span>
@@ -369,6 +371,8 @@ export function updateAIHUD(cars, focusIndex, onSelectCar) {
     const model = carModelLabel(c);
     setText(r.name, name);
     setAttr(r.name, "title", `${name} · ${model}`);
+    setText(r.brand, model);
+    setAttr(r.brand, "title", `${model} · ${name}`);
     // 一号车 / 二号车标：vs 模式同队双车一眼分清主将与队友（观战/在线单车参赛时 seat = 0，不显示）
     const seatText = c.seat === 1 ? "1号" : c.seat === 2 ? "2号" : "";
     setText(r.seat, seatText);

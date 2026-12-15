@@ -967,7 +967,8 @@
     padding: 14px 16px;
   }
 
-  /* 手机横屏结算：紧凑 5 列（名次 / 色条 / 车手 / 总用时 / 最快圈），隐藏车型与差距，杜绝横向溢出 */
+  /* 手机横屏结算：紧凑 5 列（名次 / 色条 / 赛车品牌·车型 / 总用时 / 最快圈），
+     优先展示赛车品牌，隐藏车手名与差距，杜绝横向溢出 */
   .qq-results-card .qq-subpage-header { padding: 0 0 6px !important; }
   .qq-results-card .track-modal-desc { display: block !important; margin: 2px 0 4px; font-size: 11px; }
   .qq-results-card .results-table { margin: 4px 0 8px; gap: 2px; }
@@ -977,8 +978,21 @@
     padding: 5px 8px !important;
     font-size: 11px !important;
   }
-  .qq-results-card .result-row > :nth-child(4),
+  .qq-results-card .result-row > :nth-child(3),
   .qq-results-card .result-row > :nth-child(7) { display: none !important; }
+  .qq-results-card .rr-car {
+    font-size: 11.5px;
+    font-weight: 800;
+    color: #f1f5f9;
+    letter-spacing: 0.01em;
+  }
+  .qq-results-card .result-row.player .rr-car::after {
+    content: " YOU";
+    color: #38bdf8;
+    font-size: 8.5px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+  }
   .qq-results-card .rr-rank { font-size: 14px; }
   .qq-results-card .rr-color { height: 18px; }
   .qq-results-card .results-upload { margin: 0 0 6px; font-size: 10.5px; }

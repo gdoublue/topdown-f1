@@ -25,7 +25,7 @@ function driver(car, out, dt, otherCars) {
 
 **函数名不需要、也不应该叫 superDriver** —— 内置算法默认也是用 `const driver = ...` 绑定的；名字写错会在编辑器下方直接报错「没有找到 driver(...)」，不会静默回退。
 
-想复用内置算法（例如只改一点点），可以在自己的 `driver` 里调用 `superDriver(car, out, dt, otherCars)`，然后再按需要覆盖 `out` 的字段。
+方程式混战可以在「驾驶算法」里选 **astraDriver**，也可以在自定义 `driver` 中调用 `astraDriver(car, out, dt, otherCars)`。请传入完整的 `otherCars`，让算法看到前车和并排车辆。覆盖踏板时记得同步更新 `out.throttle` 与 `out.brakeAnalog`，这两个模拟量的范围都是 0 到 1。
 
 ### 四个参数速查
 
@@ -303,13 +303,15 @@ if (geo.gapFrontRear < 0 && geo.gapLateral < 0) { /* 已经贴上，赶紧减速
 | `getApexReleaseCap(perf)` | 内置 geminiDriver 在用的「过弯心即释放」弯速表：**非对称窗口 −2m ~ +10.5m**、孤立弯出弯允许外抛走线（等效曲率 ×0.86）、抓地利用率 96.5%。出弯约 10m 就解除限速，比上面那张表更快。 |
 | `evaluateTrafficAndOvertake(car, otherCars, ti, dt)` | 内置跟车 / 超车决策。返回 `{ targetX, targetY, shouldSlow, speedCap, steerBias, emergencyBrake, isOvertaking }`。 |
 | `getCarDistance(a, b)` | 返回 `{ sLon, dLat, gapFrontRear, gapLateral, distCenter }`。sLon > 0 表示 b 在 a 前方；gap 为净空隙（负值 = 包围盒重叠）。 |
-| `superDriver(car, out, dt, otherCars)` | 游戏内置的完整算法（三点前瞻 + `getSuperCornerCap` 弯速表 + 时间最优闭环刹车 + 超车状态机），也是自动驾驶的默认源码。可以直接调用，或者先调用它再覆盖个别 `out` 字段。 |
+| `astraDriver(car, out, dt, otherCars)` | 方程式混战算法。预先计算赛车线和弯速，混战中预测未来约 1.26 秒的车距与赛道边界，联合选择超车方向和制动力。电车与越野车沿用 `superDriver`。 |
+| `zenithDriver(car, out, dt, otherCars)` | 默认驾驶算法，按等弧长网格规划速度和转向。 |
+| `superDriver(car, out, dt, otherCars)` | 三点前瞻、`getSuperCornerCap` 弯速表、闭环刹车与超车状态机。编辑器可直接载入它的调用模板。 |
 
 **两张弯速表怎么选：** `getSuperCornerCap` 用前后各 30m 的对称窗口，弯后 30m 内仍会被弯心限速压着，偏保守；`getApexReleaseCap` 是 geminiDriver 在用的非对称窗口（只看身后 2m、身前 10.5m），过弯心约 10m 后就允许加速，且识别到孤立弯时会按外抛走线把等效曲率打 0.86 折，出弯更快。想追极限用后者，想稳一点用前者。两个函数都按 `perf` + 当前赛道做缓存，每帧调用没有额外开销。
 
 ### 6.1 getApexReleaseCap(perf) 是什么 {#apexcap}
 
-它不是 car 或 out 上的字段，也不是参数，而是系统注入到你算法作用域里的一个**查询函数**：传入一份车辆性能配置，返回这辆车在当前赛道上**每个采样点的极限过弯速度表**。内置算法里只有 `geminiDriver` 查这张表；`superDriver`（自动驾驶默认算法）用的是上面那张对称窗口的 `getSuperCornerCap`，两张表不能混用。
+这是系统注入到算法作用域里的**查询函数**。传入车辆性能配置，返回这辆车在当前赛道上**每个采样点的极限过弯速度表**。`geminiDriver` 使用这张表，`superDriver` 使用上面那张对称窗口的 `getSuperCornerCap`。
 
 ```js
 const cap = getApexReleaseCap(car.perf);   // Float32Array，长度 = N，单位 m/s（×3.6 = km/h）
@@ -328,7 +330,7 @@ if (Math.abs(car.speed) > vLimit) out.brake = 1;
 | 出弯表现 | 过弯心后仍被弯心限速压约 30m，保守 | 过弯心约 10m 后即解除限速，可提前加油 |
 | 孤立弯出弯 | 无额外处理 | 判定为非连续弯，等效曲率 ×0.86（外抛走线放大半径） |
 | 抓地利用率 | 96% | **96.5%**（更贴近极限） |
-| 使用方 | `superDriver`（自动驾驶默认算法） | `geminiDriver`（阿斯顿 AMR24 / 小米 SU7 Ultra / Ai Motor 在用） |
+| 使用方 | `superDriver` | `geminiDriver`（阿斯顿 AMR24 / 小米 SU7 Ultra / Ai Motor 在用） |
 
 每点的值 = `min(沥青极速, √(A_LAT × R), maxOmega / k)`，其中 `k` 是该点附近窗口内的最大曲率，`R = 1/k`，`A_LAT = latGrip × min(1, 0.965 × cornerGripMult)`。连续 S 弯不做 0.86 折损。
 

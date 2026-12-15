@@ -526,7 +526,7 @@ body.is-mobile textarea {
     display: flex !important;
     right: var(--safe-r) !important;
     top: calc(var(--safe-t) + 62px) !important;
-    width: 196px !important;
+    width: min(224px, calc(100vw - var(--safe-r) - var(--safe-l))) !important;
     max-height: min(214px, calc(100dvh - var(--safe-t) - var(--safe-b) - 74px)) !important;
     z-index: 60 !important;
     border-radius: 10px !important;
@@ -563,8 +563,19 @@ body.is-mobile textarea {
   body.ai-mode.mobile-standings-open .standing-color-bar {
     min-height: 18px !important;
   }
+  /* 手机排位抽屉：主显示位改为赛车品牌/车型，隐藏车手名与多余副信息 */
   body.ai-mode.mobile-standings-open .standing-name {
+    display: none !important;
+  }
+  body.ai-mode.mobile-standings-open .standing-brand {
+    display: inline-block !important;
     font-size: 11px !important;
+    font-weight: 800;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    letter-spacing: 0.02em;
   }
   body.ai-mode.mobile-standings-open .standing-gap {
     font-size: 9.5px !important;
@@ -572,6 +583,7 @@ body.is-mobile textarea {
   body.ai-mode.mobile-standings-open .standing-bottom,
   body.ai-mode.mobile-standings-open .standing-code,
   body.ai-mode.mobile-standings-open .standing-seat,
+  body.ai-mode.mobile-standings-open .standing-cam-tag,
   body.ai-mode.mobile-standings-open #standingsPanel .timing-legend {
     display: none !important;
   }

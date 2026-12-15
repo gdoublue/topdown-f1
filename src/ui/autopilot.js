@@ -15,6 +15,7 @@ import {
 } from "../game/ai.js";
 import { getApexReleaseCap, geminiDriver } from "../game/geminiDriver.js";
 import { zenithDriver } from "../game/zenithDriver.js";
+import { astraDriver } from "../game/astraDriver.js";
 import { PHYS, effectiveLaps } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
@@ -37,6 +38,20 @@ export const BUILTIN_DRIVERS = {
       "// 可在下方按需微调控制量：",
       "const driver = (car, out, dt, otherCars) => {",
       "  zenithDriver(car, out, dt, otherCars);",
+      "};"
+    ].join("\n")
+  },
+  astraDriver: {
+    id: "astraDriver",
+    name: "astraDriver",
+    label: "🌠 astraDriver (内置·方程式混战)",
+    badge: "混战推荐",
+    desc: "为方程式赛车优化。预测邻车走向，提前选择超车空间，并排入弯时留出车宽，脱离车群后回到快速赛车线。",
+    fn: astraDriver,
+    template: [
+      "// 内置 astraDriver 混战算法",
+      "const driver = (car, out, dt, otherCars) => {",
+      "  astraDriver(car, out, dt, otherCars);",
       "};"
     ].join("\n")
   },
@@ -176,7 +191,7 @@ export const API_PARAMS = [
   "clamp", "wrapAngle", "getSuperCornerCap", "evaluateTrafficAndOvertake",
   "CAR_LENGTH", "CAR_WIDTH", "getCarDistance", "superDriver", "zenithDriver", "track",
   "getApexReleaseCap", "geminiDriver", "driveApexHunter", "driveVectorPursuit",
-  "driveClassicBaseline", "driveSmoothCruiser"
+  "driveClassicBaseline", "driveSmoothCruiser", "astraDriver"
 ];
 
 Object.freeze(TRACK_API);
@@ -220,6 +235,7 @@ export function createAutopilotApiValues(copy = true) {
     driveVectorPursuit,
     driveClassicBaseline,
     driveSmoothCruiser,
+    astraDriver,
   ];
   for (let i = 0; i < BLOCKED_GLOBALS.length; i++) values.push(undefined);
   return values;

@@ -93,7 +93,8 @@ body.ai-mode #speedo {
   background: linear-gradient(90deg, rgba(225, 6, 0, 0.18), rgba(53, 214, 255, 0.13));
 }
 .standing-row.out { opacity: .48; }
-.standing-row.out .standing-name { text-decoration: line-through; }
+.standing-row.out .standing-name,
+.standing-row.out .standing-brand { text-decoration: line-through; }
 
 .standing-rank {
   align-self: center;
@@ -134,6 +135,17 @@ body.ai-mode #speedo {
 }
 .standing-name {
   font-size: 12px;
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: 0.02em;
+}
+/* 手机端排位抽屉主显示位：赛车品牌/车型（桌面端隐藏，仍显示车手名） */
+.standing-brand {
+  display: none;
+  font-size: 11px;
   font-weight: 800;
   color: #fff;
   white-space: nowrap;

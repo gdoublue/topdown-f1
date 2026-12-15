@@ -112,7 +112,8 @@ function driver(car, out, dt) {
 | 全车对比（新车/算法适配） | `--algo=my.js --track=monza --car=all` |
 | 全赛道（默认每站 1 圈） | `--algo=my.js --track=all --car=apex-hunter --laps=1` |
 | 多算法同场对比 | `--algo=my.js --algo=superDriver --algo=geminiDriver` |
-| 缠斗（整场对局，其余车用内置 AI） | `--mode=vs` |
+| 与游戏对战 AI 一致的双车阵容 | `--mode=teams --random-grid --seed=17` |
+| 每款车型各一台 | `--mode=vs` |
 | 只比算法（同款车 1v1） | `--mode=duel --car=apex-hunter` |
 | 模拟 30fps 低端机 / 帧率抖动 | `--dt=0.0333` / `--jitter` |
 | 复现某次结果 | `--seed=7 --dt=0.016666` |
@@ -122,7 +123,17 @@ function driver(car, out, dt) {
 | 从 stdin 读源码 | `Get-Content my.js -Raw \| node scripts/autopilot-bench.mjs --algo=-` |
 | 复现"加固前"的越权行为（只审计） | `--raw` |
 
-内置算法名：`superDriver`、`geminiDriver`、`apexHunter`、`vectorPursuit`、`classicBaseline`、`smoothCruiser`。
+用 `--list` 查看与游戏同步的内置算法名。
+
+### 方程式混战对比
+
+```powershell
+node scripts/autopilot-bench.mjs --mode=teams --random-grid --seed=17 --algo=astraDriver --algo=zenithDriver --track=all --car=apex-hunter,vector-pursuit,classic-baseline,mercedes-w15,AiMotor --laps=2 --json=accept-teams.json
+```
+
+`teams` 复用游戏的选车过滤与二号车配置。上述五款车各跑一场，场上共十台车，玩家开本队二号车。台架每场用相同的种子重新排列发车位，并独立生成帧间隔抖动，便于比较不同算法。换 `--seed` 可以覆盖不同的发车位置。直线赛仅跑单程。
+
+JSON 中的 `me.gridPos` 从 0 开始，`me.rank` 从 1 开始。`collisionLoss` 是碰撞结算时自车每次损失的速度之和，单位为 m/s。它不包含主动刹车造成的降速。
 
 ---
 
@@ -142,7 +153,7 @@ function driver(car, out, dt) {
 | 违规/异常 | `⚠N` = N 类越权写入（引擎已拦截，明细在下面）；`✗N` = 异常次数；正常应为 `0 / 0` |
 | Δ | 只有 `--baseline` 时出现：相对基线的**最快圈差值**，负数 = 变快 |
 
-### 交通指标（`--mode=vs` / `--mode=duel` 时才有意义）
+### 交通指标（`--mode=teams` / `--mode=vs` / `--mode=duel`）
 
 表格下面会多出两行，是**防追尾**的直接指标：
 
@@ -168,7 +179,7 @@ function driver(car, out, dt) {
 
 其他提示：
 
-- `同场：P2 红牛 #1(内置) 1:15.217` 只有 `--mode=vs/duel` 才有。
+- `同场：P2 红牛 #1(内置) 1:15.217` 只在多车模式显示。
 - `⚠ 3 类越权写入（引擎已拦截）：car.x 被引擎拦截 · 共 21600 次…` → 把那些字段改成 `car._xxx`，
   否则**成绩虽然是干净的，但你在游戏里也是同样的写法**（写入会一直被丢弃）。
 - 末尾 `合计 N 场 · 仿真 Xs · 实际耗时 Yms（Z× 实时）`：`Z` 是引擎仿真速度；
@@ -300,6 +311,7 @@ npm run algo:bench -- --algo=superDriver --track=all --car=all --laps=1 --baseli
 | `evaluateTrafficAndOvertake(car, otherCars, ti, dt)` | 跟车/超车决策（有状态，每帧只调一次） |
 | `getCarDistance(a, b)` | `{ sLon, dLat, gapFrontRear, gapLateral, distCenter }` |
 | `superDriver(car, out, dt, otherCars)` | 内置完整算法，可先调用再覆盖个别字段 |
+| `astraDriver(car, out, dt, otherCars)` | 方程式混战算法，会写入模拟油门与刹车 |
 | `track.idxAt(米)` / `track.isLinear` / `track.length` / `track.kerbFlag[i]` … | 赛道元信息（实时读取） |
 | `CAR_LENGTH` / `CAR_WIDTH` | 车身包围盒 5.6m × 2.0m |
 
@@ -313,7 +325,7 @@ npm run algo:bench -- --algo=superDriver --track=all --car=all --laps=1 --baseli
 | `--track=<id\|all>` | 缺省 `shanghai`；`all` = 全部赛道（未显式给 `--laps` 时每站 1 圈） |
 | `--car=<id\|all>` | 缺省 `all` = 全部赛车各跑一场 |
 | `--laps=<n>` | 缺省 3 |
-| `--mode=solo\|vs\|duel` | 缺省 `solo` |
+| `--mode=solo\|teams\|vs\|duel` | 缺省 `solo` |
 | `--dt=<秒>` | 缺省 `1/60`；`0.0333` 模拟 30fps |
 | `--jitter` | 步长 ±40% 抖动 |
 | `--seed=<n>` | 缺省 1；控制发车位、巡航速度与算法里的 `Math.random` |

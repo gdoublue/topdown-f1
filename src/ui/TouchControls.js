@@ -504,8 +504,17 @@ export class TouchControls {
       // 浏览器后台会自动退出全屏；回来先同步布局，下一次触摸由 relockOnGesture 恢复全屏横屏
       setTimeout(syncOrientation, 120);
     });
-    document.addEventListener("fullscreenchange", syncOrientation);
-    document.addEventListener("webkitfullscreenchange", syncOrientation);
+    // 系统默认返回键 / 返回手势：浏览器会先强制退出全屏（网页收不到该按键，无法拦截），
+    // 退出全屏瞬间立刻尝试补回全屏+横屏锁；若浏览器要求用户手势，则下一次触摸由 relockOnGesture 兜底。
+    const onFullscreenChange = () => {
+      syncOrientation();
+      const inFullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+      if (!inFullscreen && this._landscapeOptIn && document.visibilityState === "visible") {
+        this._relockLandscape();
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 
     window.addEventListener("resize", syncOrientation);
     window.addEventListener("orientationchange", () => setTimeout(syncOrientation, 120));
