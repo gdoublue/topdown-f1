@@ -1,6 +1,6 @@
 // 自动驾驶（玩家算法接管自己的车）：单人 / 对战 AI / 在线练习 / 在线房间通用。
 //
-// 默认算法：内置 superDriver（最速 F1 出弯，开箱即用，无需显示复杂长代码）。
+// 默认算法：内置 zenithDriver（玩家默认最速算法，开箱即用，无需显示复杂长代码）。
 // 支持在下拉框中自由切换多种内置算法，支持直接导入 / 导出算法代码文件。
 // 仅在选择“自定义手写算法”时才展示完整代码编辑器供自由编写。
 import {
@@ -14,6 +14,7 @@ import {
   driveApexHunter, driveVectorPursuit, driveClassicBaseline, driveSmoothCruiser
 } from "../game/ai.js";
 import { getApexReleaseCap, geminiDriver } from "../game/geminiDriver.js";
+import { zenithDriver } from "../game/zenithDriver.js";
 import { PHYS, effectiveLaps } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
@@ -24,10 +25,25 @@ const SRC_KEY = "gp_autopilot_src";
 
 // 内置算法元数据表
 export const BUILTIN_DRIVERS = {
+  zenithDriver: {
+    id: "zenithDriver",
+    name: "zenithDriver",
+    label: "🏆 zenithDriver (内置·默认最速 / 等弧长精确规划)",
+    badge: "默认推荐",
+    desc: "全新一代默认算法：等弧长赛道网格 + 摩擦圆弯速表 + 连续模拟量刹车/油门 + 曲率自适应纯追踪，全赛道稳定快于 superDriver。",
+    fn: zenithDriver,
+    template: [
+      "// 内置 zenithDriver 算法直接调用（默认推荐）",
+      "// 可在下方按需微调控制量：",
+      "const driver = (car, out, dt, otherCars) => {",
+      "  zenithDriver(car, out, dt, otherCars);",
+      "};"
+    ].join("\n")
+  },
   superDriver: {
     id: "superDriver",
     name: "superDriver",
-    label: "⚡ superDriver (内置·推荐极速 / F1出弯最强)",
+    label: "⚡ superDriver (内置·F1出弯极速)",
     badge: "推荐最速",
     desc: "2026 最新优化成果：平滑赛车线 + 紧凑不对称弯心释放（Apex-Release）+ 3D 坡度下压力补偿，出弯全油门早开，全赛道速度王者且 0 草地率违规。",
     fn: superDriver,
@@ -158,7 +174,7 @@ const TRACK_API = {
 export const API_PARAMS = [
   "N", "pts", "nor", "hw", "curvS", "grade", "lineX", "lineY", "DS", "PHYS",
   "clamp", "wrapAngle", "getSuperCornerCap", "evaluateTrafficAndOvertake",
-  "CAR_LENGTH", "CAR_WIDTH", "getCarDistance", "superDriver", "track",
+  "CAR_LENGTH", "CAR_WIDTH", "getCarDistance", "superDriver", "zenithDriver", "track",
   "getApexReleaseCap", "geminiDriver", "driveApexHunter", "driveVectorPursuit",
   "driveClassicBaseline", "driveSmoothCruiser"
 ];
@@ -196,6 +212,7 @@ export function createAutopilotApiValues(copy = true) {
     CAR_WIDTH,
     getCarDistance,
     superDriver,
+    zenithDriver,
     TRACK_API,
     getApexReleaseCap,
     geminiDriver,
@@ -234,7 +251,7 @@ export function compileAutopilotSource(src) {
 
 // 核心状态
 let enabled = false;
-let selectedAlgo = "superDriver";          // 默认内置 superDriver，可选 "geminiDriver" / ... / "custom"
+let selectedAlgo = "zenithDriver";         // 默认内置 zenithDriver（玩家默认最速），可选 superDriver / geminiDriver / ... / "custom"
 let source = DEFAULT_CUSTOM_SOURCE;
 let compiled = null;                      // 自定义代码编译结果
 let lastGood = null;                      // 上一次成功的自定义算法
@@ -469,10 +486,16 @@ export function initAutopilot() {
   try {
     enabled = localStorage.getItem(ON_KEY) === "1";
     const savedAlgo = localStorage.getItem(ALGO_KEY);
+    const migrated = localStorage.getItem("gp_autopilot_default_v2") === "1";
     if (savedAlgo && (savedAlgo in BUILTIN_DRIVERS || savedAlgo === "custom")) {
-      selectedAlgo = savedAlgo;
+      // 旧版本默认的 superDriver 自动平滑迁移到新的默认算法 zenithDriver（只迁移一次）
+      selectedAlgo = (savedAlgo === "superDriver" && !migrated) ? "zenithDriver" : savedAlgo;
     } else {
-      selectedAlgo = "superDriver";
+      selectedAlgo = "zenithDriver";
+    }
+    if (!migrated) {
+      localStorage.setItem("gp_autopilot_default_v2", "1");
+      localStorage.setItem(ALGO_KEY, selectedAlgo);
     }
 
     const savedSrc = localStorage.getItem(SRC_KEY);

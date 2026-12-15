@@ -16,6 +16,7 @@ import {
   superDriver, driveApexHunter, driveVectorPursuit, driveClassicBaseline, driveSmoothCruiser,
 } from "../../src/game/ai.js";
 import { geminiDriver } from "../../src/game/geminiDriver.js";
+import { zenithDriver } from "../../src/game/zenithDriver.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../../src/game/race.js";
 import { switchTrack } from "../../src/track/geometry.js";
 import { PHYS, setRaceLaps } from "../../src/config.js";
@@ -28,6 +29,7 @@ const FX = { addSkid() {}, addDust() {}, clearEffects() {} };
 const NO_DRIVER_MSG = "没有找到 driver(car, out, dt, otherCars) 函数（函数名必须是 driver）";
 
 export const BUILTIN_ALGOS = {
+  zenithDriver,
   superDriver,
   geminiDriver,
   apexHunter: driveApexHunter,

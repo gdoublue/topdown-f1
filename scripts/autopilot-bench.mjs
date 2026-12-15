@@ -37,6 +37,7 @@ import {
   superDriver, driveApexHunter, driveVectorPursuit, driveClassicBaseline, driveSmoothCruiser,
 } from "../src/game/ai.js";
 import { geminiDriver } from "../src/game/geminiDriver.js";
+import { zenithDriver } from "../src/game/zenithDriver.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../src/game/race.js";
 import { switchTrack, N, pts, nor, hw, curvS, currentTrackId } from "../src/track/geometry.js";
 import { TRACKS, getTrack } from "../src/track/tracks.js";
@@ -61,8 +62,8 @@ const USAGE = `
 算法（可重复，缺省 = superDriver）：
   --algo=<文件.js>      玩家算法源码（需定义 driver 函数），也可写 别名=路径
   --algo=-              从 stdin 读取源码
-  --algo=superDriver    内置算法：superDriver / geminiDriver / apexHunter /
-                        vectorPursuit / classicBaseline / smoothCruiser
+  --algo=superDriver    内置算法：zenithDriver / superDriver / geminiDriver /
+                        apexHunter / vectorPursuit / classicBaseline / smoothCruiser
 
 选项：
   --track=<id|all>      赛道，缺省 shanghai；all = 全部赛道（默认每站 1 圈更省时）
@@ -163,6 +164,7 @@ function apiValues(copy = true) {
 /* ============================ 4. 算法加载 ============================ */
 
 const BUILTIN_ALGOS = {
+  zenithDriver,
   superDriver,
   geminiDriver,
   apexHunter: driveApexHunter,

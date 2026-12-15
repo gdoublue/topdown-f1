@@ -6,6 +6,8 @@
 import { setTouchInput, resetTouchInput } from "../game/input.js";
 
 const STORAGE_KEY = "f1gp_touch_mode_v1";
+const LANDSCAPE_OPTIN_KEY = "f1gp_landscape_optin_v1";
+const PORTRAIT_DISMISS_KEY = "f1gp_portrait_dismiss_v1";
 
 function detectMobileTouch() {
   if (typeof window === "undefined") return false;
@@ -80,7 +82,21 @@ export class TouchControls {
     this.visible = false;
     this._cancelZones = [];
     this.root = null;
+    this._landscapeOptIn = this._readSessionFlag(LANDSCAPE_OPTIN_KEY);
+    this._portraitDismissed = this._readSessionFlag(PORTRAIT_DISMISS_KEY);
+    this._relocking = false;
+    this._syncOrientation = null;
+  }
 
+  _readSessionFlag(key) {
+    try { return sessionStorage.getItem(key) === "1"; } catch (_) { return false; }
+  }
+
+  _writeSessionFlag(key, on) {
+    try {
+      if (on) sessionStorage.setItem(key, "1");
+      else sessionStorage.removeItem(key);
+    } catch (_) {}
   }
 
   _loadMode() {
@@ -383,31 +399,43 @@ export class TouchControls {
       if (!isEditable(e.target)) e.preventDefault();
     }, { passive: false });
 
-    const tryAutoLock = () => {
-      this.tryLockLandscape(false);
-    };
-    window.addEventListener("pointerdown", tryAutoLock, { once: true, passive: true });
   }
 
+  // 尝试进入全屏 + 锁定横屏：返回是否至少成功一项（部分浏览器只支持其中一种）
   async tryLockLandscape(withFullscreen = true) {
+    let locked = false;
     try {
-      if (withFullscreen && !document.fullscreenElement) {
+      if (withFullscreen && !document.fullscreenElement && !document.webkitFullscreenElement) {
         const el = document.documentElement;
         if (el.requestFullscreen) await el.requestFullscreen();
         else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
       }
+      if (document.fullscreenElement || document.webkitFullscreenElement) locked = true;
     } catch (_) {}
     try {
       if (screen.orientation && typeof screen.orientation.lock === "function") {
         await screen.orientation.lock("landscape");
+        locked = true;
       }
     } catch (_) {}
+    return locked;
   }
 
-  // 手机竖屏打开时展示「请横屏游玩」引导浮层（横屏后自动消失）
+  // 用户已选择过「全屏横屏进入」后，从后台返回或浏览器退出全屏时，在下一次手势自动恢复
+  async _relockLandscape() {
+    if (!this._landscapeOptIn || this._relocking) return false;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return false;
+    this._relocking = true;
+    let ok = false;
+    try { ok = await this.tryLockLandscape(true); } catch (_) {}
+    this._relocking = false;
+    this._syncOrientation?.();
+    return ok;
+  }
+
+  // 手机竖屏打开时展示「请横屏游玩」引导浮层（纯页面内浮层，不写任何 history 记录）
   _mountRotatePrompt(parent) {
     if (document.getElementById("rotatePrompt")) return;
-    this._portraitDismissed = false;
 
     const overlay = document.createElement("div");
     overlay.id = "rotatePrompt";
@@ -427,24 +455,57 @@ export class TouchControls {
     `;
     parent.appendChild(overlay);
 
-    const syncOrientation = () => {
-      const isPortrait = window.innerHeight > window.innerWidth && window.innerWidth <= 760;
-      if (!isPortrait) {
-        this._portraitDismissed = false;
-        overlay.classList.add("hidden");
-      } else {
-        overlay.classList.toggle("hidden", this._portraitDismissed);
-      }
-    };
+    const isPortrait = () => window.innerHeight > window.innerWidth && window.innerWidth <= 760;
 
+    const syncOrientation = () => {
+      if (!isPortrait()) {
+        overlay.classList.add("hidden");
+        return;
+      }
+      // 已选过「全屏横屏进入」或「暂用竖屏」：不再反复弹出引导页（后台回来由下一次触摸自动补全屏）
+      overlay.classList.toggle("hidden", this._landscapeOptIn || this._portraitDismissed);
+    };
+    this._syncOrientation = syncOrientation;
+
+    const descEl = overlay.querySelector(".rp-desc");
     overlay.querySelector("#rpLockBtn")?.addEventListener("click", async () => {
-      await this.tryLockLandscape(true);
+      if (this._relocking) return;
+      this._relocking = true;
+      let ok = false;
+      try { ok = await this.tryLockLandscape(true); } catch (_) {}
+      this._relocking = false;
+      if (ok) {
+        this._landscapeOptIn = true;
+        this._portraitDismissed = false;
+        this._writeSessionFlag(LANDSCAPE_OPTIN_KEY, true);
+        this._writeSessionFlag(PORTRAIT_DISMISS_KEY, false);
+      } else if (descEl) {
+        descEl.textContent = "当前浏览器不支持自动全屏横屏，请手动旋转手机，或点击下方「暂用竖屏」";
+      }
       syncOrientation();
     });
     overlay.querySelector("#rpSkipBtn")?.addEventListener("click", () => {
       this._portraitDismissed = true;
+      this._writeSessionFlag(PORTRAIT_DISMISS_KEY, true);
       overlay.classList.add("hidden");
     });
+
+    // 切后台 / 返回键退出全屏后不再把引导页弹回来；下一次触摸/点击自动恢复全屏横屏
+    const relockOnGesture = () => {
+      if (!this._landscapeOptIn) return;
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      this._relockLandscape();
+    };
+    window.addEventListener("pointerdown", relockOnGesture, { passive: true, capture: true });
+    window.addEventListener("click", relockOnGesture, { passive: true, capture: true });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      // 浏览器后台会自动退出全屏；回来先同步布局，下一次触摸由 relockOnGesture 恢复全屏横屏
+      setTimeout(syncOrientation, 120);
+    });
+    document.addEventListener("fullscreenchange", syncOrientation);
+    document.addEventListener("webkitfullscreenchange", syncOrientation);
 
     window.addEventListener("resize", syncOrientation);
     window.addEventListener("orientationchange", () => setTimeout(syncOrientation, 120));

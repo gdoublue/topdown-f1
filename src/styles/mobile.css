@@ -943,8 +943,32 @@ body.is-mobile textarea {
     white-space: nowrap;
   }
 
-  /* 赛后结算大屏 / 自动驾驶弹窗：全屏内平滑滚动 */
-  .results-card,
+  /* 赛后结算大屏：顶栏 / 标题 / 上传提示 / 底部按钮固定，仅排行榜列表内部滚动，
+     任何机身高度下「返回大厅 / 返回房间 / 再来一局」都始终可见可点；
+     自动驾驶弹窗仍保持整屏纵向滚动 */
+  .results-card {
+    overflow: hidden !important;
+  }
+  .results-card > .track-modal-header,
+  .results-card > .track-modal-desc,
+  .results-card > .results-upload,
+  .results-card > .results-actions {
+    flex-shrink: 0;
+  }
+  .results-card > .results-table {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+  .results-card .results-table > .result-row { flex-shrink: 0; }
+  .results-card > .results-actions {
+    margin-top: auto;
+    padding: 6px 0 2px;
+    background: linear-gradient(180deg, rgba(6, 12, 26, 0), rgba(6, 12, 26, 0.96) 35%);
+  }
   .autopilot-card {
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;

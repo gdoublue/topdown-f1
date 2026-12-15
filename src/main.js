@@ -7,6 +7,7 @@ import { createCar, stepCar, resolveCarCollisions, finishedCarInput, nearestInde
 import { getRandomPartLivery } from "./car/render.js";
 import { resetCamera, updateCamera, setZoomScale, cam } from "./game/camera.js";
 import { initInput, input, NO_INPUT } from "./game/input.js";
+import { initScreenWakeLock } from "./game/screenWakeLock.js";
 import * as fx from "./game/effects.js";
 import { race, resetRace, startRaceCountdown, tickCountdown, initCarRaceState, updateCarLap, simClock, advanceSimClock, resetSimClock } from "./game/race.js";
 import { preloadCars } from "./render3d/car/index.js";
@@ -929,7 +930,7 @@ function selectMode(m) {
   }
   if (m === "online") {
     mode = "online";
-    try { location.hash = "#/online"; } catch (e) {}
+    try { setHashRoute("#/online"); } catch (e) {}
     showOnlineStep();
     openStartModal();
     isModalOpen = true;
@@ -939,7 +940,7 @@ function selectMode(m) {
     return;
   }
   mode = m;
-  try { location.hash = "#/" + m; } catch (e) {}
+  try { setHashRoute("#/" + m); } catch (e) {}
   showChat(false);               // 单机 / 对战 AI：不显示在线聊天
   showCarStep(m);
   openStartModal();
@@ -961,7 +962,7 @@ function backToModeStep() {
   finishAt = 0;
   winner = null;
   hideMsg(true);
-  try { location.hash = "#/menu"; } catch (e) {}
+  try { setHashRoute("#/menu"); } catch (e) {}
   updateTopControls();
   hideOnlineUI();
   showModeStep();
@@ -1265,7 +1266,7 @@ function returnToOnlineRoom() {
   if (mode !== "onlinerace") return;
   exitLocalNetRace();
   closeConfirmModal();
-  try { location.hash = "#/online"; } catch (e) {}
+  try { setHashRoute("#/online"); } catch (e) {}
   showOnlineStep();
   openStartModal();
   showOnlineRoom();
@@ -1362,7 +1363,7 @@ function initStartFlow() {
     onSelectMode: selectMode,
     onSelectCar: selectCar,
     onConfirmTrack: confirmLobbyTrack,
-    onSpectate: () => { try { location.hash = "#/spectate"; } catch (e) {} handleRoute(); },
+    onSpectate: () => { try { setHashRoute("#/spectate"); } catch (e) {} handleRoute(); },
     onOpenAutopilot: () => openAutopilot(),
     onBack: (step) => handleMenuBack(step),
   });
@@ -1542,7 +1543,7 @@ function startOnlineRace(msg) {
   if (netSpectating) showMsg("👀 观赛模式", "实时画面 · 按 1-7 / Tab 切换任意赛车观看", 2600);
   else showMsg("在线对战", manualRace() ? "仅限手动驾驶 · 等待发车" : "即时碰撞 · 等待发车", 1500);
   updateTopControls();
-  try { location.hash = "#/online/race"; } catch (e) {}
+  try { setHashRoute("#/online/race"); } catch (e) {}
 }
 
 // 在线单人练习：练习房里已经选好赛道 / 圈数 / 赛车，直接发车；完赛成绩自动上传排行榜
@@ -1580,7 +1581,7 @@ function returnToPracticeRoom() {
   resetSimClock(0);
   onlinePractice = false;
   mode = "online";
-  try { location.hash = "#/online"; } catch (e) {}
+  try { setHashRoute("#/online"); } catch (e) {}
   showOnlineStep();
   openStartModal();
   showChat(true);
@@ -1588,6 +1589,17 @@ function returnToPracticeRoom() {
   syncModalOpen();
   updateTopControls();
   updateHelpText();
+}
+
+// 应用内路由切换统一 replaceState：不向浏览器历史追加中间页面/步骤，
+// 避免系统返回键或手机后台恢复后「返回」退回到旧页面（包括横屏引导页）
+function setHashRoute(hash) {
+  try {
+    if (location.hash === hash) return;
+    history.replaceState(null, "", location.pathname + location.search + hash);
+  } catch (_) {
+    try { location.hash = hash; } catch (__) {}
+  }
 }
 
 // ================= 规范 Hash 路由调度器 =================
@@ -2282,6 +2294,7 @@ const mobileRaceControls = new MobileRaceControls({
 });
 
 initInput(reset);
+initScreenWakeLock();   // 手机端屏幕常亮：优先 Wake Lock API，HTTP 非安全上下文退化为静音循环视频
 initTouchControls();
 mobileRaceControls.mount();
 audio.setupAudio();
@@ -2300,7 +2313,7 @@ updateHelpText();
 
 updateTopControls();
 if (SPECTATE) {
-  location.hash = "#/spectate";
+  setHashRoute("#/spectate");
   startGame();
 } else if (!runInviteFlow()) {
   // 邀请链接（#/join?h=..&k=..）优先：解析后自动连接并进房，其余情况走常规 hash 路由
