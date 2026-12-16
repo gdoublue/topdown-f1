@@ -6,7 +6,7 @@ import { race } from "../game/race.js";
 import { buildTrackScene, createSky, setGantryLights, setMaxAnisotropy, updateSkyDome, updateTrackVisibility, SKY_HORIZON, skySystem } from "./track3d.js";
 import { createCarMesh, syncCarMesh, disposeCarMesh } from "./car/index.js";
 import { initEffects3D, updateEffects3D } from "./effects3d.js";
-import { init3DCamera, update3DCamera, cycleCameraMode, getCamera3DLabel, CAMERA_MODES, setTopPitchDeg, setTopYawDeg, useTopCameraMode, setCameraModeById } from "./camera3d.js";
+import { init3DCamera, update3DCamera, cycleCameraMode, getCamera3DLabel, CAMERA_MODES, setTopPitchDeg, setTopYawDeg, useTopCameraMode, setCameraModeById, setLookLeft, setLookRight, resetLookDirection } from "./camera3d.js";
 
 let renderer = null;
 let scene = null;
@@ -138,6 +138,16 @@ export function setCameraMode3D(id) {
   return setCameraModeById(id);
 }
 
+export function setLookLeft3D(on) {
+  return setLookLeft(on);
+}
+export function setLookRight3D(on) {
+  return setLookRight(on);
+}
+export function resetLookDirection3D() {
+  return resetLookDirection();
+}
+
 export { getCamera3DLabel, getCamera3DId, getTopPitchDeg, getTopYawDeg, CAMERA_MODES } from "./camera3d.js";
 
 /* 主渲染：每帧由 main.js 的 draw() 调用 */
@@ -189,9 +199,9 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
     aiTargetRing.visible = false;
   }
 
-  // ---- 镜头（2D cam 已由主循环 updateCamera 推进） ----
+  // 车辆跟随使用比赛步长，机位过渡使用实际帧间隔。
   if (focusCar) {
-    update3DCamera(focusCar, dt);
+    update3DCamera(focusCar, dt, opts.viewDt);
     updateTrackVisibility(camera, focusCar);
     const ry = focusCar.roadY || 0;
     // 阴影光源严格沿太阳真实矢量方向入射，与天空中物理太阳圆盘位置 100% 同步

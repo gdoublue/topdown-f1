@@ -67,7 +67,7 @@ export class RaceSim {
         car.algorithm = cfg.id;
         car.shortName = cfg.shortName;
         car.name = cfg.name;
-        car.color = cfg.color;
+        car.color = perfCfg.color;       // 颜色跟随实际车型品牌（与 livery 一致），不换成别的品牌色
         car.number = cfg.number;
         car.driver = cfg.driver;
         car.driverName = cfg.driverName;
@@ -85,9 +85,9 @@ export class RaceSim {
     const car = createCar(this.ghosts.size);
     car.isPlayer = true;
     const numList = ["1", "16", "44", "55", "11", "81", "4", "63", "7", "9", "23", "77"];
-    const colorList = ["#ef233c", "#0284c7", "#d97706", "#ec4899", "#10b981", "#ea580c", "#a855f7", "#0891b2"];
     const slotIdx = this.ghosts.size;
-    const color = this.room.sameCar ? colorList[slotIdx % colorList.length] : cfg.color;
+    // 赛车颜色必须严格跟随品牌色（同车竞技也只用车号区分，不随机换色）
+    const color = cfg.color;
     const number = this.room.sameCar ? numList[slotIdx % numList.length] : cfg.number;
     this.ghosts.set(sid, {
       sid, nickname, carId: cfg.id, shortName: cfg.shortName, color, number,

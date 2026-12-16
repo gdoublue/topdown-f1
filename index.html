@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>F1 3D GP · three.js 程序化赛道</title>
+<title>SPEED 3D · 极速飞车</title>
 <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
@@ -49,6 +49,13 @@
       <div class="vt-row" id="camRow">
         <span class="vt-name">机位</span>
         <div id="camChips" class="speed-chips cam-chips" title="固定机位（也可按 V 键循环切换）"></div>
+      </div>
+      <div class="vt-row" id="lookRow">
+        <span class="vt-name">左右看车</span>
+        <div class="look-chips">
+          <button id="lookLeftBtn" class="speed-chip look-chip" type="button" title="按住向左看车（快捷键 Q）">Q 左看</button>
+          <button id="lookRightBtn" class="speed-chip look-chip" type="button" title="按住向右看车（快捷键 E）">E 右看</button>
+        </div>
       </div>
       <div class="vt-row">
         <span class="vt-name">视野缩放</span>
@@ -156,7 +163,7 @@
         <span>CONTROLS</span>
         <small>操作说明</small>
       </div>
-      <div id="helpBody">J 油门　空格 刹车　S / ↓ 倒车<br>← → 或 A D 转向　R 重开　M 静音<br>冲出赛道：Enter 一键复位回赛道</div>
+      <div id="helpBody">J 油门　空格 刹车　S / ↓ 倒车<br>← → 或 A D 转向　Q / E 左右看车　R 重开　M 静音<br>冲出赛道：Enter 一键复位回赛道</div>
     </div>
     <!-- 比赛加载进度遮罩 -->
     <div id="raceLoadingOverlay" class="race-loading-overlay hidden">

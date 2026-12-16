@@ -258,6 +258,14 @@ canvas#cv {
 .speed-chips { display: flex; gap: 4px; }
 .cam-chips { flex-wrap: wrap; justify-content: flex-end; }
 .cam-chips .speed-chip { padding: 3px 5px; white-space: nowrap; }
+.look-chips { display: flex; gap: 4px; }
+.look-chip { padding: 3px 6px; white-space: nowrap; touch-action: none; }
+.look-chip.active {
+  color: #fff;
+  background: linear-gradient(135deg, rgba(0, 212, 255, 0.55), rgba(37, 99, 235, 0.78));
+  border-color: #7dd3fc;
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.45);
+}
 .speed-chip {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.14);

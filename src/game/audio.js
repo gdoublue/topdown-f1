@@ -133,15 +133,15 @@ function generateNoiseBuffer(actx, dur = 1.0) {
 }
 
 // ----------------------------------------------------
-// 初始化并搭建整个 Web Audio DSP 实时音频图
+// 直接进入观战时可能到高速行驶才第一次按键。加载比赛时先构建音频图，
+// 交互前保持暂停，不把波形、混响和各声源的初始化留在切换机位的那一帧。
 // ----------------------------------------------------
-async function start() {
-  if (started) return;
-  started = true;
+export function prepareAudio() {
+  if (actx) return;
   try {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     window.__carAudioCtx = actx;
-    if (actx.state === "suspended") await actx.resume();
+    if (!started) actx.suspend().catch(() => {});
     master = actx.createGain();
     master.gain.value = 0.46; // 舒适耐听的游戏主音量，不轰头不刺耳
     // 总线柔和动态压缩器：防止瞬态音效叠加过载或惊吓耳膜
@@ -328,11 +328,11 @@ async function start() {
       return { src, gain: g };
     };
 
-    // F1 声源已就绪，其他车型的解码不阻塞发车。
-    ready = true;
     loopLayer(OFFROAD_FILE).then(layer => { offroadLayer = layer; }).catch(() => {});
   } catch (e) {
-    ready = false;
+    // 某些浏览器要求在用户手势中创建上下文，允许首次交互时重试。
+    actx?.close().catch(() => {});
+    actx = master = null;
   }
 }
 
@@ -420,7 +420,18 @@ function triggerOverrunCrackle(t, intensity = 1.0) {
 
 // 首次交互时解锁 AudioContext（浏览器自动播放策略）
 export function setupAudio() {
-  const kick = () => { if (!started) start(); };
+  const kick = async () => {
+    if (started) return;
+    started = true;
+    prepareAudio();
+    if (!actx) { started = false; return; }
+    try {
+      await actx.resume();
+      ready = true;
+    } catch {
+      started = false;
+    }
+  };
   window.addEventListener("keydown", kick);
   window.addEventListener("pointerdown", kick);
   window.addEventListener("keydown", (e) => {
@@ -435,7 +446,7 @@ export function setupAudio() {
 // 显式瞬间静音函数：弹窗/面板弹出或离开比赛时瞬间静音所有音频
 // ----------------------------------------------------
 export function silenceAudio() {
-  if (!actx) return;
+  if (!ready || !actx) return;
   const t = actx.currentTime;
   rpm = 0.05;
   audibleCar = null;

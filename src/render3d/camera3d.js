@@ -1,5 +1,4 @@
-// 3D 追尾镜头：四种机位（追尾 / 低机位 / 转播远景 / 俯瞰），指数平滑 + 速度感 FOV
-// 焦点复用 2D cam.x/cam.y（已含前瞻与平滑），小地图视野框也从这里同步
+// 3D 跟车镜头。四种机位共用车身坐标系，2D 相机提供手动缩放和小地图视野框。
 import * as THREE from "three";
 import { cam } from "../game/camera.js";
 import { impactMotion } from "../game/impacts.js";
@@ -27,15 +26,10 @@ let topPitchDeg = TOP_PITCH_MAX;
 const TOP_YAW_MAX = 180;
 let topYawDeg = 0;
 
-let _pitchDirty = false;      // 滑杆刚改过：下一帧直接吸附，拖动就是实时的
-
 export function setTopPitchDeg(v) {
   const n = Number(v);
   const next = clamp(Number.isFinite(n) ? n : TOP_PITCH_MAX, TOP_PITCH_MIN, TOP_PITCH_MAX);
-  if (next !== topPitchDeg) {
-    topPitchDeg = next;
-    _pitchDirty = true;
-  }
+  topPitchDeg = next;
   return topPitchDeg;
 }
 
@@ -46,10 +40,7 @@ export function getTopPitchDeg() {
 export function setTopYawDeg(v) {
   const n = Number(v);
   const next = clamp(Number.isFinite(n) ? n : 0, -TOP_YAW_MAX, TOP_YAW_MAX);
-  if (next !== topYawDeg) {
-    topYawDeg = next;
-    _pitchDirty = true;
-  }
+  topYawDeg = next;
   return topYawDeg;
 }
 
@@ -73,17 +64,89 @@ function modeSpec(m) {
   };
 }
 
+// 机位始终以车身为原点。轨道仰角决定相机在哪，俯角决定车在画面里的位置。
+// 对距离取对数，近景与高空机位之间按比例缩放，避免变焦全挤在靠近车身的一端。
+const PIVOT_HEIGHT = 0.6;
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
-let _heading = 0;
-let _surge = 0;
-let _apexShift = 0;
-let _initialized = false;
-let _lastFov = 0;
+let _heading = 0, _surge = 0, _apexShift = 0;
+let _focusCar = null, _lastX = 0, _lastY = 0;
 let camera3D = null;
+
+function rigOf(spec, car) {
+  const close = spec.id === "close", chase = spec.id === "chase";
+  const zoom = clamp(cam.zoomScale || 1, 0.4, 3);
+  const s = 1 / Math.pow(zoom, 0.75);
+  const phone = chase && typeof document !== "undefined" &&
+    (document.body.classList.contains("is-mobile") || window.innerWidth <= 960);
+  const zoomMul = close ? clamp(s, 0.84, 1.25) : s;
+  const speed = Math.abs(car.speed || 0);
+  // 保留原先高速时追尾、远景拉远的构图。直接按车速给出后撤距离，
+  // 避免用两次世界坐标滞后来制造距离，帧率变化或切换机位也不会把车甩出画面。
+  const trail = Math.min(speed, 105) * (chase ? 0.08 : spec.id === "far" ? 0.125 : 0);
+  const dist = spec.dist * (phone ? 0.65 : 1) * zoomMul + trail;
+  const height = close ? spec.height : spec.height * (phone ? 0.70 : 1) * s;
+  const forward = dist + spec.look * (close ? 1 : s) - trail * 0.35;
+  const down = height - (close ? 1.35 : 1.1);
+  const boost = 9.5 * Math.min(1, speed / 95) + clamp((car.gLon || 0) * 1.15, -2.8, 2.2);
+  return {
+    logRadius: Math.log(Math.hypot(dist, height - PIVOT_HEIGHT)),
+    elevation: Math.atan2(height - PIVOT_HEIGHT, dist),
+    pitch: Math.atan2(down, forward),
+    aimDistance: Math.hypot(forward, down),
+    fov: spec.fov + (chase || close ? boost : 0),
+    yawDeg: spec.id === "top" ? topYawDeg : 0,
+    zoomMul,
+    chaseW: chase || close ? 1 : 0,
+    closeW: close ? 1 : 0,
+    topW: spec.id === "top" ? 1 : 0,
+  };
+}
+
+// 三个串联的一阶阻尼器的精确时间步进。只平滑相对机位，赛车位移每帧全量跟随。
+// 当前值和速度会自然延续到下一次按键，收尾也不需要切回另一套跟随算法。
+let _stage1, _stage2, _rig;
+function followRig(target, dt, snap) {
+  if (snap) {
+    _stage1 = { ...target };
+    _stage2 = { ...target };
+    _rig = target;
+    return _rig;
+  }
+  const t = dt * 12, decay = Math.exp(-t); // 约 0.52 秒完成 95%，0.70 秒完成 99%
+  for (const key in target) {
+    const goal = target[key];
+    const a = _stage1[key] - goal, b = _stage2[key] - goal, c = _rig[key] - goal;
+    _stage1[key] = goal + decay * a;
+    _stage2[key] = goal + decay * (b + t * a);
+    _rig[key] = goal + decay * (c + t * (b + t * a * 0.5));
+  }
+  return _rig;
+}
+
+// 左右看车：Q / E 按住时镜头绕车左右偏转，松开后平滑回正
+const LOOK_YAW_MAX = 78;
+let _lookLeft = false;
+let _lookRight = false;
+let _lookYaw = 0;          // 当前平滑后的偏航角（度，+右 / -左）
+let _lookYawTarget = 0;
+
+export function setLookLeft(on) {
+  _lookLeft = !!on;
+}
+export function setLookRight(on) {
+  _lookRight = !!on;
+}
+export function resetLookDirection() {
+  _lookLeft = false;
+  _lookRight = false;
+}
 
 export function init3DCamera(camObj) {
   camera3D = camObj;
+  _focusCar = null;
+  _lookYaw = _lookYawTarget = 0;
+  resetLookDirection();
 }
 
 function shortestArc(a) {
@@ -104,11 +167,7 @@ export function getCamera3DLabel() {
 // 直接切到指定机位（电脑端 VIEW 面板的固定机位按钮 / 移动端视角循环均可用）
 export function setCameraModeById(id) {
   const i = CAMERA_MODES.findIndex(m => m.id === id);
-  if (i < 0) return CAMERA_MODES[modeIdx].label;
-  if (i !== modeIdx) {
-    modeIdx = i;
-    _initialized = false;    // 下一帧直接吸附到目标机位，不从上一个机位慢慢飞过来
-  }
+  if (i >= 0) modeIdx = i;
   return CAMERA_MODES[modeIdx].label;
 }
 
@@ -117,78 +176,60 @@ export function useTopCameraMode() {
   return setCameraModeById("top");
 }
 
-// 焦点车切换 / 重开时由外部调用：镜头立即吸附，不做跨场平滑
+// 焦点车切换 / 重开 / 跨场复位时直接切到新车，避免沿赛道飞过。
 export function snapCamera3D(car) {
-  const ry = car.visY ?? car.roadY ?? 0;
-  const m = modeSpec(CAMERA_MODES[modeIdx]);
-  const gFloor = sampleGroundMeshY(cam.x, cam.y);
-  const tFloor = terrainAt ? terrainAt(cam.x, cam.y) : -Infinity;
-  const floor = Math.max(gFloor, tFloor) + 1.2;
-  _pos.set(cam.x, Math.max(ry + m.height, floor), cam.y);
-  _look.set(car.x, ry + 1.1, car.y);
+  _focusCar = car;
+  _lastX = car.x;
+  _lastY = car.y;
   _heading = car.angle;
   _surge = 0;
   _apexShift = 0;
-  _initialized = true;
+  _rig = null;
 }
 
-export function update3DCamera(car, dt) {
+// dt 是比赛推进量。按键、缩放和左右看使用屏幕帧间隔，不会随观战倍速加速。
+export function update3DCamera(car, dt, viewDt = dt) {
   if (!camera3D) return;
-  const m = modeSpec(CAMERA_MODES[modeIdx]);
-  const close = m.id === "close";
-  const isChase = m.id === "chase" || close;
-  const zoom = clamp(cam.zoomScale || 1, 0.4, 3);
-  const s = 1 / Math.pow(zoom, 0.75);   // 手动视野缩放：越大越近
+  if (car !== _focusCar || Math.hypot(car.x - _lastX, car.y - _lastY) > 60) snapCamera3D(car);
+  _lastX = car.x;
+  _lastY = car.y;
 
-  // 焦点大幅跳变（切车 / 重开 / 在线瞬移）：直接吸附
-  const jump = Math.hypot(cam.x - _look.x, cam.y - _look.z);
-  if (!_initialized || jump > 60) {
-    snapCamera3D(car);
-  }
+  const spec = modeSpec(CAMERA_MODES[modeIdx]);
+  const step = clamp(viewDt, 0, 0.05);
+  const rig = followRig(rigOf(spec, car), step, !_rig);
+  const { chaseW, closeW } = rig;
 
-  // 航向平滑（最短弧插值）：追尾视角混合 60% 速度矢量方向（car.angle - slipAngle），
-  // 过弯侧滑时镜头略滞后于车头，让玩家清晰看见并感知车尾外摆，反打救车更直觉！
-  const slipBlend = isChase ? (car.slipAngle || 0) * 0.62 : 0;
-  const targetHeading = car.angle - slipBlend;
-  _heading += shortestArc(targetHeading - _heading) * Math.min(1, dt * (isChase ? 7.2 : 6.5));
-  const yawRad = (m.id === "top" ? (topYawDeg * Math.PI) / 180 : 0);
-  const viewHeading = _heading + yawRad;
+  // 最短弧跟随车头，侧滑时混合部分速度方向。
+  const targetHeading = car.angle - (car.slipAngle || 0) * 0.62 * chaseW;
+  _heading += shortestArc(targetHeading - _heading) * (1 - Math.exp(-dt * (6.5 + 0.7 * chaseW)));
+
+  // Q / E 使用独立的快速阻尼，松开和中途反向都保留角速度。
+  const goalYaw = (Number(_lookRight) - Number(_lookLeft)) * LOOK_YAW_MAX;
+  const t = step * 21, decay = Math.exp(-t);
+  const delta = _lookYawTarget - goalYaw;
+  _lookYawTarget = goalYaw + decay * delta;
+  _lookYaw = goalYaw + decay * (_lookYaw - goalYaw + t * delta);
+  const viewHeading = _heading + (rig.yawDeg + _lookYaw) * Math.PI / 180;
   const hx = Math.cos(viewHeading), hz = Math.sin(viewHeading);
-  const rx = -hz, rz = hx;
 
-  // 纵向 G 惯性伸缩（重刹镜头微前倾贴近、大油门略后拉）+ 弯心微侧移前瞻
-  const gLon = clamp(car.gLon || 0, -5.5, 2.0);
-  const surgeTarget = isChase ? clamp(gLon * 0.24, -0.85, 0.55) : 0;
-  _surge += (surgeTarget - _surge) * Math.min(1, dt * 6.5);
-
+  // 制动前倾、加速后拉及弯心前瞻随比赛时间推进。
+  const surgeTarget = clamp((car.gLon || 0) * 0.24, -0.85, 0.55) * chaseW;
+  _surge += (surgeTarget - _surge) * (1 - Math.exp(-dt * 6.5));
   const yawSign = Math.sign(car.yawRate || car.steer || 0);
-  const apexTarget = isChase ? yawSign * clamp((car.gLat || 0) * 0.22, 0, 0.95) : 0;
-  _apexShift += (apexTarget - _apexShift) * Math.min(1, dt * 5.0);
+  const apexTarget = yawSign * clamp((car.gLat || 0) * 0.22, 0, 0.95) * chaseW;
+  _apexShift += (apexTarget - _apexShift) * (1 - Math.exp(-dt * 5));
 
   const roadY = car.visY ?? car.roadY ?? 0;
-  // 手机端追尾视角自动拉近且压低机位（车体更饱满、速度感更强，贴近 QQ 飞车手游镜头比例）
-  const isMobileView = typeof document !== "undefined"
-    && (document.body.classList.contains("is-mobile") || window.innerWidth <= 960);
-  const mobileDistScale = (!close && isChase && isMobileView) ? 0.65 : 1.0;
-  const mobileHeightScale = (!close && isChase && isMobileView) ? 0.70 : 1.0;
-  const effDist = (m.dist * mobileDistScale + _surge) * (close ? clamp(s, 0.84, 1.25) : s);
-  const want = new THREE.Vector3(
-    cam.x - hx * effDist,
-    roadY + m.height * mobileHeightScale * s, // 相对路面抬高：真实 100m 落差下不悬空/贴地
-    cam.y - hz * effDist
-  );
-  const wantLook = new THREE.Vector3(
-    cam.x + hx * m.look * s + rx * _apexShift,
-    roadY + 1.1,
-    cam.y + hz * m.look * s + rz * _apexShift
-  );
-  // 近景直接跟随车身，避免高速时相机平滑与二维前瞻叠加使车体移出画面。
-  if (close) {
-    const rise = car.roadPitch || 0;
-    want.set(car.x - hx * effDist, roadY + m.height - rise * effDist, car.y - hz * effDist);
-    wantLook.set(car.x + hx * m.look + rx * _apexShift, roadY + 1.35 + rise * m.look,
-      car.y + hz * m.look + rz * _apexShift);
-  }
+  const rise = (car.roadPitch || 0) * closeW;
+  const radius = Math.exp(rig.logRadius);
+  const back = radius * Math.cos(rig.elevation);
+  const dist = back + _surge * rig.zoomMul;
+  const height = PIVOT_HEIGHT + radius * Math.sin(rig.elevation);
+  const ahead = Math.cos(rig.pitch) * rig.aimDistance - back;
+  const aimY = height - Math.sin(rig.pitch) * rig.aimDistance;
+  _pos.set(car.x - hx * dist, roadY + height - rise * dist, car.y - hz * dist);
+  _look.set(car.x + hx * ahead - hz * _apexShift, roadY + aimY + rise * ahead,
+    car.y + hz * ahead + hx * _apexShift);
   // 在低矮卷帘门外收短跟车距离，保持视线从门洞穿过，倒车沿用车头方向。
   const facing = car.pit && pitLane
     ? (Math.sin(car.angle)*pitLane.tx-Math.cos(car.angle)*pitLane.ty)*pitLane.side : 0;
@@ -198,23 +239,13 @@ export function update3DCamera(car, dt) {
     // 摄像机不退到指挥台内部。空间不足时抬高机位，倒入车库则从门外看车头。
     const sign = facing < -0.24 ? -1 : 1;
     const fx = Math.cos(car.angle)*sign, fz = Math.sin(car.angle)*sign;
-    const reach = close ? 6.7 : 8.3;
+    const reach = 8.3 - 1.6 * closeW;
     const clear = (car.pit.v-pitLane.wall-3.15)/Math.max(0.05,Math.abs(facing));
     const dist = clamp(clear,0.8,reach);
-    const height = (close ? 1.85 : 2.75) + (reach-dist)*0.83;
-    want.set(car.x-fx*dist,roadY+height-sign*(car.roadPitch || 0)*dist,car.y-fz*dist);
+    const height = (2.75 - 0.9 * closeW) + (reach-dist)*0.83;
+    _pos.set(car.x-fx*dist,roadY+height-sign*(car.roadPitch || 0)*dist,car.y-fz*dist);
     const look = 1.4*dist/reach - (reach-dist)*0.32;
-    wantLook.set(car.x+fx*look,roadY+0.86,car.y+fz*look);
-  }
-  if (_pitchDirty || close) {
-    // 俯视角度滑杆：玩家拖动的就是"相机角度"，必须立刻到位；
-    // 走平滑插值会让调整看起来像没反应（尤其每秒都在拖一点点的时候）
-    _pos.copy(want);
-    _look.copy(wantLook);
-    _pitchDirty = false;
-  } else {
-    _pos.lerp(want, Math.min(1, dt * (docking ? 12 : isChase ? 5.6 : 4.5)));
-    _look.lerp(wantLook, Math.min(1, dt * (docking ? 12 : isChase ? 8.2 : 7.0)));
+    _look.set(car.x+fx*look,roadY+0.86,car.y+fz*look);
   }
   const gFloor = sampleGroundMeshY(_pos.x, _pos.z);
   const tFloor = terrainAt && !car.pit ? terrainAt(_pos.x, _pos.z) : -Infinity;
@@ -223,8 +254,8 @@ export function update3DCamera(car, dt) {
 
   // 草地、重刹锁胎与压路肩的高频微震
   const spd = Math.abs(car.speed || 0);
-  const lockVib = isChase ? (car.lockShake || 0) * 0.28 : 0;
-  const kerbVib = (isChase && car.surf === 1 && spd > 18) ? 0.14 * Math.min(1, spd / 55) : 0;
+  const lockVib = (car.lockShake || 0) * 0.28 * chaseW;
+  const kerbVib = (car.surf === 1 && spd > 18) ? 0.14 * Math.min(1, spd / 55) * chaseW : 0;
   const totalShake = (car.shake > 0.2 ? car.shake : 0) + lockVib + kerbVib;
   if (totalShake > 0.04) {
     camera3D.position.set(
@@ -235,27 +266,22 @@ export function update3DCamera(car, dt) {
   } else {
     camera3D.position.copy(_pos);
   }
-  const pulse = isChase && impactMotion(car);
+  const pulse = chaseW > 0.001 && impactMotion(car);
   if (pulse) {
-    camera3D.position.x += pulse.x * 0.22;
-    camera3D.position.z += pulse.y * 0.22;
-    camera3D.position.y += pulse.amplitude * 0.085;
+    camera3D.position.x += pulse.x * 0.22 * chaseW;
+    camera3D.position.z += pulse.y * 0.22 * chaseW;
+    camera3D.position.y += pulse.amplitude * 0.085 * chaseW;
   }
   camera3D.lookAt(_look);
 
-  // 速度感 + 加减速 G 值动态 FOV：加速略拉广，重刹略收束聚焦弯心
-  const accelFov = isChase ? clamp(gLon * 1.15, -2.8, 2.2) : 0;
-  const fovTarget = docking ? 57 : m.fov + (isChase ? 9.5 * Math.min(1, spd / 95) + accelFov : 0);
-  if (Math.abs(fovTarget - _lastFov) > 0.05) {
-    camera3D.fov += (fovTarget - camera3D.fov) * Math.min(1, dt * 4.0);
-    if (Math.abs(fovTarget - camera3D.fov) < 0.05) camera3D.fov = fovTarget;
+  // 机位、视角和速度感共用同一过渡进度，避免机位到达后视野再单独收缩。
+  const fov = docking ? 57 : rig.fov;
+  if (Math.abs(fov - camera3D.fov) > 0.001) {
+    camera3D.fov = fov;
     camera3D.updateProjectionMatrix();
-    _lastFov = camera3D.fov;
   }
 
-  // 同步 2D cam.view（小地图视野框）：以镜头焦点为中心的近似方框
-  // 俯瞰机位按轨道半径 78m（与 TOP_ORBIT_DIST 同步）取视野；追尾/远景给个固定近似值
-  const box = (m.id === "top" ? 130 : 175) / zoom;
+  const box = (175 - 45 * rig.topW) / clamp(cam.zoomScale || 1, 0.4, 3);
   cam.view.x = cam.x - box / 2;
   cam.view.y = cam.y - box / 2;
   cam.view.w = box;

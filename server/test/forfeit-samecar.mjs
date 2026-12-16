@@ -1,28 +1,30 @@
 import assert from "node:assert";
 import { RaceSim } from "../core/sim.js";
-import { getRandomLivery } from "../../src/car/render.js";
+import { getRandomPartLivery, CAR_LIVERIES } from "../../src/car/render.js";
+import { AI_CONFIGS } from "../../src/game/carConfigs.js";
 
 console.log("======================================================");
-console.log("测试 1: 选同一款车时随机涂装与颜色点位随机");
+console.log("测试 1: 同款车涂装颜色必须跟随品牌色（不随机换色）");
 console.log("======================================================");
 
 {
   // 模拟同一款车 4 辆车
-  const l0 = getRandomLivery(0);
-  const l1 = getRandomLivery(1);
-  const l2 = getRandomLivery(2);
-  const l3 = getRandomLivery(3);
-
-  console.log("车 0 涂装:", l0.name, "主色:", l0.color, "尾翼:", l0.wing, "车号:", l0.num);
-  console.log("车 1 涂装:", l1.name, "主色:", l1.color, "尾翼:", l1.wing, "车号:", l1.num);
-  console.log("车 2 涂装:", l2.name, "主色:", l2.color, "尾翼:", l2.wing, "车号:", l2.num);
-  console.log("车 3 涂装:", l3.name, "主色:", l3.color, "尾翼:", l3.wing, "车号:", l3.num);
-
-  assert.notStrictEqual(l0.color, l1.color, "相邻同车涂装颜色点位必须不同");
-  assert.notStrictEqual(l1.color, l2.color, "相邻同车涂装颜色点位必须不同");
-  assert.notStrictEqual(l0.wing, l1.wing, "尾翼颜色点位必须不同");
-  assert.notStrictEqual(l0.num, l1.num, "车号点位必须不同");
-  console.log("✓ 同款车随机涂装与颜色点位生成通过！");
+  for (const cfg of AI_CONFIGS) {
+    const base = CAR_LIVERIES[cfg.livery];
+    assert.ok(base, `${cfg.id} 缺少品牌涂装 ${cfg.livery}`);
+    assert.strictEqual(base.color, cfg.color, `${cfg.id} 品牌涂装主色必须与 carConfigs.color 一致`);
+    const liveries = [0, 1, 2, 3].map(i => getRandomPartLivery(i, null, `seed-${i}`, cfg.livery));
+    for (const l of liveries) {
+      assert.strictEqual(l.color, cfg.color, `${cfg.id} 同款车颜色必须保持品牌色`);
+      assert.deepStrictEqual(l.grad, base.grad, `${cfg.id} 车身渐变必须保持品牌涂装`);
+      assert.strictEqual(l.wing, base.wing, `${cfg.id} 尾翼颜色必须保持品牌涂装`);
+    }
+    console.log(`${cfg.team} 品牌色 ${cfg.color} ✓`);
+  }
+  const a = getRandomPartLivery(0, null, "seed-a", "ferrari");
+  const b = getRandomPartLivery(1, null, "seed-b", "ferrari");
+  assert.notStrictEqual(a.num, b.num, "同款车仅通过车号区分");
+  console.log("✓ 同款车品牌色一致性校验通过！");
 }
 
 console.log("\n======================================================");

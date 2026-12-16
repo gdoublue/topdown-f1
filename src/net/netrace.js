@@ -260,27 +260,20 @@ export function startNetRace(msg, mySessionId) {
     car.isRemote = !car.isPlayer;
     car.sessionId = c.id;
 
-    // 涂装规则：
-    //  · 真人玩家：同车竞技 / 同场出现同款车时逐部件随机配色（车身/侧箱/尾翼/拉花/头盔各自随机），
-    //    不再套用某一套现成车队涂装，同场多车也不会撞色
-    //  · AI 补位车：永远使用配置里固定的车队涂装（红牛就是红牛、法拉利就是红色），
-    //    否则同一场比赛里 AI 会被随机成别的车队配色，认不出是谁
+    // 涂装规则：所有赛车颜色一律跟随品牌（carConfigs.js 的 color / CAR_LIVERIES 品牌涂装），
+    // 绝不采用服务器/随机数下发的杂色；同场同款车仅用车号区分。
     const isAICar = c.id.startsWith("ai:");
     car.isAI = isAICar;
     const sameModelCount = msg.cars.filter(x => (x.shortName === c.shortName || msg.sameCar)).length;
     if (!isAICar && (sameModelCount > 1 || msg.sameCar)) {
-      // 种子用 sid（所有客户端拿到的参赛名单一致）：
-      // 涂装在任何一台机器上算出来都相同，不会出现"自己看是青色、别人看是紫色"
-      const livery = getRandomPartLivery(idx, c.number, c.id);
+      // 种子用 sid（所有客户端拿到的参赛名单一致）：车号在任意机器上算出来都相同
+      const livery = getRandomPartLivery(idx, c.number, c.id, cfg.livery);
       car.customLivery = livery;
-      // 同车竞技：服务器已给每位玩家分配互不相同的主题色与车号，直接用；
-      // 非同一场比赛的同款车（例如玩家开法拉利、AI 也出法拉利）：用随机涂装的主题色/车号，
-      // 免得小地图点位与车号和那台 AI 完全一样。
-      car.color = msg.sameCar ? (c.color || livery.color) : livery.color;
+      car.color = cfg.color;                       // 品牌主色，禁止被 randoms / c.color 覆盖
       car.number = msg.sameCar ? (c.number || livery.num) : livery.num;
     } else {
       car.customLivery = null;
-      car.color = c.color || cfg.color;
+      car.color = cfg.color;                       // 品牌主色（与 cfg.livery 涂装表一致）
       car.number = c.number || cfg.number;
     }
     // 远端车失联分档的视觉状态（1 / false = 正常；由 interpolateRemoteCars 每帧刷新）

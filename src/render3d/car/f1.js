@@ -1231,7 +1231,7 @@ export function create(car) {
   const preset = (car && car.livery && CAR_LIVERIES[car.livery]) ? CAR_LIVERIES[car.livery] : null;
   const liv = car && car.customLivery ? { ...(preset || {}), ...car.customLivery } : preset;
 
-  const baseColor = new THREE.Color(car.color || (liv && liv.grad && liv.grad[1]) || "#e02424");
+  const baseColor = new THREE.Color(car.color || (liv && (liv.color || (liv.grad && liv.grad[1]))) || "#e02424");
   const darkColor = (liv && liv.side)
     ? new THREE.Color(liv.side)
     : baseColor.clone().multiplyScalar(0.42);

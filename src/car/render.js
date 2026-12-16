@@ -3,149 +3,98 @@ import { M } from "../config.js";
 import { TAU, rrect } from "../utils.js";
 
 // 赛车涂装配色表：键为车型代号（与 AI_CONFIGS 的 livery 字段对应）
-// 随机赛车涂装配色板（同车竞技/同车型防撞色，包含全部颜色点位）
-export const RANDOM_LIVERY_PALETTES = [
-  {
-    name: "烈焰红金",
-    grad: ["#ff4d4d", "#d90429", "#8b0000"],
+// 每个条目的 color 必须与 carConfigs.js 对应品牌的 color 完全一致（品牌主色唯一来源）。
+export const CAR_LIVERIES = {
+  ferrari: {           // 法拉利 SF-24 · 品牌色 #ff3b3b
+    color: "#ff3b3b",
+    grad: ["#ff6b6b", "#e02424", "#991b1b"],
     side: "#b91c1c",
-    wing: "#ffd166",
+    wing: "#e02424",
     stripe: "rgba(255,255,255,.9)",
     helmet: "#ffd166",
-    numColor: "#ffffff",
-    color: "#ef233c",
+    num: "16",
+    numColor: "#ffffff"
   },
-  {
-    name: "海湾蓝橙",
-    grad: ["#7dd3fc", "#0284c7", "#075985"],
-    side: "#ea580c",
-    wing: "#f97316",
-    stripe: "rgba(249,115,22,.95)",
-    helmet: "#fb923c",
-    numColor: "#ffffff",
-    color: "#0284c7",
-  },
-  {
-    name: "曜石黑金",
-    grad: ["#334155", "#0f172a", "#020617"],
-    side: "#d97706",
+  redbull: {           // 红牛 RB20 · 品牌色 #00b4d8
+    color: "#00b4d8",
+    grad: ["#38bdf8", "#0284c7", "#075985"],
+    side: "#0369a1",
     wing: "#f59e0b",
-    stripe: "rgba(245,158,11,.92)",
-    helmet: "#fbbf24",
-    numColor: "#fde047",
-    color: "#d97706",
+    stripe: "rgba(255,255,255,.9)",
+    helmet: "#ef4444",
+    num: "1",
+    numColor: "#ffffff"
   },
-  {
-    name: "赛博霓虹",
-    grad: ["#22d3ee", "#06b6d4", "#0e7490"],
-    side: "#ec4899",
-    wing: "#f43f5e",
-    stripe: "rgba(244,63,94,.92)",
-    helmet: "#f43f5e",
-    numColor: "#ffffff",
-    color: "#ec4899",
-  },
-  {
-    name: "极速翠绿",
+  aston: {             // 阿斯顿·马丁 AMR24 · 品牌色 #10b981
+    color: "#10b981",
     grad: ["#34d399", "#059669", "#064e3b"],
     side: "#047857",
-    wing: "#ffffff",
+    wing: "#a3e635",
     stripe: "rgba(255,255,255,.9)",
     helmet: "#f97316",
-    numColor: "#ffffff",
-    color: "#10b981",
+    num: "14",
+    numColor: "#ffffff"
   },
-  {
-    name: "熔岩火橙",
-    grad: ["#fb923c", "#ea580c", "#9a3412"],
-    side: "#18181b",
-    wing: "#0f172a",
-    stripe: "rgba(255,255,255,.9)",
-    helmet: "#fde047",
-    numColor: "#ffffff",
-    color: "#ea580c",
-  },
-  {
-    name: "紫电幻影",
-    grad: ["#c084fc", "#9333ea", "#581c87"],
-    side: "#84cc16",
-    wing: "#a3e635",
-    stripe: "rgba(163,230,53,.9)",
-    helmet: "#bef264",
-    numColor: "#ffffff",
-    color: "#a855f7",
-  },
-  {
-    name: "钛银冰蓝",
-    grad: ["#ffffff", "#cbd5e1", "#475569"],
+  mercedes: {          // 梅奔 W15 · 品牌色 #e2e8f0
+    color: "#e2e8f0",
+    grad: ["#f8fafc", "#94a3b8", "#475569"],
     side: "#06b6d4",
-    wing: "#0891b2",
+    wing: "#06b6d4",
     stripe: "rgba(6,182,212,.95)",
     helmet: "#38bdf8",
-    numColor: "#0f172a",
-    color: "#0891b2",
+    num: "44",
+    numColor: "#0f172a"
   },
-  {
-    name: "荧光战蜂",
-    grad: ["#fef08a", "#eab308", "#854d0e"],
-    side: "#18181b",
-    wing: "#09090b",
+  su7ultra: {          // 小米 SU7 Ultra（灼烈黄）· 街车车体 · 品牌色 #f5c518
+    body: "road",      // road = 封闭座舱街车渲染，与 F1 开放式车体区分
+    color: "#f5c518",
+    grad: ["#fde047", "#f5c518", "#a16207"],
+    side: "#ca8a04",
+    wing: "#0a0a0a",
     stripe: "rgba(15,23,42,.9)",
-    helmet: "#0284c7",
-    numColor: "#0f172a",
-    color: "#eab308",
+    helmet: "#0ea5e9",
+    num: "7",
+    numColor: "#0f172a"
   },
-  {
-    name: "白红经典",
-    grad: ["#ffffff", "#f1f5f9", "#e2e8f0"],
-    side: "#dc2626",
-    wing: "#ef4444",
-    stripe: "rgba(220,38,38,.9)",
-    helmet: "#b91c1c",
-    numColor: "#dc2626",
-    color: "#e11d48",
+  yangwang: {          // 仰望 U9X（曜石黑金）· 街车车体 · 品牌色 #f59e0b
+    body: "road",
+    color: "#f59e0b",
+    grad: ["#475569", "#1e293b", "#020617"],
+    side: "#b45309",
+    wing: "#f59e0b",
+    stripe: "rgba(245,158,11,.92)",
+    helmet: "#f43f5e",
+    num: "9",
+    numColor: "#fbbf24"
   },
-  {
-    name: "极地冰霜",
-    grad: ["#e0f2fe", "#7dd3fc", "#0369a1"],
-    side: "#fb7185",
-    wing: "#f43f5e",
-    stripe: "rgba(251,113,133,.9)",
-    helmet: "#fda4af",
-    numColor: "#0f172a",
-    color: "#38bdf8",
-  },
-  {
-    name: "毒液暗夜",
-    grad: ["#27272a", "#18181b", "#09090b"],
-    side: "#ef4444",
-    wing: "#dc2626",
-    stripe: "rgba(239,68,68,.9)",
+  cyber: {             // Ai Motor Cyber · 品牌色 #a855f7
+    color: "#a855f7",
+    grad: ["#c084fc", "#a855f7", "#581c87"],
+    side: "#7c3aed",
+    wing: "#f59e0b",
+    stripe: "rgba(255,255,255,.9)",
     helmet: "#ef4444",
-    numColor: "#ef4444",
-    color: "#ef4444",
+    num: "55",
+    numColor: "#ffffff"
   },
-];
+  offroad: {           // 越野卡车 TRAIL RIG · 高底盘方盒子车体 · 品牌色 #c2551d
+    body: "truck",
+    color: "#c2551d",
+    grad: ["#e08a4a", "#c2551d", "#6b2f10"],
+    side: "#8a3d13",
+    wing: "#2c3238",
+    stripe: "rgba(240,240,240,.9)",
+    helmet: "#ffd166",
+    num: "23",
+    numColor: "#f5f6f8"
+  },
+};
 
-// 根据序号生成不重复的随机涂装与颜色点位
-export function getRandomLivery(slotIdx = 0, defaultNum = null) {
-  const p = RANDOM_LIVERY_PALETTES[(slotIdx * 3 + 1) % RANDOM_LIVERY_PALETTES.length];
-  // 车号点位生成：若未指定则依据发车格或随机点位
-  const numList = ["1", "16", "44", "55", "11", "81", "4", "63", "7", "9", "23", "77"];
-  const num = defaultNum || numList[slotIdx % numList.length] || String(slotIdx + 1);
-  return {
-    ...p,
-    num,
-  };
-}
-
-/* ================= 逐部件随机涂装（在线 PK 用） =================
-  与上面的整包配色板不同：不抽取现成的一套配色，而是车身渐变、侧箱、尾翼、
-  引擎盖拉花、头盔、车号颜色各自独立随机，同场多台车几乎不可能撞色。
-  车身三段渐变共用一个随机色相族（否则整车像调色盘），
-  其余部件强制与车身色相错开 70°~290°，保证部件之间看得清边界。 */
+/* ================= 同款车区分涂装（仅车号，不改品牌主色） =================
+  同场出现多辆同车型时，颜色必须严格跟随品牌：车身渐变、主色、侧箱、尾翼、
+  头盔等全部沿用 CAR_LIVERIES[liveryKey] 的品牌配色，只通过车号区分各台车。
+  seed 保证联机时同一台车在任意客户端算出的号码一致。 */
 const LIVERY_NUM_POOL = ["1", "16", "44", "55", "11", "81", "4", "63", "7", "9", "23", "77"];
-const LIVERY_NUM_COLORS = ["#ffffff", "#0f172a", "#fde047", "#f8fafc"];
 
 // 稳定种子：同一台车（sid / 车号）在任何客户端算出的涂装必须完全一样，
 // 否则联机时"自己屏幕上是青色车、别人屏幕上是紫色车"。
@@ -170,121 +119,18 @@ function mulberry32(a) {
   };
 }
 
-function hslStr(h, s, l, a = null) {
-  const hh = Math.round(((h % 360) + 360) % 360);
-  const ss = Math.round(s);
-  const ll = Math.round(l);
-  return a == null ? `hsl(${hh}, ${ss}%, ${ll}%)` : `hsla(${hh}, ${ss}%, ${ll}%, ${a})`;
-}
-
 // seed == null → 真随机（单机）；给 seed 则确定性生成（联机，靠 sid 对齐）
-export function getRandomPartLivery(slotIdx = 0, defaultNum = null, seed = null) {
+export function getRandomPartLivery(slotIdx = 0, defaultNum = null, seed = null, liveryKey = "ferrari") {
+  const base = CAR_LIVERIES[liveryKey] || CAR_LIVERIES.ferrari;
   const rnd = seed == null ? Math.random : mulberry32(hashSeed(seed));
-  const randRange = (a, b) => a + rnd() * (b - a);
-  const randHue = () => rnd() * 360;
-  // 与 base 色相至少错开 minGap，方向随机（制造强对比的部件色）
-  const contrastHue = (base, minGap) => {
-    const gap = randRange(minGap, 360 - minGap);
-    return base + (rnd() < 0.5 ? gap : -gap);
-  };
-
-  const hBody = randHue();
-  const satBody = randRange(60, 92);
-  const num = defaultNum || LIVERY_NUM_POOL[slotIdx % LIVERY_NUM_POOL.length] || String(slotIdx + 1);
+  const num = defaultNum || LIVERY_NUM_POOL[Math.floor(rnd() * LIVERY_NUM_POOL.length)] || String(slotIdx + 1);
   return {
-    name: "逐部件随机",
-    grad: [
-      hslStr(hBody + randRange(-12, 12), satBody, randRange(56, 72)),
-      hslStr(hBody, satBody, randRange(38, 50)),
-      hslStr(hBody + randRange(-16, 16), Math.min(96, satBody + 6), randRange(20, 30)),
-    ],
-    side: hslStr(contrastHue(hBody, 70), randRange(55, 90), randRange(32, 52)),
-    wing: hslStr(contrastHue(hBody, 90), randRange(70, 95), randRange(45, 62)),
-    stripe: hslStr(contrastHue(hBody, 90), randRange(70, 95), 72, 0.92),
-    helmet: hslStr(randHue(), randRange(75, 95), randRange(52, 68)),
-    numColor: LIVERY_NUM_COLORS[Math.floor(rnd() * LIVERY_NUM_COLORS.length)],
-    color: hslStr(hBody, 78, 52),        // 小地图 / HUD 排位条主题色跟随车身主色
+    ...base,
+    grad: [...base.grad],
+    color: base.color,       // 品牌主色，禁止随机
     num,
   };
 }
-
-export const CAR_LIVERIES = {
-  ferrari: {           // 法拉利 SF-24
-    grad: ["#ff6b6b", "#e02424", "#991b1b"],
-    side: "#b91c1c",
-    wing: "#e02424",
-    stripe: "rgba(255,255,255,.9)",
-    helmet: "#ffd166",
-    num: "16",
-    numColor: "#ffffff"
-  },
-  redbull: {           // 红牛 RB20
-    grad: ["#38bdf8", "#0284c7", "#075985"],
-    side: "#0369a1",
-    wing: "#f59e0b",
-    stripe: "rgba(255,255,255,.9)",
-    helmet: "#ef4444",
-    num: "1",
-    numColor: "#ffffff"
-  },
-  aston: {             // 阿斯顿·马丁 AMR24
-    grad: ["#34d399", "#059669", "#064e3b"],
-    side: "#047857",
-    wing: "#a3e635",
-    stripe: "rgba(255,255,255,.9)",
-    helmet: "#f97316",
-    num: "14",
-    numColor: "#ffffff"
-  },
-  mercedes: {          // 梅奔 W15
-    grad: ["#f8fafc", "#94a3b8", "#475569"],
-    side: "#06b6d4",
-    wing: "#06b6d4",
-    stripe: "rgba(6,182,212,.95)",
-    helmet: "#38bdf8",
-    num: "44",
-    numColor: "#0f172a"
-  },
-  su7ultra: {          // 小米 SU7 Ultra（灼烈黄）· 街车车体
-    body: "road",      // road = 封闭座舱街车渲染，与 F1 开放式车体区分
-    grad: ["#fde047", "#f5c518", "#a16207"],
-    side: "#ca8a04",
-    wing: "#0a0a0a",
-    stripe: "rgba(15,23,42,.9)",
-    helmet: "#0ea5e9",
-    num: "7",
-    numColor: "#0f172a"
-  },
-  yangwang: {          // 仰望 U9X（曜石黑金）· 街车车体
-    body: "road",
-    grad: ["#475569", "#1e293b", "#020617"],
-    side: "#b45309",
-    wing: "#f59e0b",
-    stripe: "rgba(245,158,11,.92)",
-    helmet: "#f43f5e",
-    num: "9",
-    numColor: "#fbbf24"
-  },
-  cyber: {           // cyber
-    grad: ["#00ff00", "#0000ff", "#fe8096"],
-    side: "#fe8096",
-    wing: "#f59e0b",
-    stripe: "rgba(255,255,255,.9)",
-    helmet: "#ef4444",
-    num: "55",
-    numColor: "#fe8096"
-  },
-  offroad: {         // 越野卡车 TRAIL RIG · 高底盘方盒子车体
-    body: "truck",
-    grad: ["#e08a4a", "#c2551d", "#6b2f10"],
-    side: "#8a3d13",
-    wing: "#2c3238",
-    stripe: "rgba(240,240,240,.9)",
-    helmet: "#ffd166",
-    num: "23",
-    numColor: "#f5f6f8"
-  },
-};
 
 export function drawCar(g, car, liveryKey = "ferrari") {
   const baseLivery = CAR_LIVERIES[car.livery || liveryKey] || CAR_LIVERIES.ferrari;
