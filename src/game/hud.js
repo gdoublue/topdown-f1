@@ -210,10 +210,14 @@ export function tickMsg(now) {
   if (msgTimer && now > msgTimer && race.state !== "finished") hideMsg(false);
 }
 
+export function updateSpeedHUD(car) {
+  if (car) setText(isAI ? el.speedVal : el.speed, String(Math.round(Math.abs(car.speed) / M * 3.6)));
+}
+
 // 单人模式 HUD
 export function updateHUD(car) {
   if (!car) return;
-  setText(el.speed, String(Math.round(Math.abs(car.speed) / M * 3.6)));
+  updateSpeedHUD(car);
   const maxLaps = effectiveLaps(currentTrack?.laps);
   setText(el.lap, Math.min(car.lap || race.lap, maxLaps) + "/" + maxLaps);
   let t = 0;
@@ -312,7 +316,7 @@ export function updateAIHUD(cars, focusIndex, onSelectCar) {
   setText(el.carBadgeModel, carModelLabel(activeCar));
   if (el.carColorDot) el.carColorDot.style.backgroundColor = activeCar.color || "#ff3b3b";
   setText(el.statusPos, focusRank >= 0 ? `P${focusRank + 1}` : "P—");
-  setText(el.speedVal, String(Math.round(Math.abs(activeCar.speed) * 3.6)));
+  updateSpeedHUD(activeCar);
 
   const gTotal = activeCar.gTotal || 0;
   setText(el.gVal, gTotal.toFixed(1));

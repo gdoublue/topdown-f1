@@ -51,6 +51,7 @@ const SVG_NEXT = `<svg viewBox="0 0 32 32" class="mrc-arrow-svg" aria-hidden="tr
 
 function shortCamLabel(fullLabel = "") {
   if (fullLabel.includes("低机位")) return "近景";
+  if (fullLabel.includes("第一人称")) return "车手";
   if (fullLabel.includes("远景")) return "远景";
   if (fullLabel.includes("俯瞰")) return "俯瞰";
   return "追尾";

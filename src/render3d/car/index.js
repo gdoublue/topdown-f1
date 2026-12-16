@@ -1,5 +1,4 @@
-// 3D 车辆视觉体注册表与门面：对外 API 与拆分前完全一致
-// （renderer.js 只依赖 createCarMesh / syncCarMesh / disposeCarMesh）。
+// 3D 车辆视觉体注册表与门面
 // 一个车型一个文件：新增车型 → 建 car/<id>.js（导出 id / match / create / sync / dispose）
 //   → 在下方 MODELS 与 ORDER 登记。
 import { syncCarPose, syncWheels, syncBrakeLights, syncFrontWheels, applyGhost } from "./shared.js";
@@ -34,6 +33,13 @@ export function syncCarMesh(root, car, dt) {
   if (!u.isGlb) syncWheels(root, car, ctx);
   model.sync(root, car, ctx);
   applyGhost(root, ctx.ghostA);
+}
+
+export function setDriverView(root, car, blend) {
+  const u = root.userData;
+  if (u.modelId === "f1") return f1.setDriverView(root, car, blend);
+  // 封闭车顶会挡住视线。退出时仍须尊重幽灵车和退赛状态。
+  if (!u.isGlb || u.glbReady) root.visible = blend <= 0.6 && u.lastAlpha > 0.02;
 }
 
 export function disposeCarMesh(root) {

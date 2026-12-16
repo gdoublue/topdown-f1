@@ -604,6 +604,24 @@ body.is-mobile textarea {
     height: 44px !important;
     justify-content: center !important;
   }
+  @media (orientation: landscape) and (min-width: 640px) {
+    body.driver-view.mobile-spectate-dock #carStatusPanel {
+      left: auto !important;
+      right: max(3vw, env(safe-area-inset-right)) !important;
+      transform: skewX(-8deg) !important;
+      width: min(226px, 34vw) !important;
+    }
+    body.driver-view .mrc-spectate-dock {
+      left: max(2vw, env(safe-area-inset-left));
+      transform: none;
+      justify-content: center;
+    }
+    body.driver-view .mrc-spec-top { position: absolute; }
+    body.driver-view .mrc-driver-pill { max-width: min(23vw, 210px); height: 38px; }
+    body.driver-view .mrc-spec-spacer { width: min(23vw, 210px); }
+    body.driver-view .mrc-car-arrow { width: clamp(38px, 6vw, 52px); }
+    body.driver-view .mrc-return-btn { position: absolute; bottom: calc(100% + 8px); }
+  }
 
   /* 手机端可折叠实时排位切车抽屉（点击右上「排位」或车手名牌展开，点选任意车手即切视角） */
   body.ai-mode.mobile-standings-open #standingsPanel {

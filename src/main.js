@@ -12,7 +12,7 @@ import * as fx from "./game/effects.js";
 import { race, resetRace, startRaceCountdown, tickCountdown, initCarRaceState, updateCarLap, simClock, advanceSimClock, resetSimClock } from "./game/race.js";
 import { preloadCars } from "./render3d/car/index.js";
 import { showSingleLoading, updateSingleProgress, showMultiLoading, updateMultiProgress, hideRaceLoading } from "./ui/loadingUI.js";
-import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, updatePitNotice, setOnSelectCar, showStartLights, hideStartLights } from "./game/hud.js";
+import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, updateSpeedHUD, updatePitNotice, setOnSelectCar, showStartLights, hideStartLights } from "./game/hud.js";
 import { initTuner, syncTuner, setTunerEnabled } from "./game/tuner.js";
 import {
   initMenuPanels, currentStep, showModeStep, showCarStep, showTrackStep, showOnlineStep,
@@ -1959,7 +1959,9 @@ function initViewTools() {
     applyZoom();
   }
 
-  // 固定机位（与移动端「视角」按钮一致）：4 个固定机位直选，只保留视野缩放的拉近拉远。
+  // 固定机位（与移动端「视角」按钮一致）：机位按钮直选，只保留视野缩放的拉近拉远。
+  const camToastDots = document.getElementById("camToastDots");
+  if (camToastDots) camToastDots.innerHTML = CAMERA_MODES.map(() => "<i></i>").join("");
   const camChips = document.getElementById("camChips");
   if (camChips) {
     camChips.innerHTML = CAMERA_MODES.map(m =>
@@ -2219,6 +2221,8 @@ function frame(ts) {
   // 计时塔属于低频信息：10~12Hz 肉眼完全够用。144Hz 屏上每帧刷 8 行 DOM（约 160 次写操作）
   // 会把 6.9ms 的单帧预算吃掉一大块，这是双人联机掉到 30fps 的主要来源之一。
   const tHud0 = performance.now();
+  // 方向盘和 HUD 同帧显示相同的车速，不提高整座计时塔的刷新频率。
+  if (getCamera3DId() === "first") updateSpeedHUD(activeCar);
   if (mode !== "solo") {
     if (now - lastAiHudAt >= AI_HUD_INTERVAL_MS) {
       lastAiHudAt = now;
@@ -2253,6 +2257,7 @@ window.addEventListener("blur", () => {
 
 function syncCamChips() {
   const id = getCamera3DId();
+  document.body.classList.toggle("driver-view", id === "first");
   document.querySelectorAll("#camChips .speed-chip").forEach(chip => {
     chip.classList.toggle("active", chip.getAttribute("data-cam") === id);
   });
@@ -2280,7 +2285,7 @@ function showCamToast(label, sub = "") {
 function cycleCameraWithToast(fromTouch = false) {
   const label = cycleCamera3D();
   syncCamChips();
-  const sub = fromTouch ? "点击「视角」继续切换 4 种机位" : "按 V 继续切换 · VIEW 面板可选机位";
+  const sub = fromTouch ? `点击「视角」继续切换 ${CAMERA_MODES.length} 种机位` : "按 V 继续切换 · VIEW 面板可选机位";
   showCamToast(label, sub);
   return label;
 }

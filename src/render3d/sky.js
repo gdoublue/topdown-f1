@@ -31,6 +31,8 @@ const VERTEX_SHADER = /* glsl */ `
   void main() {
     vDir = position;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    // 后视镜只绘制近处场景，天空仍覆盖远裁剪面。
+    gl_Position.z = min(gl_Position.z, gl_Position.w);
   }
 `;
 

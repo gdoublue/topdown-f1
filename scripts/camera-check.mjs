@@ -5,8 +5,9 @@ import * as THREE from "three";
 import { resetCamera, updateCamera, setZoomScale } from "../src/game/camera.js";
 import {
   CAMERA_MODES, init3DCamera, update3DCamera, setCameraModeById, cycleCameraMode,
-  getCamera3DId, setLookRight, setLookLeft, resetLookDirection,
+  getCamera3DId, getFirstPersonBlend, setLookRight, setLookLeft, resetLookDirection,
 } from "../src/render3d/camera3d.js";
+import { aimMirror, mirrorMounts, createRearMirrors } from "../src/render3d/mirrors.js";
 
 const dt = 1 / 60;
 
@@ -40,7 +41,7 @@ test("300 km/h 追尾切近景无首帧前窜，切远景后不重新积累世�
   let prev = frame();
   assert.ok(prev.offset.distanceTo(start.offset) < 0.05);
   for (let i = 0; i < 100; i++) prev = frame();
-  cycleCameraMode();
+  setCameraModeById("far");
   for (let i = 0; i < 100; i++) {
     const cur = frame();
     const forward = car.speed * dt + cur.offset.x - prev.offset.x;
@@ -51,9 +52,11 @@ test("300 km/h 追尾切近景无首帧前窜，切远景后不重新积累世�
   assert.ok(Math.abs(prev.fov - 54) < 0.002);
 });
 
-test("四机位双向切换全程保持赛车在画面内，弯道跨过 ±π 也不翻转", () => {
-  for (const a of CAMERA_MODES) {
-    for (const b of CAMERA_MODES) {
+const exterior = CAMERA_MODES.filter(m => m.id !== "first");
+
+test("四个车外机位双向切换全程保持赛车在画面内，弯道跨过 ±π 也不翻转", () => {
+  for (const a of exterior) {
+    for (const b of exterior) {
       if (a === b) continue;
       const { camera, car, frame } = drive(a.id);
       car.angle = Math.PI - 0.12;
@@ -77,6 +80,119 @@ test("四机位双向切换全程保持赛车在画面内，弯道跨过 ±π �
       }
     }
   }
+});
+
+test("五机位顺序与 VIEW 一致，第一人称与四个车外机位往返，近裁剪面复原", () => {
+  drive();
+  for (const id of ["close", "first", "far", "top", "chase"]) {
+    cycleCameraMode();
+    assert.equal(getCamera3DId(), id);
+  }
+  for (const { id } of exterior) {
+    const { car, camera, frame } = drive(id);
+    setCameraModeById("first");
+    let prev = 0;
+    for (let i = 0; i < 90; i++) {
+      const old = camera.quaternion.clone();
+      frame();
+      assert.ok(old.angleTo(camera.quaternion) < 0.19, id);
+      const w = getFirstPersonBlend();
+      assert.ok(w >= prev && w - prev < 0.16);
+      prev = w;
+    }
+    assert.ok(Math.abs(camera.near - 0.08) < 0.0001);
+    const lead = new THREE.Vector3(car.x + 13, car.roadY + 0.55, car.y).project(camera);
+    assert.ok(Math.abs(lead.x) < 0.001 && Math.abs(lead.y) < 0.2 && lead.z < 1);
+    const before = frame();
+    setZoomScale(2);
+    for (let i = 0; i < 90; i++) frame();
+    assert.ok(camera.fov < before.fov && frame().offset.distanceTo(before.offset) < 0.001);
+    setCameraModeById(id);
+    for (let i = 0; i < 90; i++) frame();
+    assert.ok(Math.abs(camera.near - 0.3) < 0.0001);
+    assert.ok(getFirstPersonBlend() < 0.001);
+  }
+});
+
+test("横坡上眼点锁在悬挂车身，左右侧看只转头，松开回正不滞后", () => {
+  const { car, camera } = drive("first");
+  const root = new THREE.Group(), body = new THREE.Group();
+  root.add(body);
+  body.position.y = -0.006;
+  body.rotation.set(0.023, 0, -0.012);
+  const forward = new THREE.Vector3(), eye = new THREE.Vector3();
+  for (let i = 0; i < 200; i++) {
+    car.angle = 3.05 + i * 0.012;
+    car.x += car.speed * dt * Math.cos(car.angle);
+    car.y += car.speed * dt * Math.sin(car.angle);
+    root.position.set(car.x, car.roadY, car.y);
+    root.rotation.set(0.12, -car.angle, -0.04, "YXZ");
+    setLookLeft(i < 60);
+    setLookRight(i >= 60 && i < 120);
+    update3DCamera(car, dt, dt, body);
+    const inverse = body.matrixWorld.clone().invert();
+    eye.copy(camera.position).applyMatrix4(inverse);
+    assert.ok(eye.distanceTo(new THREE.Vector3(0.36, 0.812, 0)) < 1e-5);
+    camera.getWorldDirection(forward).transformDirection(inverse);
+    if (i === 59) assert.ok(forward.z < -0.96);
+    if (i === 119) assert.ok(forward.z > 0.96);
+  }
+  assert.ok(forward.x > 0.99 && Math.abs(forward.z) < 1e-5);
+});
+
+test("后视镜按眼点反射到同侧后方，车头偏航和横坡不改变相对视野", () => {
+  const body = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.15, 2.6, 0.04, "YXZ"));
+  body.setPosition(305, 40, 619);
+  const camera = new THREE.PerspectiveCamera();
+  const eye = new THREE.Vector3(0.36, 0.812, 0).applyMatrix4(body);
+  for (const { side, pose } of mirrorMounts) {
+    aimMirror(camera, body.clone().multiply(pose), eye);
+    const axis = camera.getWorldDirection(new THREE.Vector3()).transformDirection(body.clone().invert());
+    assert.ok(axis.x < -0.93 && axis.z * side > 0.18 && Math.abs(axis.y) < 0.08);
+  }
+});
+
+test("双镜只给当前焦点车生成画面，切车后解绑，渲染失败也会恢复主画面和阴影状态", () => {
+  const { camera } = drive("first");
+  const scene = new THREE.Scene();
+  const cars = [new THREE.Group(), new THREE.Group()];
+  for (const car of cars) {
+    car.userData.chassis = new THREE.Group();
+    car.add(car.userData.chassis);
+    car.position.copy(camera.position).sub(new THREE.Vector3(0.36, 0.812, 0));
+    scene.add(car);
+  }
+  const mirrors = createRearMirrors();
+  const viewport = new THREE.Vector4(0, 0, 1280, 720);
+  const scissor = new THREE.Vector4(10, 5, 640, 360);
+  let crop = false;
+  const maps = new Set();
+  const renderer = {
+    shadowMap: { enabled: true, autoUpdate: true, needsUpdate: false },
+    getViewport: v => v.copy(viewport),
+    setViewport: (...args) => args[0].isVector4 ? viewport.copy(args[0]) : viewport.set(...args),
+    getScissor: v => v.copy(scissor),
+    setScissor: (...args) => args[0].isVector4 ? scissor.copy(args[0]) : scissor.set(...args),
+    getScissorTest: () => crop,
+    setScissorTest: v => { crop = v; },
+    render() {
+      assert.equal(cars.filter(car => car.visible).length, 1);
+      assert.ok(crop && !this.shadowMap.autoUpdate);
+    },
+    copyFramebufferToTexture: map => maps.add(map),
+  };
+  mirrors.render(renderer, scene, camera, cars[0]);
+  assert.equal(maps.size, 2);
+  mirrors.render(renderer, scene, camera, cars[1]);
+  assert.equal(cars[0].userData.chassis.children.length, 0);
+  assert.equal(maps.size, 2);
+  mirrors.hide();
+  assert.equal(cars[1].userData.chassis.children.length, 0);
+  renderer.render = () => { throw new Error("test"); };
+  assert.throws(() => mirrors.render(renderer, scene, camera, cars[0]), /test/);
+  assert.ok(cars.every(car => car.visible) && !crop && renderer.shadowMap.autoUpdate);
+  assert.deepEqual(viewport.toArray(), [0, 0, 1280, 720]);
+  assert.deepEqual(scissor.toArray(), [10, 5, 640, 360]);
 });
 
 test("过渡中改目标沿用当前速度，连续切换后落在最后选定的机位", () => {

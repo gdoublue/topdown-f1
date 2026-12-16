@@ -4,9 +4,14 @@ import * as THREE from "three";
 import { onTrackChange } from "../track/geometry.js";
 import { race } from "../game/race.js";
 import { buildTrackScene, createSky, setGantryLights, setMaxAnisotropy, updateSkyDome, updateTrackVisibility, SKY_HORIZON, skySystem } from "./track3d.js";
-import { createCarMesh, syncCarMesh, disposeCarMesh } from "./car/index.js";
+import { createCarMesh, syncCarMesh, setDriverView, disposeCarMesh } from "./car/index.js";
 import { initEffects3D, updateEffects3D } from "./effects3d.js";
-import { init3DCamera, update3DCamera, cycleCameraMode, getCamera3DLabel, CAMERA_MODES, setTopPitchDeg, setTopYawDeg, useTopCameraMode, setCameraModeById, setLookLeft, setLookRight, resetLookDirection } from "./camera3d.js";
+import { createRearMirrors } from "./mirrors.js";
+import {
+  init3DCamera, update3DCamera, cycleCameraMode, getCamera3DId, getCamera3DLabel, CAMERA_MODES,
+  setTopPitchDeg, setTopYawDeg, useTopCameraMode, setCameraModeById, setLookLeft, setLookRight,
+  resetLookDirection, getFirstPersonBlend,
+} from "./camera3d.js";
 
 let renderer = null;
 let scene = null;
@@ -15,6 +20,7 @@ let sun = null;
 let carGroup = null;
 let aiLine = null;
 let aiTargetRing = null;
+let mirrors = null;
 
 const carVisuals = new Map();   // car 对象 → THREE.Group
 
@@ -201,7 +207,11 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
 
   // 车辆跟随使用比赛步长，机位过渡使用实际帧间隔。
   if (focusCar) {
-    update3DCamera(focusCar, dt, opts.viewDt);
+    const focus = carVisuals.get(focusCar);
+    update3DCamera(focusCar, dt, opts.viewDt, focus.userData.chassis || focus);
+    // 眼点和车内可见性使用同一帧的车身姿态、同一个切换进度。
+    const blend = getFirstPersonBlend();
+    for (const [car, v] of carVisuals) setDriverView(v, car, v === focus ? blend : 0);
     updateTrackVisibility(camera, focusCar);
     const ry = focusCar.roadY || 0;
     // 阴影光源严格沿太阳真实矢量方向入射，与天空中物理太阳圆盘位置 100% 同步
@@ -214,5 +224,13 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   setGantryLights(race.state === "countdown" ? (race.lights | 0) : 0);
 
   updateEffects3D(cars, dt);
+  // 离开车手视角当帧停止反射。首次启动时先由主相机生成可复用的阴影贴图。
+  const driver = getCamera3DId() === "first" && getFirstPersonBlend() > 0.9 && carVisuals.get(focusCar);
+  if (driver?.visible && driver.userData.modelId === "f1" && (!renderer.shadowMap.enabled || sun.shadow.map)) {
+    mirrors ??= createRearMirrors();
+    mirrors.render(renderer, scene, camera, driver);
+  } else {
+    mirrors?.hide();
+  }
   renderer.render(scene, camera);
 }
