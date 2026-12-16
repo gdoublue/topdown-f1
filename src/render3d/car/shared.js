@@ -5,8 +5,9 @@ import { brakeLoad, chassisFor, estimatedWheelAngle, wheelYaw } from "../../car/
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { roadAt, pts, nor, tan } from "../../track/geometry.js";
-import { sampleGroundMeshY } from "../track/props.js";
+import { sampleGroundMeshY, kerbLiftAt } from "../track/props.js";
 import { nearestIndex } from "../../car/physics.js";
+import { impactMotion } from "../../game/impacts.js";
 
 export const _up = new THREE.Vector3(0, 1, 0);
 export const _one = new THREE.Vector3(1, 1, 1);
@@ -234,6 +235,7 @@ export function syncCarPose(root, car, dt) {
   let roadY = car.roadY || 0;
   let roadPitch = car.roadPitch || 0;
   let roadRoll = car.roadRoll || 0;
+  let kerbLift = 0, frontLift = 0;
   if (car.trackS != null && surf !== 2) {
     const nearI = car.nearIdx || 0;
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
@@ -248,7 +250,11 @@ export function syncCarPose(root, car, dt) {
       const p = pts[idx] || { x: 0, y: 0 }, n = nor[idx] || { x: 0, y: 1 };
       const dx = wx - p.x, dz = wz - p.y;
       const off = dx * n.x + dz * n.y;
-      return pNear.y + pNear.bank * off;
+      const y = pNear.y + pNear.bank * off;
+      const lift = kerbLiftAt(wx, wz, y);
+      kerbLift = Math.max(kerbLift, lift);
+      if (ax === frontX) frontLift += Math.sign(lat) * lift;
+      return y + lift;
     };
 
     const yFL = sampleWheelSurf(frontX, frontZ);
@@ -274,12 +280,10 @@ export function syncCarPose(root, car, dt) {
     roadY = midY + maxPen;
   }
 
-  // 沥青表面在 roadElev + 0.050m，路缘石在 roadElev + 0.068m：
-  // 基准抬升 +0.054m 使四轮微压 4mm 贴紧 0.050m 沥青表面，全赛道四轮绝不穿透
+  // 四个接地点已包含独立的路缘高差，不再按车身中心的地表类型整体抬升。
   const u = root.userData;
   const stepDt = Math.min(dt || 0.016, 0.05);
-  const targetKerbLift = surf === 1 ? 0.016 : 0;
-  u.kerbLift = (u.kerbLift || 0) + (targetKerbLift - (u.kerbLift || 0)) * Math.min(1, stepDt * 22);
+  u.kerbLift = kerbLift;
 
   // 冲出赛道进入草坪 (surf === 2) 时：直接采样 3D 草地三角形网格的精确高度与法向坡度，
   // 既可平滑贴合草坪起伏，又通过 Math.max 硬下限保证车身与四轮 100% 绝不陷入草地网格以下
@@ -288,7 +292,7 @@ export function syncCarPose(root, car, dt) {
   u.offTrackBlend = (u.offTrackBlend || 0)
     + (targetOffTrack - (u.offTrackBlend || 0)) * Math.min(1, stepDt * (surf === 2 ? 6.5 : 14));
 
-  let baseY = roadY + 0.054 + u.kerbLift;
+  let baseY = roadY + 0.054;
   if (u.offTrackBlend > 0.001) {
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
     const gFront = sampleGroundMeshY(car.x + ca * frontX, car.y + sa * frontX);
@@ -306,13 +310,13 @@ export function syncCarPose(root, car, dt) {
     baseY = Math.max(baseY, gCenter + 0.020);
   }
 
-  // 压上 FIA 锯齿路缘石（每块 1.2m）时的高频悬挂跳动与震颤
-  const kerbRumble = surf === 1
-    ? Math.sin((car.trackS || 0) * 5.24) * 0.0048 * Math.min(1, spd / 22)
-    : 0;
+  // 由前轮左右高差的瞬时变化反馈方向盘；轮胎已经贴合肋面，车身无需再叠加正弦跳动。
+  const kerbKick = THREE.MathUtils.clamp((frontLift - (u.frontLift ?? frontLift)) * 30, -1, 1)
+    * Math.min(1, spd / 22);
+  u.frontLift = THREE.MathUtils.lerp(u.frontLift ?? frontLift, frontLift, 1 - Math.exp(-stepDt * 38));
   const grassShake = car.shake > 0.2 ? Math.random() * car.shake * 0.01 : 0;
 
-  const finalY = baseY + kerbRumble + grassShake;
+  const finalY = baseY + grassShake;
   car.visY = finalY;
   root.position.set(car.x, finalY, car.y);
   // 赛道纵向剖面姿态（YXZ 欧拉：yaw ∘ pitch ∘ roll，小角近似）：
@@ -327,9 +331,9 @@ export function syncCarPose(root, car, dt) {
 
   // 保持车底接触暗影紧贴沥青/路肩表层，不随悬挂跳动悬空
   if (u.aoShadow) {
-    u.aoShadow.position.y = Math.max(0.002, 0.006 - u.kerbLift * 0.5 - kerbRumble);
+    u.aoShadow.position.y = Math.max(0.002, 0.006 - u.kerbLift * 0.5);
   }
-  return { spd, surf, dt, stepDt, ghostA, kerbRumble };
+  return { spd, surf, dt, stepDt, ghostA, kerbKick, impact: impactMotion(car) };
 }
 
 // 四轮滚动与转向（F1 / 越野卡车共用；支持单轮锁胎减速/抱死停转视觉反馈）

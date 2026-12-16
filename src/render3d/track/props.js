@@ -1,15 +1,17 @@
-import { KERB_WIDTH } from "../../track/surface.js";
-import { pitLocal, pitOpening, pitSection } from "../../track/pitLane.js";
+import { DEFAULT_KERB_COLORS, KERB_WIDTH, EDGE_LINE_WIDTH } from "../../track/surface.js";
+import { pitLocal, pitSection, pitOpening } from "../../track/pitLane.js";
+import { kerbGeometry } from "./kerbs.js";
+import { astraPlan, sample as sampleLine } from "../../game/astraLine.js";
 // 赛道通用景物构建器：沥青/边线/路牙/起终点线/地面/树木/看台/龙门架/维修区/广告牌/桥墩/云。
 // 全部从 geometry.js 权威数据构建；赛道间差异通过 options（树密度/云数/广告牌配色等）
 // 与各赛道 decorate 钩子（track/tracks/<id>.js）注入。
 import * as THREE from "three";
 import {
-  pts, N, nor, tan, hw, kerbFlag, cumDist, curvS, isLinear, roadElev, roadAt, grade as roadGrade, bridges, indexAtDistance, LAP_LENGTH, pitLane
+  pts, N, nor, tan, hw, currentTrack, cumDist, curvS, isLinear, roadElev, roadAt, grade as roadGrade, bridges, indexAtDistance, LAP_LENGTH, pitLane
 } from "../../track/geometry.js";
 import {
-  hash01, sampleIndices, ribbonGeometry, quadSegmentsGeometry,
-  asphaltTextures, grassTexture, checkerTexture, kerbTextures, maxAniso, makeGroundSampler
+  hash01, sampleIndices, ribbonGeometry, ASPHALT_TILE, WEAR_SPAN, WEAR_REPEAT,
+  asphaltTextures, grassTexture, checkerTexture, kerbTextures, edgePaintTexture, maxAniso, makeGroundSampler
 } from "./shared.js";
 import { layoutTrees } from "./treeLayout.js";
 
@@ -17,8 +19,8 @@ let groundAt = null;   // 每次 buildTrackScene 重建；buildXXX 里取地面�
 let _nearGridY = null; // 近处 256×256 精细草地网格顶点高度缓存（供车辆/镜头精确三角形插值）
 let _nearCx = 0, _nearCz = 0, _nearSpan = 1, _nearSeg = 256;
 
-// 车身和镜头只查询附加铺装。胎印还需要主路、路肩和标线，分开索引以免改变车身高度。
-const pavement = new Map(), road = new Map(), paint = new Map();
+// 地坪、车轮和胎印按各自需要查询表面。草肩在铺装层以下，最后投影。
+const pavement = new Map(), road = new Map(), paint = new Map(), kerb = new Map(), verge = new Map();
 const CELL = 4;
 const cellKey = (x, z) => Math.floor(x / CELL) + 65536 * Math.floor(z / CELL);
 export let surfaceVersion = 0;
@@ -27,6 +29,8 @@ export function prepareGroundSampler() {
   pavement.clear();
   road.clear();
   paint.clear();
+  kerb.clear();
+  verge.clear();
   _nearGridY = null;
   surfaceVersion++;
   groundAt = makeGroundSampler();
@@ -62,8 +66,8 @@ function indexSurface(grid, geometry) {
   }
 }
 
-function surfaceHeight(x, z, grass) {
-  const faces = pavement.get(cellKey(x, z));
+function surfaceHeight(x, z, grass, grid = pavement) {
+  const faces = grid.get(cellKey(x, z));
   if (!faces) return grass;
   let height = grass;
   for (const { p, a, b, c } of faces) {
@@ -78,10 +82,22 @@ function surfaceHeight(x, z, grass) {
   return height;
 }
 
+// 与胎印共用路肩三角形。没有路肩、或立交另一层的面不参与本轮接地。
+export function kerbLiftAt(x, z, roadY) {
+  const surface = roadY + 0.05;
+  const rise = surfaceHeight(x, z, surface, kerb) - surface;
+  return rise < 0.12 ? rise : 0;
+}
+
+// 仅在碰撞碎屑附近查询，落到横坡、路肩或缓冲区时继承实际落点的高度。
+export function contactFloor(x, z) {
+  return surfaceHeight(x, z, surfaceHeight(x, z, sampleGroundMeshY(x, z), road), kerb);
+}
+
 // 从最上层的标线开始，同一个面可能横跨多格，只需裁剪一次。
 export function visitSkidSurfaces(x0, z0, x1, z1, visit) {
   const seen = new Set();
-  for (const grid of [paint, road, pavement]) {
+  for (const grid of [paint, kerb, road, pavement, verge]) {
     for (let x = Math.floor(x0 / CELL) * CELL; x <= x1; x += CELL) {
       for (let z = Math.floor(z0 / CELL) * CELL; z <= z1; z += CELL) {
         const faces = grid.get(cellKey(x, z));
@@ -130,10 +146,10 @@ export function sampleGroundMeshY(x, z) {
       const y10 = _nearGridY[base + 1];
       const y01 = _nearGridY[base + row];
       const y11 = _nearGridY[base + row + 1];
-      if (fx + fz <= 1) {
-        return surfaceHeight(x, z, y00 + fx * (y10 - y00) + fz * (y01 - y00));
-      }
-      return surfaceHeight(x, z, y11 + (1 - fx) * (y01 - y11) + (1 - fz) * (y10 - y11));
+      const grass = fx + fz <= 1
+        ? y00 + fx * (y10 - y00) + fz * (y01 - y00)
+        : y11 + (1 - fx) * (y01 - y11) + (1 - fz) * (y10 - y11);
+      return surfaceHeight(x, z, surfaceHeight(x, z, grass, verge));
     }
   }
   return groundAt ? groundAt(x, z) : 0;
@@ -204,30 +220,67 @@ export function buildGround() {
   addPatch(farSize, strip, cx, cz + (near + strip) / 2, 40, 12);
   addPatch(strip, near, cx - (near + strip) / 2, cz, 12, 40);
   addPatch(strip, near, cx + (near + strip) / 2, cz, 12, 40);
+  if (currentTrack.kerbs) group.add(buildVerge(mat));
   return group;
 }
 
-// 以实际弧长采样前后弯的曲率，沿外侧入弯、内侧过弯、外侧出弯布置积胶。
-// 贴图 UV 仍在整幅路面上均匀展开，避免骨料与铺装缝跟着走线扭动。
+// 底层地形为防穿模向下留了 35 cm。靠赛道的一圈草肩沿横坡托住路缘，
+// 再用数米宽的斜面接回实际草地网格，避免从弯道内侧看见路面悬空。
+function buildVerge(material) {
+  const positions = [], uv = [], indices = [];
+  const shelf = currentTrack.edgeProfile ? 2 : KERB_WIDTH;
+  for (const side of [-1, 1]) {
+    const start = positions.length / 3;
+    for (let i = 0; i < N; i++) {
+      const opening = side === pitLane?.side && pitOpening(pitLane, cumDist[i]);
+      for (const [j, distance] of [0, shelf, 5.8].entries()) {
+        const off = side * (hw[i] + distance);
+        const x = pts[i].x + off * nor[i].x, z = pts[i].y + off * nor[i].y;
+        const y = j === 2 ? sampleGroundMeshY(x, z) - 0.015 : roadElev(i, off) + 0.032;
+        positions.push(x, y, z);
+        uv.push(x / 24, z / 24);
+        if (!j || opening) continue;
+        const a = start + i * 3 + j, b = start + ((i + 1) % N) * 3 + j;
+        if (side > 0) indices.push(a - 1, a, b, a - 1, b, b - 1);
+        else indices.push(a - 1, b, a, a - 1, b - 1, b);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  indexSurface(verge, geo);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+// 与 AI 共用赛车线。两组 UV 独立，闭环各取整圈数，起终点没有接缝。
 export function asphaltGeometry() {
-  const positions = [], colors = [], uv = [], indices = [];
-  const strength = s => Math.tanh(65 * curvS[indexAtDistance(s)]);
+  const positions = [], colors = [], uv = [], wearUV = [], indices = [];
+  const plan = astraPlan({ x: pts[0].x, y: pts[0].y });
+  const repeats = meters => isLinear ? 1 / meters : Math.max(1, Math.round(LAP_LENGTH / meters)) / LAP_LENGTH;
+  const paving = repeats(ASPHALT_TILE), rubber = repeats(WEAR_REPEAT);
   const columns = isLinear ? 12 : 20;
   for (const [row, i] of sampleIndices().entries()) {
     const s = row === N ? LAP_LENGTH : cumDist[i];
-    const here = (strength(s - 14) + 2 * strength(s) + strength(s + 14)) / 4;
-    const before = strength(s - 75), after = strength(s + 75);
-    const line = Math.tanh(here * 1.35 - 0.62 * (after + before)) * (hw[i] - 1.6);
-    const braking = Math.max(0, Math.abs(after) - Math.abs(here));
+    const line = sampleLine(plan, s);
+    let braking = 0;
+    for (const ds of [-16, -8, 0, 8, 16]) {
+      braking += THREE.MathUtils.clamp(-sampleLine(plan, s + ds).accel / plan.brake, 0, 1) / 5;
+    }
+    const load = 0.018 + 0.21 * Math.tanh(92 * Math.abs(line.k)) + 0.19 * braking;
     for (let k = 0; k <= columns; k++) {
       const u = k / columns, offset = hw[i] * (1 - 2 * u);
       positions.push(pts[i].x + nor[i].x * offset, roadElev(i, offset) + 0.05, pts[i].y + nor[i].y * offset);
-      uv.push(u, s / 16);
-      const d = Math.abs(offset - line);
-      const rubber = Math.exp(-0.26 * d * d) * (0.17 + 0.12 * Math.abs(here));
-      const tire = Math.exp(-(((d - 0.81) / 0.39) ** 2)) * (0.055 + 0.19 * braking);
-      const tint = 1 - rubber - tire - hash01(i, k) * 0.035;
-      colors.push(tint, tint, tint);
+      uv.push(-offset / ASPHALT_TILE, s * paving);
+      const d = offset - line.lat;
+      wearUV.push(isLinear ? 0 : 0.5 + d / WEAR_SPAN, s * rubber);
+      const dust = Math.exp(-0.85 * (hw[i] - Math.abs(offset)));
+      const tint = 1 + (hash01(i, k) - 0.5) * 0.065 - load * Math.exp(-0.20 * d * d);
+      colors.push(tint + 0.19 * dust, tint + 0.16 * dust, tint + 0.12 * dust);
       if (!row || !k) continue;
       const b = row * (columns + 1) + k, a = b - columns - 1;
       indices.push(a - 1, b - 1, b, a - 1, b, a);
@@ -236,6 +289,7 @@ export function asphaltGeometry() {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute("uv1", new THREE.Float32BufferAttribute(wearUV, 2));
   geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
@@ -251,11 +305,20 @@ export function buildAsphalt() {
     map: tex.map,
     vertexColors: true,
     normalMap: tex.normalMap,
-    normalScale: new THREE.Vector2(0.38, 0.38),
+    normalScale: new THREE.Vector2(0.32, 0.32),
     roughnessMap: tex.roughnessMap,
     roughness: 1.0,
-    metalness: 0.03,
+    metalness: 0,
   });
+  // 复用粗糙度纹理中的红通道，积胶同时改变底色和受光，不另叠半透明面。
+  mat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>", `
+      #include <roughnessmap_fragment>
+      #ifdef USE_ROUGHNESSMAP
+        diffuseColor.rgb *= texelRoughness.r;
+      #endif
+    `);
+  };
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -266,9 +329,10 @@ export function buildAsphalt() {
 export function buildEdgeLines() {
   const list = sampleIndices();
   const group = new THREE.Group();
-  // 紧贴 0.05m 沥青表面（+4mm），配合 polygonOffset 杜绝悬空感与深度闪烁
+  // 白线外缘与路缘石相接，略高于沥青抑制深度冲突。
   const mat = new THREE.MeshStandardMaterial({
-    color: 0xdce0e5,
+    color: 0xd6d6ce,
+    map: edgePaintTexture(),
     roughness: 0.80,
     metalness: 0.0,
     polygonOffset: true,
@@ -278,10 +342,11 @@ export function buildEdgeLines() {
   for (const side of [1, -1]) {
     const geo = ribbonGeometry(
       list,
-      i => side * (hw[i] - 0.16),
-      i => side * (hw[i] - 0.46),
-      0.054,
-      () => [1, 1, 1]
+      i => side * hw[i],
+      i => side * (hw[i] - EDGE_LINE_WIDTH),
+      0.052,
+      null,
+      5.12
     );
     indexSurface(paint, geo);
     const line = new THREE.Mesh(geo, mat);
@@ -291,43 +356,18 @@ export function buildEdgeLines() {
   return group;
 }
 
-/* ================= 红白路缘石（kerbFlag 路段两侧；直线赛道全程） =================
-   使用高分辨率 FIA 锯齿阶梯贴图 + 凹凸贴图（每 2.4m 重复一红一白两块预制路肩石），
-   消除旧版跨采样段顶点色线性插值造成的红白模糊渐变，并呈现橡胶碾压痕迹与锯齿立面。 */
+/* ================= 分段路缘石 ================= */
 export function buildKerbs() {
-  const group = new THREE.Group();
-  const kTex = kerbTextures();
+  const geo = kerbGeometry();
+  if (!geo.index.count) return new THREE.Group();
+  indexSurface(kerb, geo);
+  const tex = kerbTextures(currentTrack.kerbColors ?? DEFAULT_KERB_COLORS);
   const mat = new THREE.MeshStandardMaterial({
-    map: kTex.map,
-    bumpMap: kTex.bumpMap,
-    bumpScale: 0.024,
-    roughness: 0.68,
-    metalness: 0.0,
+    map: tex.map, vertexColors: true, bumpMap: tex.bumpMap, bumpScale: 0.006, roughness: 0.74,
   });
-  for (const side of [1, -1]) {
-    const segPairs = [];
-    for (let i = 0; i < N; i++) {
-      if (!isLinear && kerbFlag[i] !== 1) continue;
-      if (side === pitLane?.side && pitOpening(pitLane,cumDist[i])) continue;
-      const next = isLinear ? i + 1 : (i + 1) % N;
-      if (isLinear && next >= N) continue;
-      segPairs.push([i, next]);
-    }
-    if (!segPairs.length) continue;
-    const geo = quadSegmentsGeometry(
-      segPairs,
-      i => side * (hw[i] + KERB_WIDTH),
-      i => side * hw[i],
-      0.068,
-      null,
-      2.4
-    );
-    registerSkidSurface(geo);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  }
-  return group;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 /* ================= 起终点方格线 + FIA F1 标准发车格白框 =================

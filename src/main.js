@@ -857,7 +857,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
 
   // 物理碰撞分离：防止多车重叠穿模与挤卡
   if (race.state === "racing") {
-    resolveCarCollisions(cars);
+    resolveCarCollisions(cars, fx);
   }
 
   // 单人局：自己冲线后直接把剩余 AI 无渲染快进到终局，立刻出成绩
@@ -1343,6 +1343,7 @@ function recoverToTrack() {
   car.wheelAngle = 0;
   car.reverseHold = 0;
   car.yawRate = 0;
+  car.contactYaw = 0;
   car.slipAngle = 0;
   car.slideV = 0;
   car.shake = 0;
@@ -2183,6 +2184,7 @@ function frame(ts) {
   });
   const raceAudible = started && race.state === "racing" && !resultsShown && (!anyModalOpen || onlineQuitConfirmOpen);
   audio.updateAudio(activeCar, activeCtrl, dt, raceAudible);
+  if (raceAudible) audio.playImpacts(activeCar, fx.impacts);
   tickMsg(performance.now());
   draw();
 

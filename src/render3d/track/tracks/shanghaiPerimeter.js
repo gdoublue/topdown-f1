@@ -1,5 +1,6 @@
-import { fenceMap, inPitLane } from "../barriers.js";
-import { shanghaiEdge } from "../../../track/tracks/shanghai.js";
+import { fenceMap } from "../barriers.js";
+import { barrierLine } from "../../../track/barriers.js";
+import { KERB_WIDTH } from "../../../track/surface.js";
 import * as T from "three";
 import { registerPavement, sampleGroundMeshY } from "../props.js";
 
@@ -55,7 +56,7 @@ function apronMap(hash01) {
 }
 
 export function buildPerimeter(ctx, sponsor) {
-  const { group, pts, nor, N, roadElev, cumDist, LAP_LENGTH, hw, curvS, groundAt } = ctx;
+  const { group, pts, nor, N, roadElev, cumDist, hw, groundAt } = ctx;
   const concrete = new T.MeshStandardMaterial({ map: concreteMap(ctx.hash01), side: T.DoubleSide });
   const steel = new T.MeshStandardMaterial({ color: 0x777f80, roughness: 0.63, metalness: 0.34 });
   const posts = [];
@@ -81,15 +82,13 @@ export function buildPerimeter(ctx, sponsor) {
   };
   const apronColors = [0x48494a, 0x246959, 0xe7e6da, 0x206c5f, 0x686a67].map(v => new T.Color(v));
   // 色块边界各保留一对顶点，避免插值把白色标线化成渐变。
-  const bands = [0, 0.16, 0.28, 0.31, 0.59, 1];
+  const bands = [0, 0, 0.14, 0.17, 0.52, 1];
   const stride = 2 * (bands.length - 1);
   for (const side of [-1, 1]) {
     // 由里程拟合围墙退距。起点左右分别衔接看台和维修墙，紧弯内侧收窄以避免折返。
-    const edge = pts.map((p, i) => {
-      const { main, bend, dist, width } = shanghaiEdge(cumDist[i], LAP_LENGTH, hw[i], curvS[i], side);
-      const x = p.x + nor[i].x * side * dist, z = p.y + nor[i].y * side * dist;
+    const edge = barrierLine(side).map(({ x, y: z, main, bend, width, open }, i) => {
       const y = T.MathUtils.lerp(groundAt(x, z), roadElev(i, 0), main);
-      return { x, y, z, main, bend, dist, width };
+      return { x, y, z, main, bend, width, open };
     });
     const layers = new Map();
     function vertex(mat, x, y, z, u, v) {
@@ -103,7 +102,7 @@ export function buildPerimeter(ctx, sponsor) {
     for (let i = 0; i < N; i++) {
       const j = (i + 1) % N, a = edge[i], b = edge[j];
       const end = length + Math.hypot(b.x - a.x, b.z - a.z);
-      const opening = inPitLane(ctx,side,cumDist[i]);
+      const opening = a.open;
       const panel = (mat, lo, hi, period, inset = 0) => {
         for (const k of [0, 1, 2, 2, 1, 3]) {
           const row = k < 2 ? i : j, e = edge[row];
@@ -128,15 +127,17 @@ export function buildPerimeter(ctx, sponsor) {
       }
       length = end;
 
-      // 路缘外侧铺装由横坡平滑接向地面，连续封住沥青边缘。
+      // 路肩底座整幅延续赛道横坡。仅底座外侧沿剩余宽度向草地放坡。
       const start = apron.pos.length / 3;
       const width = a.width;
+      const base = Math.min(KERB_WIDTH, width * 0.8);
       for (let k = 0; k < stride; k++) {
         const frac = bands[Math.ceil(k / 2)];
-        const offset = side * (hw[i] + frac * width);
+        const beyond = k === 0 ? 0 : base + frac * (width - base);
+        const offset = side * (hw[i] + beyond);
         const x = pts[i].x + nor[i].x * offset, z = pts[i].y + nor[i].y * offset;
-        const y = T.MathUtils.lerp(roadElev(i, offset) + 0.045, sampleGroundMeshY(x, z) + 0.042,
-          T.MathUtils.smoothstep(frac, 0.16, 1) * (1 - a.main));
+        const y = T.MathUtils.lerp(roadElev(i, offset) + 0.045, sampleGroundMeshY(x, z) + 0.013,
+          T.MathUtils.smoothstep(frac, 0, 1) * (1 - a.main));
         apron.pos.push(x, y, z);
         apron.uv.push(x / 6, z / 6);
         const col = apronColors[0].clone().lerp(apronColors[k >> 1], a.bend);

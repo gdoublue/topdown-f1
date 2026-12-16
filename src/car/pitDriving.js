@@ -1,6 +1,7 @@
 import { pitLane } from "../track/geometry.js";
 import { pitAt, pitHeight, pitLocal, pitSection, pitWorld } from "../track/pitLane.js";
 import { chassisFor } from "./handling.js";
+import { contactAt } from "./contact.js";
 
 // 主路沿用原来的纵横坡。接驳道按实际航向投影坡度，横向驶入车库时纵坡会变成侧倾。
 export function updatePitProfile(car) {
@@ -54,7 +55,7 @@ export function limitPitSpeed(car, dt, prev) {
 
 // 以车身在维修区两轴的投影扩张障碍物，检测整步扫过的区间，避免低帧率穿过薄墙。
 // 撞击消去法向速度，轻擦保留沿墙运动；反向行驶可以脱离障碍物。
-export function resolvePitContact(car, oldX, oldY) {
+export function resolvePitContact(car, oldX, oldY, fx) {
   const p = pitLane;
   if (!p) return;
   const { u: u0, v: v0 } = pitLocal(p,oldX,oldY);
@@ -68,7 +69,7 @@ export function resolvePitContact(car, oldX, oldY) {
   const halfLength = body.wheelbase*0.5 + 0.97;
   const halfWidth = Math.max(body.frontZ+body.frontW*0.5,body.rearZ+body.rearW*0.5);
   const ru = a*halfLength+b*halfWidth, rv = b*halfLength+a*halfWidth;
-  let impact = -1;
+  let impact = -1, nu = 0, nv = 0;
   function block(left,right,near,far) {
     left -= ru; right += ru; near -= rv; far += rv;
     if (Math.max(u,u0) <= left || Math.min(u,u0) >= right ||
@@ -84,10 +85,10 @@ export function resolvePitContact(car, oldX, oldY) {
     const along = t>=0 ? tx>ty : Math.min(u-left,right-u)<Math.min(v-near,far-v);
     if (along) {
       u = u0 < (left+right)/2 ? left-0.001 : right+0.001;
-      impact = Math.max(impact,a);
+      if (a > impact) { impact = a; nu = u < left ? 1 : -1; nv = 0; }
     } else {
       v = v0 < (near+far)/2 ? near-0.001 : far+0.001;
-      impact = Math.max(impact,b);
+      if (b > impact) { impact = b; nu = 0; nv = v < near ? 1 : -1; }
     }
   }
   block(-p.divider,p.divider,p.wall-0.25,p.wall+0.25);
@@ -111,6 +112,11 @@ export function resolvePitContact(car, oldX, oldY) {
   // 另一辆车可能把平行于墙的车推入墙内，此时法向车速为零，也要修正位置。
   if (impact<0) return;
   Object.assign(car,pitWorld(p,u,v));
+  if (fx?.addContact) {
+    const nx = nu*p.tx - nv*p.ty*p.side, ny = nu*p.ty + nv*p.tx*p.side;
+    const at = pitWorld(p, u+nu*ru, v+nv*rv);
+    fx.addContact(car, null, contactAt(car, null, at.x, at.y, nx, ny, "concrete"));
+  }
   car.speed *= impact>0.72 ? 0 : 1-impact*impact;
   car.slideV = 0;
   car.slipAngle = 0;

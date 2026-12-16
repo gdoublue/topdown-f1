@@ -1,4 +1,5 @@
-// 特效：刹车痕与草地尘土
+import { clearImpacts, updateImpacts } from "./impacts.js";
+export { addContact, impacts } from "./impacts.js";
 export const skids = [];
 export const dust = [];
 // 用寿命作时间单位，3D 顶点只写一次到期时间，暂停和倍速跟随同一时钟。
@@ -89,6 +90,7 @@ export function addDust(x, y, vx, vy, z = 0, isSmoke = false) {
 }
 
 export function updateEffects(dt) {
+  updateImpacts(dt);
   // 所有胎印留存约 55 秒，按生成顺序从队首过期。
   const decay = dt * 0.018;
   skidClock += decay;
@@ -187,6 +189,7 @@ export function drawEffects(ctx, view) {
 }
 
 export function clearEffects() {
+  clearImpacts();
   skids.length = 0;
   skidClock = 0;
   dust.length = 0;

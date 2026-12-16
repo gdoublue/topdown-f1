@@ -1,7 +1,8 @@
 // 3D 特效：贴地刹车痕、草地尘土/锁胎白烟与 F1 底板钛合金摩擦火花。
 import * as THREE from "three";
 import { skids, skidClock, dust, addDust } from "../game/effects.js";
-import { sampleGroundMeshY, surfaceVersion } from "./track/props.js";
+import { contactFloor, sampleGroundMeshY, surfaceVersion } from "./track/props.js";
+import { impacts, impactVersion } from "../game/impacts.js";
 import { projectSkid } from "./skidProjection.js";
 
 const MAX_DUST = 240;
@@ -358,13 +359,13 @@ sparkMesh.renderOrder = 4;
 const _skp = sparkGeo.getAttribute("position");
 const _ska = sparkGeo.getAttribute("aAlpha");
 
-function spawnSpark(x, y, z, vx, vy, vz, groundY) {
+function spawnSpark(x, y, z, vx, vy, vz, groundY, contact = false) {
   if (sparks.length >= MAX_SPARKS) return;
   const maxLife = 0.14 + Math.random() * 0.20;
   sparks.push({
     x, y, z,
     vx, vy, vz,
-    groundY,
+    groundY, contact,
     life: maxLife,
     max: maxLife,
   });
@@ -487,6 +488,7 @@ function updateSparks(dt) {
     const drag = Math.max(0, 1 - stepDt * 2.2);
     s.vx *= drag;
     s.vz *= drag;
+    if (s.contact) s.groundY = contactFloor(s.x, s.z);
     // 触碰沥青路面弹跳迸射
     if (s.y < s.groundY + 0.008) {
       s.y = s.groundY + 0.008;
@@ -508,7 +510,7 @@ function updateSparks(dt) {
     const dz = (s.vz / vLen) * streakLen;
 
     // 构造加宽的水平/垂直混合丝带法向，使任何视角下都能看清丝带宽度
-    const halfW = 0.024;
+    const halfW = s.contact ? 0.017 : 0.024;
     let rx = -s.vz / vLen, rz = s.vx / vLen;
     const rLen = Math.hypot(rx, rz) || 1;
     rx = (rx / rLen) * halfW;
@@ -535,13 +537,114 @@ function updateSparks(dt) {
   }
 }
 
+// 接触面抛出的碎片共用一次实例化绘制。轻触、持续摩擦不反复喷出车身碎片。
+const pieces = [], transform = new THREE.Object3D(), tint = new THREE.Color();
+const debris = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.5),
+  new THREE.MeshStandardMaterial({ roughness: 0.59, metalness: 0.16, flatShading: true }), 96);
+debris.name = "collision-debris";
+debris.count = 0;
+debris.frustumCulled = false;
+debris.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+let lastVersion = -1, lastImpact = null;
+
+function emitContact(h) {
+  const { x, y: z, nx, ny, strike, rub, material } = h;
+  const solid = material !== "car";
+  const floor = contactFloor(x, z);
+  const height = floor + (solid ? 0.29 : 0.38);
+  // 主要在擦过钢梁和混凝土时迸火星。碳纤维碰撞以碎屑为主，软墙吸收冲击。
+  const sparks = material === "rail" ? 21 * strike + 12 * rub
+    : material === "concrete" ? 9 * strike + 7 * rub
+    : material === "car" ? Math.max(0, strike - 0.54) * 12 : 0;
+  for (let i = 0; i < Math.floor(sparks); i++) {
+    const away = (solid ? -Math.random() : Math.random() - 0.5) * (2 + 8 * strike);
+    const across = (Math.random() - 0.5) * (9 + 18 * strike);
+    // 擦栏时一部分高温碎粒会越过轮胎，脱离墙面后向后散落。
+    const carry = 0.25 + Math.random() * (0.66 + 0.45 * rub);
+    const lift = 0.4 + Math.random() * (1.6 + 3.5 * strike + 3.2 * rub);
+    spawnSpark(x, height, z, h.vx * carry + away * nx - across * ny,
+      lift,
+      h.vy * carry + away * ny + across * nx, floor, true);
+  }
+  if (strike < 0.34) return;
+  const count = Math.floor((strike - 0.30) * (material === "padding" ? 12 : 32));
+  for (let j = 0; j < count && pieces.length < debris.instanceMatrix.count; j++) {
+    const across = (Math.random() - 0.5) * 23 * strike;
+    const away = (solid ? -Math.random() : Math.random() - 0.5) * 10 * strike;
+    const carry = 0.36 + Math.random() * 0.57;
+    const car = h.b && j % 2 ? h.b : h.a;
+    const paint = typeof car.color === "string" && /^(#|hsl|rgb)/.test(car.color) ? car.color : 0x838991;
+    pieces.push({
+      x, y: height, z, vx: h.vx * carry + away * nx - across * ny,
+      vy: 1.2 + Math.random() * 5 * strike, vz: h.vy * carry + away * ny + across * nx,
+      size: 0.065 + Math.random() * 0.22 * strike, color: j % 4 ? 0x25262a : paint,
+      angle: Math.random() * 6.28, spin: (Math.random() - 0.5) * 55,
+      life: 1.25 + Math.random() * 1.45,
+    });
+  }
+  for (let j = 0; j < Math.floor(strike * 5); j++) {
+    addDust(x, z, h.vx * 0.23 + Math.random() * 3 - 1.5, h.vy * 0.23 + Math.random() * 3 - 1.5, floor, true);
+  }
+}
+
+function updateContacts(dt) {
+  if (lastVersion !== impactVersion || version !== surfaceVersion) {
+    sparks.length = pieces.length = 0;
+    lastImpact = null;
+    lastVersion = impactVersion;
+  }
+  if (impacts.length && impacts[0] !== lastImpact) {
+    lastImpact = impacts[0];
+    for (const hit of impacts) emitContact(hit);
+  }
+  const step = Math.min(0.05, Math.max(0, dt || 0));
+  const drag = Math.exp(-step * 2.35);
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const p = pieces[i];
+    p.life -= Math.max(0, dt || 0);
+    if (p.life <= 0) { pieces.splice(i, 1); continue; }
+    p.vy -= 9.81 * step;
+    p.x += p.vx * step;
+    p.y += p.vy * step;
+    p.z += p.vz * step;
+    p.vx *= drag;
+    p.vz *= drag;
+    p.angle += p.spin * step;
+    const floor = contactFloor(p.x, p.z) + 0.012;
+    if (p.y <= floor) {
+      p.y = floor;
+      p.vy = p.vy < -0.8 ? -p.vy * 0.29 : 0;
+      p.vx *= 0.62;
+      p.vz *= 0.62;
+      p.spin *= 0.55;
+    }
+  }
+  debris.count = pieces.length;
+  debris.visible = pieces.length > 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i], size = p.size * Math.min(1, p.life * 4);
+    transform.position.set(p.x, p.y, p.z);
+    transform.rotation.set(p.vy ? p.angle : 0, p.angle * 0.74, p.vy ? p.angle * 0.43 : 0);
+    transform.scale.set(size, size * 0.09, size * 0.44);
+    transform.updateMatrix();
+    debris.setMatrixAt(i, transform.matrix);
+    debris.setColorAt(i, tint.set(p.color));
+  }
+  if (pieces.length) {
+    debris.instanceMatrix.needsUpdate = true;
+    debris.instanceColor.needsUpdate = true;
+  }
+}
+
 export function initEffects3D(scene) {
   scene.add(skidMesh);
   scene.add(dustPoints);
   scene.add(sparkMesh);
+  scene.add(debris);
 }
 
 export function updateEffects3D(cars, dt) {
+  updateContacts(dt);
   stepAndEmitCarEffects(cars, dt);
   updateSkids();
   updateDust();

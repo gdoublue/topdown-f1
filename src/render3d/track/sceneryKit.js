@@ -1,4 +1,5 @@
 import { buildPitBuilding } from "./pitBuilding.js";
+import { KERB_WIDTH } from "../../track/surface.js";
 export { buildCircuitGrandstands } from "./grandstands.js";
 import { inPitLane } from "./barriers.js";
 import { registerSkidSurface, sampleGroundMeshY } from "./props.js";
@@ -195,8 +196,8 @@ export function buildGravelTraps(ctx, baseColor = "#c8ba9f", width = 6.2) {
     if (!segPairs.length) continue;
     const geo = quadSegmentsGeometry(
       segPairs,
-      i => side * (hw[i] + 1.55 + width),
-      i => side * (hw[i] + 1.55),
+      i => side * (hw[i] + KERB_WIDTH + width),
+      i => side * (hw[i] + KERB_WIDTH),
       0.048,
       null,
       10

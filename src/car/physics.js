@@ -1,5 +1,7 @@
 import { RUNOFF, surfaceAt } from "../track/surface.js";
 import { limitPitSpeed, resolvePitContact, updatePitProfile } from "./pitDriving.js";
+import { carContact, applyCarContact, CAR_LENGTH, CAR_WIDTH } from "./contact.js";
+import { resolveWallContact } from "./wallContact.js";
 // 赛车物理：加减速、转向（抓地极限模型）、路面判定、轮胎印与粒子
 import { chassisFor, wheelContacts, ROAD_EV, SPORT_EV, TRUCK, steeringCommand, integrateSteering, yawLimit } from "./handling.js";
 import { PHYS } from "../config.js";
@@ -85,7 +87,7 @@ export function createCar(gridPos = 0) {
     angle: slot.angle,
     speed: 0, steer: 0,
     steerCmd: 0,        // 物理转向执行器（渐进打舵 / 速度灵敏度 / 自动回正）
-    yawRate: 0,         // 实际横摆角速度（rad/s，带转动惯量）
+    yawRate: 0, contactYaw: 0,  // 转向与碰撞分别产生的横摆角速度（rad/s）
     slipAngle: 0,       // 车身侧偏角 β（rad，速度方向 = angle - slipAngle）
     brakePress: 0,      // 液压制动压力（0~1，渐进建压与释放）
     throttlePress: 0,   // 油门开度（0~1，平滑响应）
@@ -466,6 +468,12 @@ function stepVehicle(car, dt, input, fx) {
   );
 
   integrateSteering(car, dt, effSteer, latAvail, maxOmega, surf === 2 ? 0.74 : surf === RUNOFF ? 0.88 : surf === 1 ? 0.96 : 1);
+  if (car.contactYaw) {
+    const drag = surf === 2 ? 4.5 : 7;
+    const decay = Math.exp(-dt * drag);
+    car.angle += car.contactYaw * (1 - decay) / drag;
+    car.contactYaw = Math.abs(car.contactYaw) < 0.001 ? 0 : car.contactYaw * decay;
+  }
 
   // 物理车身侧偏角 β（Body Slip Angle）：
   // 真实轮胎峰值抓地侧偏角：F1 光头胎 ~3.5°、高性能街车/超跑电车 ~5.5°、越野胎 ~6.5°；
@@ -524,7 +532,8 @@ function stepVehicle(car, dt, input, fx) {
   car.y += Math.sin(moveAngle) * car.speed * dt + Math.cos(car.angle) * (car.slideV || 0) * dt;
   car.x = clamp(car.x, 10, WORLD.w - 10);
   car.y = clamp(car.y, 10, WORLD.h - 10);
-  resolvePitContact(car, oldX, oldY);
+  resolveWallContact(car, oldX, oldY, near, fx);
+  resolvePitContact(car, oldX, oldY, fx);
 
   // 严格更新赛道连续物理米数里程（米，彻底消除发车与弯道处离散索引跳变颠倒）
   const nearNow = nearestIndex(car.x, car.y, near.i);
@@ -706,8 +715,7 @@ function stepVehicle(car, dt, input, fx) {
 }
 
 // 赛车物理包围盒几何尺寸：长 5.6m、宽 2.0m（车头距中心 +2.8m，车尾 -2.8m）
-export const CAR_LENGTH = 5.6;
-export const CAR_WIDTH = 2.0;
+export { CAR_LENGTH, CAR_WIDTH };
 
 /**
  * 计算两车之间的真实间距与车头车尾净空隙
@@ -745,61 +753,31 @@ export function getCarDistance(carA, carB) {
   return { sLon, dLat, gapFrontRear, gapLateral, distCenter: Math.hypot(dx, dy) };
 }
 
-/**
- * 多车物理碰撞分离处理：防止车头穿透前车车尾、防止侧面穿模重叠
- *
- * 公平性原则（服务端权威模拟与单机共用）：
- * 1. 分离方向取两车中心连线（几何对称），不沿任何一方的车头方向推——
- *    避免攻击者把前车"顶"向自己的行进方向
- * 2. 前后接触（追尾）：后车承担全部动量损失；被撞车速度严格不变——
- *    旧版给前车加速 +25% 速度差，弯中被顶会超过弯道抓地极限滑出赛道，
- *    形成"后车弯中快速撞前车 → 前车上草地减速 → 被超越"的恶意超车漏洞
- * 3. 侧面并排：双方对称轻微摩擦
- */
-export function resolveCarCollisions(cars) {
+// 服务端和单机共用。可选的效果接收器只在有画面的客户端传入。
+export function resolveCarCollisions(cars, fx) {
   if (!cars || cars.length <= 1) return;
   for (let i = 0; i < cars.length; i++) {
+    const a = cars[i];
+    if (a.finished || a.retired || a.ghostHidden) continue;
     for (let j = i + 1; j < cars.length; j++) {
-      const a = cars[i];
       const b = cars[j];
-      // 完赛车幽灵化：不参与碰撞，避免已冲线的车在赛道上堵住仍在跑的车
-      if (a.finished || b.finished) continue;
-      const geo = getCarDistance(a, b);
-
-      // 只有在车长与车宽包围盒均重叠时发生接触
-      if (geo.gapFrontRear >= 0 || geo.gapLateral >= 0) continue;
-
-      // 分离方向：两车中心连线单位向量（对双方完全对称）
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      const nx = dx / dist, ny = dy / dist;
-
-      // 分离量：沿中心连线的较小穿透分量，比例递减保证收敛；上限防止单帧过冲
-      const pen = Math.min(-geo.gapFrontRear, -geo.gapLateral);
-      const push = Math.min(0.6, Math.max(0.04, pen * 0.6)) * 0.5;
-      const ax = a.x, ay = a.y, bx = b.x, by = b.y;
-      b.x += nx * push;
-      b.y += ny * push;
-      a.x -= nx * push;
-      a.y -= ny * push;
-      resolvePitContact(a, ax, ay);
-      resolvePitContact(b, bx, by);
-
-      if (Math.abs(geo.sLon) >= Math.abs(geo.dLat)) {
-        // 前后接触（追尾/顶撞）：动量损失全部由更快的一方（后车）承担
-        const rearIsA = geo.sLon >= 0;   // sLon>0: b 在 a 前方 → a 是后车
-        const rear = rearIsA ? a : b;
-        const front = rearIsA ? b : a;
-        if (rear.speed > front.speed) {
-          const diff = rear.speed - front.speed;
-          rear.speed -= diff * 0.45;
-          // front.speed 保持不变：被追尾不加速（弯中不会超极限滑出）、不减速
-        }
-      } else {
-        // 侧面并排擦碰：双方对称轻微摩擦阻尼
-        a.speed *= 0.995;
-        b.speed *= 0.995;
-      }
+      if (b.finished || b.retired || b.ghostHidden) continue;
+      const hit = carContact(a, b);
+      if (!hit) continue;
+      fx?.addContact?.(a, b, hit);
+      applyCarContact(a, b, hit);
+      const push = Math.min(0.55, hit.depth * 0.5 + 0.001);
+      separateCar(a, -hit.nx * push, -hit.ny * push, fx);
+      separateCar(b, hit.nx * push, hit.ny * push, fx);
     }
   }
+}
+
+// 位置修正也要受墙约束，特别是两车并排挤到赛道边时。
+export function separateCar(car, dx, dy, fx) {
+  const x = car.x, y = car.y;
+  car.x += dx;
+  car.y += dy;
+  resolveWallContact(car, x, y, nearestIndex(x, y, car.nearIdx), fx);
+  resolvePitContact(car, x, y, fx);
 }

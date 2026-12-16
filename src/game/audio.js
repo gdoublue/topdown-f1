@@ -5,6 +5,7 @@ if (typeof window !== "undefined" && window.__carAudioCtx) {
 
 import { brakeLoad, chassisFor, FORMULA, TRUCK } from "../car/handling.js";
 import { createElectricMotor } from "./electricMotor.js";
+import { createImpactAudio } from "./impactAudio.js";
 import { createFormulaEngine, formulaGear } from "./formulaEngine.js";
 import { currentTrackId, LAP_LENGTH } from "../track/geometry.js";
 import { PHYS } from "../config.js";
@@ -14,6 +15,7 @@ const OFFROAD_FILE = "./music/offroad_engine_loop.mp3";
 
 // Web Audio 上下文与主混音总线
 let actx = null, master = null;
+let impactAudio;
 let electricMotor = null, offroadLayer = null;
 let ready = false, started = false, muted = false;
 let audibleCar = null;
@@ -150,6 +152,7 @@ async function start() {
     limiter.attack.value = 0.008;
     limiter.release.value = 0.15;
     master.connect(limiter).connect(actx.destination);
+    impactAudio = createImpactAudio(actx, master);
 
     // ==========================================
     // 搭建 F1 / 赛车 DSP 引擎总线
@@ -734,23 +737,9 @@ export function finishSound() {
   setTimeout(() => { beep(1175, 0.28, 0.12); }, 180);
 }
 
-// 碰撞与擦碰音效（柔和低沉阻尼感）
-export function bumpSound() {
-  if (!ready || !actx) return;
-  try {
-    const t = actx.currentTime;
-    const o = actx.createOscillator();
-    const g = actx.createGain();
-    o.type = "sine";
-    o.frequency.setValueAtTime(110, t);
-    o.frequency.exponentialRampToValueAtTime(38, t + 0.11);
-    g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(0.14, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
-    o.connect(g).connect(master);
-    o.start(t);
-    o.stop(t + 0.12);
-  } catch (e) {}
+export function playImpacts(listener, hits) {
+  if (!ready || muted || !hits.length || actx.state !== "running") return;
+  impactAudio(listener, hits);
 }
 
 // 调试/测试用状态

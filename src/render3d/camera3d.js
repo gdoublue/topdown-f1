@@ -2,6 +2,7 @@
 // 焦点复用 2D cam.x/cam.y（已含前瞻与平滑），小地图视野框也从这里同步
 import * as THREE from "three";
 import { cam } from "../game/camera.js";
+import { impactMotion } from "../game/impacts.js";
 import { clamp } from "../utils.js";
 import { pitLane, terrainAt } from "../track/geometry.js";
 import { sampleGroundMeshY } from "./track/props.js";
@@ -220,7 +221,7 @@ export function update3DCamera(car, dt) {
   const camFloor = Math.max(gFloor, tFloor) + 1.2;
   _pos.y = Math.max(_pos.y, roadY + 1.15, camFloor);
 
-  // 草地/碰撞抖动 + 重刹锁胎与压路肩高频微震反馈
+  // 草地、重刹锁胎与压路肩的高频微震
   const spd = Math.abs(car.speed || 0);
   const lockVib = isChase ? (car.lockShake || 0) * 0.28 : 0;
   const kerbVib = (isChase && car.surf === 1 && spd > 18) ? 0.14 * Math.min(1, spd / 55) : 0;
@@ -233,6 +234,12 @@ export function update3DCamera(car, dt) {
     );
   } else {
     camera3D.position.copy(_pos);
+  }
+  const pulse = isChase && impactMotion(car);
+  if (pulse) {
+    camera3D.position.x += pulse.x * 0.22;
+    camera3D.position.z += pulse.y * 0.22;
+    camera3D.position.y += pulse.amplitude * 0.085;
   }
   camera3D.lookAt(_look);
 

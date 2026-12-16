@@ -193,6 +193,8 @@ export function turf(ground, spots, [red, green, blue] = [79, 92, 51]) {
     }
     patch.material.vertexColors = true;
     g.setAttribute("color", colors);
+    // 随赛道弯曲的草肩也需要草色，林下遮蔽的行列索引只适用于规则地形。
+    if (!(g instanceof T.PlaneGeometry)) continue;
     const { width, height, widthSegments: nx, heightSegments: nz } = g.parameters;
     const step = width / nx;
     if (step > 10) continue;

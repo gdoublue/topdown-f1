@@ -166,10 +166,11 @@ export let nor = [];
 export let curv = new Float32Array(0);
 export let curvS = new Float32Array(0);
 export let kerbFlag = new Uint8Array(0);
+export let kerbs = null;
 export let hw = new Float32Array(0);
 export let cumDist = new Float32Array(0);
 export let h = new Float32Array(0);      // 中心线高度（米，相对起终点；非 DEM 赛道 ≥0）
-export let bank = new Float32Array(0);   // 横坡角（弧度，>0 = +nor 侧更高；由曲率导出 → 弯道外高内低）
+export let bank = new Float32Array(0);   // 横坡 dh/d横距 = tan(倾角)，>0 时 +nor 侧更高
 export let grade = new Float32Array(0);  // 纵向坡度 dh/ds（沿行进方向，+ = 上坡）
 export let bridges = [];                 // 立交桥位 [{ s: 弧长, h: 桥面高 }]（track3d 画桥墩用）
 export let terrainAt = null;             // 周边 DEM 地形采样 (x,z)=>y；无地形数据的赛道为 null
@@ -205,6 +206,44 @@ function makeTerrainSampler(td, minx, miny, K) {
     const c = hh[(iz + 1) * nx + ix], d = hh[(iz + 1) * nx + ix + 1];
     return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
   };
+}
+
+// 实景赛道沿里程指定横坡百分比。相邻控制点间平滑过渡，不受样条采样密度影响，
+// 不在连续反向弯内按瞬时曲率左右翻转。首尾通过同一个控制点闭合。
+function sampleCrossfall(profile, distance, out) {
+  let k = 0;
+  const length = distance[out.length];
+  for (let i = 0; i < out.length; i++) {
+    const s = distance[i];
+    while (k + 1 < profile.length && s >= profile[k + 1][0]) k++;
+    const [start, a] = profile[k];
+    const end = profile[k + 1]?.[0] ?? length;
+    const b = profile[k + 1]?.[1] ?? profile[0][1];
+    const t = (s - start) / (end - start);
+    out[i] = 0.01 * (a + (b - a) * t * t * (3 - 2 * t));
+  }
+}
+
+// 每侧独立标注从 i 到 i+1 的路缘类型。kerbFlag 仍向旧算法提供双侧并集。
+function buildKerbs(track, distance, count) {
+  const kerbs = { 1: new Array(count), "-1": new Array(count) };
+  const kerbFlag = new Uint8Array(count);
+  if (track.linear) {
+    const flat = { kind: "flat" };
+    for (const side of [1, -1]) kerbs[side].fill(flat, 0, count - 1);
+    return { kerbFlag, kerbs };
+  }
+  for (const [side, start, end, kind, line] of track.kerbs ?? []) {
+    const profile = { kind, line };
+    for (let i = 0; i < count; i++) {
+      const mid = (distance[i] + distance[i + 1]) / 2;
+      if (mid >= start && mid < end) {
+        kerbs[side][i] = profile;
+        kerbFlag[i] = 1;
+      }
+    }
+  }
+  return { kerbFlag, kerbs };
 }
 
 // 构建（不激活）一份赛道上下文快照
@@ -309,21 +348,6 @@ export function createTrackContext(trackId = DEFAULT_TRACK_ID) {
     curvS[i] = s / 19;
   }
 
-  // 路肩标记：曲率半径 < 110m 的弯道铺设路缘石。
-  // 旧阈值 1/46（半径 <46m）比所有真实赛道的最小转弯半径还小
-  // （上赛 50m / 蒙扎 37m / 银石 63m / 斯帕 47.5m / 红牛环 51m），
-  // 结果全赛道几乎一块路肩都不画。
-  const kerbFlag = new Uint8Array(N);
-  for (let i = 0; i < N; i++) {
-    if (Math.abs(curvS[i]) > 1 / 110) kerbFlag[i] = 1;
-  }
-  const src = kerbFlag.slice();
-  for (let i = 0; i < N; i++) {
-    if (src[i]) {
-      for (let k = -4; k <= 4; k++) kerbFlag[(i + k + N) % N] = 1;
-    }
-  }
-
   // 累计沿赛道中心线物理里程数组 (米，从起终点线 0 开始；线性赛道不回绕)
   const cumDist = new Float32Array(N + 1);
   cumDist[0] = 0;
@@ -334,6 +358,7 @@ export function createTrackContext(trackId = DEFAULT_TRACK_ID) {
     cumDist[i + 1] = cumDist[i] + Math.hypot(dx, dy);
   }
   cumDist[N] = ctxLAP_LENGTH;
+  const { kerbs, kerbFlag } = buildKerbs(track, cumDist, N);
 
   // 多弯道动态加宽：所有中低速弯道（半径 < 140m）按曲率与前后 ±95m 进出弯包络平滑加宽至 hwWide；
   // 同时限制当地半宽不超过局部转弯半径的 62%，确保内侧路缘保留充足圆弧半径、绝不自交缩窄。
@@ -375,23 +400,12 @@ export function createTrackContext(trackId = DEFAULT_TRACK_ID) {
     }
   }
 
-  /* ================= 纵向剖面：规律的起伏 + 弯道外高（banking） =================
-     剖面全部建立在弧长 cumDist 上（采样点按参数均匀、非等距，不能按下标换算）。
-     高度 = 整数谐波正弦叠加（环形自动闭合、C∞ 连续），并乘发车区渐入窗：
-     起终点前后 TAPER_M 内高度与横坡一起压回 0，与维修区/龙门架/看台所在的地面衔接。
-     高度下限 0.6m·taper —— 赛道始终不低于草地，用裙边（embankment）过渡到地面。
-     bank = -bankK·curvS：curvS>0 时弯心在 +nor 侧 → 外侧（-nor）更高，即真实
-     赛道的 superelevation；线性冲刺道与低起伏赛道自然趋零。
-     横坡以「弯心侧边缘」为支点抬高整幅路面（见下方 LIFT 注释）：只有外缘上升，
-     内缘保持中心线高度 —— 否则内缘会沉到草地基线（0）以下，被起伏地面网格盖住。 */
+  // 高程和横坡独立。实景赛道的排水坡延伸过起终点，维修区按实际边线高程接驳。
   const hAmp = track.hills ?? 3.2;
-  const bankK = track.bankK ?? 8.0;      // R50 发卡 → 7.4° 横坡；R200 弯 → 2.3°
-  const bankMax = track.bankMax ?? 0.13;
   const TAPER_M = 350;
   const hArr = new Float32Array(N);
-  const bankArr = new Float32Array(N);
   const gradeArr = new Float32Array(N);
-  const taperArr = new Float32Array(N).fill(1);   // 发车区渐入窗（h 与 bank 共用）
+  const taperArr = new Float32Array(N).fill(1);
   if (!ctxIsLinear) {
     const L = ctxLAP_LENGTH;
     for (let i = 0; i < N; i++) {
@@ -479,26 +493,19 @@ export function createTrackContext(trackId = DEFAULT_TRACK_ID) {
       }
     }
   }
-  // 横坡：符号曲率直接导出，再 13 点平滑让进弯渐入/出弯渐出无棱角
-  for (let i = 0; i < N; i++) {
-    const b = -curvS[i] * bankK;
-    bankArr[i] = b < -bankMax ? -bankMax : b > bankMax ? bankMax : b;
-  }
   const bankSm = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    let s = 0;
-    for (let k = -6; k <= 6; k++) {
-      const j = ctxIsLinear ? Math.min(Math.max(i + k, 0), N - 1) : (i + k + N) % N;
-      s += bankArr[j];
+  if (track.bankProfile) {
+    sampleCrossfall(track.bankProfile, cumDist, bankSm);
+  } else if (!ctxIsLinear && track.bankK) {
+    // 只有显式选择曲率增益的虚构高速环道保留大倾角。
+    const limit = track.bankMax ?? 0.10;
+    const rawBank = curvS.map(k => Math.max(-limit, Math.min(limit, -k * track.bankK)));
+    for (let i = 0; i < N; i++) {
+      let sum = 0;
+      for (let k = -6; k <= 6; k++) sum += rawBank[(i + k + N) % N];
+      bankSm[i] = (sum / 13) * taperArr[i];
     }
-    bankSm[i] = (s / 13) * taperArr[i];   // 发车区压平，与 h 同一渐入窗
-  }
-  /* ---- 弯道内缘抬升（LIFT）----
-     横坡让内缘比中心线低 |bank|·hw。
-     注意：对于带真实海拔剖面（elev）的赛道（如斯帕、上海），elev 本身已是真实绝对地势，
-     不得叠加 |bank|·hw，否则会在出入弯与 S 弯折返点产生巨大人工 V 型下陷坑与坡度断层；
-     对于程序化起伏赛道，使用 C2 平滑函数 smoothAbs 代替尖锐折角的 Math.abs，消除变坡点的折角硬棱。 */
-  if (!Array.isArray(track.elev) || track.elev.length <= 1) {
+    // 仅该环道需要抬升中心线。公路赛道绕中心线转动，变坡不应叠加额外的纵坡。
     const EPS = 0.02;
     for (let i = 0; i < N; i++) {
       const b = bankSm[i];
@@ -523,7 +530,7 @@ export function createTrackContext(trackId = DEFAULT_TRACK_ID) {
     HW: ctxHW,
     HW_WIDE: ctxHW_WIDE,
     isLinear: ctxIsLinear,
-    WORLD, pts, N, tan, nor, curv, curvS, kerbFlag, hw, cumDist,
+    WORLD, pts, N, tan, nor, curv, curvS, kerbFlag, kerbs, hw, cumDist,
     h: hArr, bank: bankSm, grade: gradeArr, bridges,
     terrainAt: makeTerrainSampler(track.terrain, minx, miny, K)
   };
@@ -545,6 +552,7 @@ export function activateContext(ctx) {
   curv = ctx.curv;
   curvS = ctx.curvS;
   kerbFlag = ctx.kerbFlag;
+  kerbs = ctx.kerbs;
   hw = ctx.hw;
   cumDist = ctx.cumDist;
   h = ctx.h;

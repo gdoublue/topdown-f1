@@ -1,18 +1,17 @@
 import { surfaceAt } from "../track/surface.js";
 import { chassisFor, wheelContacts } from "../car/handling.js";
-import { resolvePitContact } from "../car/pitDriving.js";
+import { carContact, applyCarContact } from "../car/contact.js";
 // 自车在本地模拟；远端用服务器时钟驱动插值，每车独立吸收抖动。
 // 画面与短时预测同时确认接触才处理本地碰撞，视觉推开不写回网络样本。
 import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance } from "../track/geometry.js";
 import { setRaceLaps, PHYS } from "../config.js";
-import { createCar, stepCar, finishedCarInput, getCarDistance, nearestIndex, updateRoadProfile } from "../car/physics.js";
+import { createCar, stepCar, finishedCarInput, separateCar, nearestIndex, updateRoadProfile } from "../car/physics.js";
 import { getRandomPartLivery } from "../car/render.js";
 import { updateCarLap } from "../game/race.js";
 import { applyCarConfig, AI_CONFIGS, driveAI, createAIInput } from "../game/ai.js";
 import { race as globalRace, simClock, START_LIGHT_COUNT } from "../game/race.js";
 import { conn } from "./connection.js";
 import { sampleRemote, predictContact, createClockOffset, createPlayoutClock, createDelayController } from "./remoteSync.js";
-import * as audio from "../game/audio.js";
 
 // 自车状态上报：60Hz 固定节拍（用累积器驱动，与渲染帧率完全解耦）。
 // 上报越密，接收端需要覆盖的"采样空档"越小 → 远端播放延迟可以压得越低；
@@ -160,7 +159,6 @@ function enterLocalRacing() {
 
 let finishReported = false;
 let finishResults = null;
-let lastBumpSoundTime = 0;
 
 export const netrace = {
   get pingMs() {
@@ -238,7 +236,6 @@ export function startNetRace(msg, mySessionId) {
   lastSendSt = 0;
   lastSrvOff = null;
   jumps.length = 0;
-  lastBumpSoundTime = 0;
   serverState = "countdown";
   startSync.goAtLocal = 0;
   globalRace.state = "countdown";
@@ -897,84 +894,34 @@ function resolveClientCarCollisions(meCar, fx) {
     const other = e.car;
     if (e.isMe || other.retired || other.finished || other.ghostHidden ||
         other.netAge > 120 || e.extraMs > 120 || e.jumpHold > 0) continue;
-    const visible = getCarDistance(meCar, other);
-    if (visible.gapFrontRear >= 0 || visible.gapLateral >= 0) continue;
+    const visible = carContact(meCar, other);
+    if (!visible) continue;
 
     const contact = predictContact(e.buf, now);
     if (!contact) continue;
     // 约一个正常播放窗口的位移，设硬上限，避免极高速车辆仅因车速高而失去碰撞。
     const maxOffset = Math.min(11, 2 + Math.abs(contact.speed) * 0.1);
     if (Math.hypot(contact.x - other.x, contact.y - other.y) > maxOffset) continue;
-    const geo = getCarDistance(meCar, contact);
-    if (geo.gapFrontRear >= 0 || geo.gapLateral >= 0) continue;
+    contact.perf = other.perf;
+    const hit = carContact(meCar, contact);
+    if (!hit) continue;
 
-    // 沿穿透较浅的轴分离。沿中心连线推会把并排擦碰变成纵向拖拽。
-    const isLon = geo.gapFrontRear >= geo.gapLateral || Math.abs(geo.dLat) < 0.3;
-    const halfAngle = wrapAngle(contact.angle - meCar.angle) * 0.5;
-    // 与 getCarDistance 的近对头回退保持一致。
-    const axis = meCar.angle + (2 * Math.cos(halfAngle) < 0.35 ? 0 : halfAngle);
-    const side = Math.sign(isLon ? geo.sLon : geo.dLat) || 1;
-    const nx = side * (isLon ? Math.cos(axis) : -Math.sin(axis));
-    const ny = side * (isLon ? Math.sin(axis) : Math.cos(axis));
-
-    // 穿透量与推开量
-    const pen = isLon ? -geo.gapFrontRear : -geo.gapLateral;
-    const push = Math.min(0.7, Math.max(0.04, pen * 0.7));
-
-    // 本地分离，保持维修区边界约束
-    const oldX = meCar.x, oldY = meCar.y;
-    meCar.x -= nx * push;
-    meCar.y -= ny * push;
-    resolvePitContact(meCar, oldX, oldY);
-
-    // 远端只在画面上弹开
-    e.pushX = (e.pushX || 0) + nx * push * 0.5;
-    e.pushY = (e.pushY || 0) + ny * push * 0.5;
-
-    // 追尾只扣后车；持续贴合时限制冲量频率。
-    if (now - (e.lastMomentumAt ?? -Infinity) > 150) {
-      if (!isLon) {
-        meCar.speed *= 0.996;
-        e.lastMomentumAt = now;
-      } else if (geo.sLon > 0 && meCar.speed > contact.speed) {
-        const k = 0.45 * Math.min(1, pen / 1.2);
-        meCar.speed -= (meCar.speed - contact.speed) * k;
-        e.lastMomentumAt = now;
-      }
+    // 声音和碎屑落在可见的接触面。预测只用于解算自车，不写入远端驾驶状态。
+    fx?.addContact?.(meCar, other, visible);
+    if (hit.closing > 0 && now - (e.lastMomentumAt ?? -Infinity) > 150) {
+      applyCarContact(meCar, contact, hit, true);
+      e.lastMomentumAt = now;
     }
-
-    // 打击感只在"接触开始"时给一次：并排/贴车持续重叠时，若每帧都补满 shake 与扬尘，
-    // 镜头就会被 applyCamera 每帧随机偏移（±shake 世界单位）→ 整个画面高频抖动，
-    // 比"撞一下"难受得多，而且会让人误以为是自车在卡顿。同一辆车 200ms 内只触发一次。
-    const fresh = now - (e.lastBumpFxAt || 0) > 200;
-    if (fresh) {
-      e.lastBumpFxAt = now;
-      const cx = (meCar.x + other.x) * 0.5;
-      const cy = (meCar.y + other.y) * 0.5;
-      if (fx && typeof fx.addDust === "function") {
-        fx.addDust(
-          cx + (Math.random() - 0.5) * 0.4,
-          cy + (Math.random() - 0.5) * 0.4,
-          -nx * 10 + (Math.random() - 0.5) * 4,
-          -ny * 10 + (Math.random() - 0.5) * 4
-        );
-      }
-      // 车身震动
-      meCar.shake = Math.min((meCar.shake || 0) + 3.0, 7.5);
-    }
-
-    // 碰撞音效（带 120ms 防重叠冷却）
-    if (now - lastBumpSoundTime > 120) {
-      lastBumpSoundTime = now;
-      audio.bumpSound();
-    }
+    const push = Math.min(0.7, Math.max(0.04, hit.depth * 0.7));
+    separateCar(meCar, -hit.nx * push, -hit.ny * push, fx);
+    e.pushX = (e.pushX || 0) + hit.nx * push * 0.5;
+    e.pushY = (e.pushY || 0) + hit.ny * push * 0.5;
   }
 }
 
 // 每帧：自车本地物理 + 远端高精度插值 + 本地碰撞响应 + 状态上报
 // finalStep：掉帧补偿会把一帧拆成多个物理子步，碰撞只在最后一步解算——
-//   拆步的目的是"补时间"，若每步都跑一次非对称碰撞，自车会被 -45% 速度差与硬分离
-//   连罚 2~8 次（掉帧越多弹得越狠），看起来就是自车"一顿一顿"。
+//   避免同一份远端快照在补帧子步上反复触发分离。
 // 返回自车计圈事件（"lap" | "finish" | null），供主流程提示
 export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
   if (!active) return null;
@@ -1030,7 +977,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
   clock.update(dt);
   interpolateRemoteCars(dt, fx);
 
-  // ---- 3. QQ 飞车式客户端非对称碰撞与打击感响应 ----
+  // ---- 3. 预测确认后解算本地接触 ----
   if (me) {
     if (finalStep) resolveClientCarCollisions(me.car, fx);
 

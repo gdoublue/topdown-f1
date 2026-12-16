@@ -1,5 +1,6 @@
 import * as T from "three";
 import { pitOpening } from "../../track/pitLane.js";
+import { barrierLine } from "../../track/barriers.js";
 import { sampleGroundMeshY } from "./props.js";
 
 export function fenceMap() {
@@ -33,7 +34,7 @@ export function inPitLane(ctx,side,s) {
 
 // 用赛道边界连续拉伸钢梁与围网，UV 按真实弧长平铺，直线末端不回接。
 export function buildBarriers(ctx, palette) {
-  const { pts, nor, hw, N, isLinear, curvS, cumDist, kerbFlag, LAP_LENGTH } = ctx;
+  const { N, isLinear, cumDist, LAP_LENGTH } = ctx;
   const group = new T.Group();
   const cv = document.createElement("canvas");
   cv.width = 512; cv.height = 128;
@@ -63,22 +64,17 @@ export function buildBarriers(ctx, palette) {
   const colors = palette.map(hex => new T.Color(hex));
   const layers = new Map();
   for (const side of [-1,1]) {
-    const line = pts.map((p,i) => {
-      const off = side * (hw[i]+8);
-      const x = p.x + nor[i].x*off, z = p.y + nor[i].y*off;
-      return new T.Vector3(x,sampleGroundMeshY(x,z),z);
-    });
+    const boundary = barrierLine(side);
+    const line = boundary.map(({x,y}) => new T.Vector3(x,sampleGroundMeshY(x,y),y));
     let len = 0, next = 0;
     for (let i = 0; i < (isLinear ? N-1 : N); i++) {
       const a = line[i], b = line[(i+1)%N], end = len + a.distanceTo(b);
       const s = cumDist[i];
-      if (inPitLane(ctx,side,s)) {
+      if (boundary[i].open) {
         len=end;
         next=end;
         continue;
       }
-      const corner = side*curvS[i] < -0.0032 && kerbFlag[i];
-      const oval = ctx.opts.oval;
       const fenced = !isLinear || s < 400 || Math.abs(s-LAP_LENGTH)<200;
       function strip(mat, lo, hi, period, tint) {
         if (!layers.has(mat)) layers.set(mat,{pos:[],uv:[],colors:[]});
@@ -93,7 +89,7 @@ export function buildBarriers(ctx, palette) {
           }
         }
       }
-      if (corner || oval) strip(wall,-0.42,1.08,6,colors[Math.floor(len/13)%colors.length]);
+      if (boundary[i].material === "padding") strip(wall,-0.42,1.08,6,colors[Math.floor(len/13)%colors.length]);
       else strip(rail,-0.18,1.08,7);
       if (fenced) strip(wire,1.08,3.85,4);
       for (; next < end; next += 5) {

@@ -316,7 +316,8 @@ export class ProceduralSkySystem {
       const envScene = new THREE.Scene();
       const envDome = new THREE.Mesh(this.dome.geometry, this.dome.material);
       envScene.add(envDome);
-      const next = pmrem.fromScene(envScene, 0.04);
+      // 烘焙相机默认只看 100m，必须覆盖整个天空球才能保留地平线和地面反射。
+      const next = pmrem.fromScene(envScene, 0.02, 0.1, this.dome.geometry.parameters.radius * 1.1);
       this.environmentTarget?.dispose();
       this.environmentTarget = next;
       this.environmentKey = key;

@@ -145,142 +145,88 @@ function latticeNoise(size, seed) {
   };
 }
 
-// 程序化骨料、纵向摊铺接缝、粗糙度和法线。积胶深浅由路面网格控制。
+// 骨料按米平铺，积胶和胎屑另用赛车线坐标。保留 mipmap 避免远处颗粒闪烁。
+export const ASPHALT_TILE = 4.5;
+export const WEAR_SPAN = 12;
+export const WEAR_REPEAT = 46;
+
+function roadTexture(bytes, w, h, wrapS = THREE.RepeatWrapping) {
+  const tex = new THREE.DataTexture(bytes, w, h);
+  tex.wrapS = wrapS;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = maxAniso;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// 同一次采样取得积胶的反照率系数 (R) 和磨光程度 (G，Three.js 粗糙度通道)。
+function rubberTexture() {
+  const w = 512, h = 1024, data = new Uint8Array(w * h * 4);
+  const noise = latticeNoise(32, 0xc721e);
+  for (let y = 0; y < h; y++) {
+    const v = y / h, angle = v * 2 * Math.PI;
+    const wander = 0.17 * Math.sin(angle) + 0.08 * Math.cos(3 * angle);
+    for (let x = 0; x < w; x++) {
+      const u = x / w, off = (u - 0.5) * WEAR_SPAN;
+      const d = Math.abs(off - wander);
+      // 多车走线叠成不规则的宽磨耗区，只有实际发生滑移时才由胎印系统绘制轮迹。
+      const streak = noise(7 * u + wander, v) * 0.42 + noise(1.8 * u, v) * 0.58;
+      const polish = 0.14 * streak * Math.exp(-0.21 * d * d);
+      // 细小碎胶集中在常用走线两侧，最外侧留白，防止夹取贴图边缘产生长线。
+      const scatter = Math.exp(-0.75 * (d - 3.5) ** 2) * noise(1.5 * u, v);
+      const fleck = hash01(x, y) < 0.054 * scatter && Math.abs(off) < 5.6;
+      const p = (y * w + x) * 4;
+      data[p] = fleck ? 68 : 255 * (1 - polish);
+      data[p + 1] = fleck ? 236 : 223 - polish * 38;
+      data[p + 3] = 255;
+    }
+  }
+  const tex = roadTexture(data, w, h, THREE.ClampToEdgeWrapping);
+  tex.channel = 1;
+  return tex;
+}
+
 let _cachedAsphaltTex = null;
 export function asphaltTextures() {
   if (_cachedAsphaltTex) return _cachedAsphaltTex;
   const S = 512;
-  const colorCv = document.createElement("canvas");
-  colorCv.width = S; colorCv.height = S;
-  const cc = colorCv.getContext("2d");
-  const colorImg = cc.createImageData(S, S);
-  const cd = colorImg.data;
-
-  const roughCv = document.createElement("canvas");
-  roughCv.width = S; roughCv.height = S;
-  const rc = roughCv.getContext("2d");
-  const roughImg = rc.createImageData(S, S);
-  const rd = roughImg.data;
-
-  const normalCv = document.createElement("canvas");
-  normalCv.width = S; normalCv.height = S;
-  const nc = normalCv.getContext("2d");
-  const normalImg = nc.createImageData(S, S);
-  const nd = normalImg.data;
-
-  const heightField = new Float32Array(S * S);
-
-  const nLow = latticeNoise(6, 0x9e3779b9);
-  const nMid = latticeNoise(20, 0x85ebca6b);
-  const nFine = latticeNoise(64, 0xc2b2ae35);
-  const nMicro = latticeNoise(128, 0x27d4eb2d);
-
+  const color = new Uint8Array(S * S * 4), normal = new Uint8Array(S * S * 4);
+  const height = new Float32Array(S * S);
+  const patch = latticeNoise(7, 0x9e3779b9);
+  const coarse = latticeNoise(54, 0x85ebca6b);
+  const fine = latticeNoise(197, 0xc2b2ae35);
   for (let y = 0; y < S; y++) {
     const v = y / S;
     for (let x = 0; x < S; x++) {
-      const u = x / S;
-      const midVal = nMid(u, v);
-      const fineVal = nFine(u, v);
-      const microVal = nMicro(u, v);
-      const grainRand = hash01(x, y);
-      let lum = 0.5
-        + (nLow(u, v) - 0.5) * 0.13
-        + (midVal - 0.5) * 0.15
-        + (fineVal - 0.5) * 0.17
-        + (microVal - 0.5) * 0.12
-        + (grainRand - 0.5) * 0.36;
-
-      // 柔和的摊铺机纵向接缝微痕（加宽高斯避免掠射角产生摩尔纹细线）
-      const seam = Math.exp(-Math.pow((u * 4 - Math.round(u * 4)) * 14, 2));
-      lum -= seam * 0.022;
-
-      // 路面最外侧积灰与胎屑（marbles），略微灰白
-      const outerDust = Math.min(1, Math.max(0, (Math.abs(u - 0.5) - 0.42) / 0.08));
-      lum += outerDust * 0.065;
-
-      // 频带受限高度场（杜绝单像素白噪声在法线贴图上产生高光摩尔纹闪烁）
-      const idx = y * S + x;
-      heightField[idx] = (midVal * 0.30 + fineVal * 0.48 + microVal * 0.22) * 0.85;
-
-      // 漫反射真实大奖赛沥青基础调色
-      const d = (lum - 0.5) * 42;
-      const p = idx * 4;
-      const baseR = 71, baseG = 72, baseB = 74;
-      cd[p] = Math.min(255, Math.max(0, baseR + d + outerDust * 14));
-      cd[p + 1] = Math.min(255, Math.max(0, baseG + d + outerDust * 14));
-      cd[p + 2] = Math.min(255, Math.max(0, baseB + d + outerDust * 13));
-      cd[p + 3] = 255;
-
-      // 路面边缘积灰抬高粗糙度，抑制远景高光走样。
-      const baseRoughness = Math.max(0.48, Math.min(0.94, 0.78 + (lum - 0.5) * 0.24 + outerDust * 0.10));
-      const rByte = Math.floor(baseRoughness * 255);
-      rd[p] = rByte; rd[p + 1] = rByte; rd[p + 2] = rByte; rd[p + 3] = 255;
+      const u = x / S, i = y * S + x;
+      const grain = hash01(x, y) - 0.5;
+      const stone = fine(u, v) - 0.5, bed = coarse(u, v) - 0.5;
+      const tone = 64 + 4 * (patch(u, v) - 0.5) + bed * 8 + stone * 18 + grain * 34;
+      color[i * 4] = tone;
+      color[i * 4 + 1] = tone + 1;
+      color[i * 4 + 2] = tone + 2;
+      color[i * 4 + 3] = 255;
+      height[i] = 0.19 * bed + 0.50 * stone + 0.12 * grain;
     }
   }
-
-  // 柔和的 2×2 矿物骨料微点（避免 1px 尖锐高光针点引起远景闪烁）
-  for (let i = 0; i < 4500; i++) {
-    const rx = (Math.random() * (S - 1)) | 0;
-    const ry = (Math.random() * (S - 1)) | 0;
-    const lift = 4 + hash01(i, 34) * 6;
-    for (let dy = 0; dy < 2; dy++) {
-      for (let dx = 0; dx < 2; dx++) {
-        const w = (dx === 0 && dy === 0) ? 1.0 : 0.5;
-        const p = ((ry + dy) * S + (rx + dx)) * 4;
-        cd[p] = Math.min(255, cd[p] + lift * w);
-        cd[p + 1] = Math.min(255, cd[p + 1] + lift * w);
-        cd[p + 2] = Math.min(255, cd[p + 2] + lift * w);
-        rd[p] = Math.max(100, rd[p] - 24 * w);
-        rd[p + 1] = rd[p]; rd[p + 2] = rd[p];
-      }
-    }
-  }
-
-  // 计算 Sobel 切线空间法线贴图（温和梯度，消除高速掠射角条纹）
-  const bumpK = 1.15;
   for (let y = 0; y < S; y++) {
-    const yP = (y - 1 + S) % S, yN = (y + 1) % S;
     for (let x = 0; x < S; x++) {
-      const xP = (x - 1 + S) % S, xN = (x + 1) % S;
-      const dx = (heightField[y * S + xN] - heightField[y * S + xP]) * bumpK;
-      const dy = (heightField[yN * S + x] - heightField[yP * S + x]) * bumpK;
-      const len = Math.hypot(dx, dy, 1.0);
-      const nx = -dx / len;
-      const ny = -dy / len;
-      const nz = 1.0 / len;
-
+      const dx = height[y * S + (x + 1) % S] - height[y * S + (x + S - 1) % S];
+      const dy = height[((y + 1) % S) * S + x] - height[((y + S - 1) % S) * S + x];
+      const scale = 127.5 / Math.hypot(dx, dy, 1);
       const p = (y * S + x) * 4;
-      nd[p] = Math.floor((nx * 0.5 + 0.5) * 255);
-      nd[p + 1] = Math.floor((ny * 0.5 + 0.5) * 255);
-      nd[p + 2] = Math.floor((nz * 0.5 + 0.5) * 255);
-      nd[p + 3] = 255;
+      normal[p] = Math.round(127.5 - dx * scale);
+      normal[p + 1] = Math.round(127.5 - dy * scale);
+      normal[p + 2] = Math.round(127.5 + scale);
+      normal[p + 3] = 255;
     }
   }
-
-  cc.putImageData(colorImg, 0, 0);
-  rc.putImageData(roughImg, 0, 0);
-  nc.putImageData(normalImg, 0, 0);
-
-  const map = new THREE.CanvasTexture(colorCv);
-  map.wrapS = THREE.ClampToEdgeWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.minFilter = THREE.LinearMipmapLinearFilter;
+  const map = roadTexture(color, S, S);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = maxAniso;
-
-  const roughnessMap = new THREE.CanvasTexture(roughCv);
-  roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
-  roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
-  roughnessMap.anisotropy = maxAniso;
-
-  const normalMap = new THREE.CanvasTexture(normalCv);
-  normalMap.wrapS = THREE.ClampToEdgeWrapping;
-  normalMap.wrapT = THREE.RepeatWrapping;
-  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
-  normalMap.anisotropy = maxAniso;
-
-  _cachedAsphaltTex = { map, normalMap, roughnessMap };
+  _cachedAsphaltTex = { map, normalMap: roadTexture(normal, S, S), roughnessMap: rubberTexture() };
   return _cachedAsphaltTex;
 }
 
@@ -454,90 +400,53 @@ export function checkerTexture(c1, c2) {
   return tex;
 }
 
-/* ================= FIA 红白锯齿路缘石贴图（颜色 + 凹凸） =================
-   u=0 为外沿（草地侧），u=1 为内沿（紧贴沥青侧）；v 沿赛道每 2.4m 循环一次（含一红一白两块 1.2m 石块）。
-   绘制：
-     1. 清晰锐利的红 (#c42420) / 白 (#ecece6) 预制混凝土块，彻底告别旧版顶点色跨 3.7m 的模糊渐变
-     2. 每块内部带 3 道 FIA 锯齿阶梯斜面阴影（Rumble strips），产生立体锯齿起伏感
-     3. 块间深色水泥伸缩缝 + 内侧（u ∈ 0.65..0.96）真实的 F1 轮胎黑色橡胶碾压擦痕 */
-export function kerbTextures() {
-  const W = 256, H = 512;
-  const colCv = document.createElement("canvas");
-  colCv.width = W; colCv.height = H;
-  const cc = colCv.getContext("2d");
-
-  const bumpCv = document.createElement("canvas");
-  bumpCv.width = W; bumpCv.height = H;
-  const bc = bumpCv.getContext("2d");
-
-  const blocks = [
-    { base: [198, 36, 32] },     // FIA 路肩红
-    { base: [236, 236, 230] },   // 路肩象牙白
-  ];
-
-  const colImg = cc.createImageData(W, H);
-  const cd = colImg.data;
-  const bumpImg = bc.createImageData(W, H);
-  const bd = bumpImg.data;
-
-  for (let y = 0; y < H; y++) {
-    const blk = y < H / 2 ? blocks[0] : blocks[1];
-    const localV = (y % (H / 2)) / (H / 2); // 0..1 within one block
-    // 块间水泥横缝（首尾各 2.2%）
-    const isJoint = localV < 0.022 || localV > 0.978;
-    // 每块内 3 级 FIA 锯齿阶梯波纹（Rumble tooth profile）
-    const toothPhase = (localV * 3) % 1;
-    const toothShade = isJoint ? -0.35 : (0.08 - toothPhase * 0.16);
-    const toothBump = isJoint ? 0.15 : (0.35 + (1 - toothPhase) * 0.55);
-
-    for (let x = 0; x < W; x++) {
-      const u = x / W; // 0 = 外沿草地侧, 1 = 内沿沥青侧
-      // 内外倒角立面阴影：靠近沥青侧 (u > 0.88) 为斜坡倒角，靠近草地侧 (u < 0.08) 为外沿排水槽
-      let bevel = 0;
-      if (u > 0.88) bevel = (u - 0.88) / 0.12 * 0.12;
-      else if (u < 0.08) bevel = -((0.08 - u) / 0.08) * 0.22;
-
-      // 轮胎压路肩留下的黑色橡胶擦痕（集中在内侧 u=0.58..0.95）
-      const scuffZone = Math.exp(-Math.pow((u - 0.80) / 0.14, 2));
-      const streak = 0.5 + 0.5 * Math.sin(y * 0.19 + x * 0.07) * Math.cos(y * 0.05 - x * 0.13);
-      const rubberScuff = scuffZone * (0.14 + 0.16 * streak);
-
-      const grain = (Math.random() - 0.5) * 14;
-      const mult = Math.max(0.25, (1 + toothShade + bevel) * (1 - rubberScuff));
-
-      const p = (y * W + x) * 4;
-      if (isJoint) {
-        cd[p] = 52 + grain * 0.5;
-        cd[p + 1] = 54 + grain * 0.5;
-        cd[p + 2] = 58 + grain * 0.5;
-      } else {
-        cd[p] = Math.min(255, Math.max(0, blk.base[0] * mult + grain));
-        cd[p + 1] = Math.min(255, Math.max(0, blk.base[1] * mult + grain));
-        cd[p + 2] = Math.min(255, Math.max(0, blk.base[2] * mult + grain));
-      }
-      cd[p + 3] = 255;
-
-      const bh = Math.min(255, Math.max(0, (toothBump + bevel * 0.5) * 255 + grain * 0.6));
-      bd[p] = bh; bd[p + 1] = bh; bd[p + 2] = bh; bd[p + 3] = 255;
+// 白漆透出颗粒，边界留出少量缺口。整条线仍是连续的可投影几何面。
+export function edgePaintTexture() {
+  const w = 32, h = 1024, bytes = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dust = hash01(x, y);
+      const edge = Math.min(x, w - 1 - x);
+      const worn = edge < 1.15 * hash01(0, y >> 1) || dust < 0.028;
+      const p = (y * w + x) * 4;
+      bytes[p] = bytes[p + 1] = bytes[p + 2] = (worn ? 84 : 189) + 58 * dust;
+      bytes[p + 3] = 255;
     }
   }
+  return roadTexture(bytes, w, h, THREE.ClampToEdgeWrapping);
+}
 
-  cc.putImageData(colImg, 0, 0);
-  bc.putImageData(bumpImg, 0, 0);
-
-  const map = new THREE.CanvasTexture(colCv);
-  map.wrapS = THREE.ClampToEdgeWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.minFilter = THREE.LinearMipmapLinearFilter;
+// 路缘石的起伏由网格提供。贴图只表达混凝土、接缝、磨损与限界漆。
+// 左右半幅复用同一组色块，后半幅在靠白线一侧加浅蓝窄条。
+export function kerbTextures(palette) {
+  const W = 512, H = 256 * palette.length;
+  const col = new Uint8Array(W * H * 4), bump = new Uint8Array(W * H * 4);
+  const grain = latticeNoise(64, 0x18e6b9);
+  for (let y = 0; y < H; y++) {
+    const base = palette[Math.floor(y / 256)];
+    const seam = Math.min(y % 256, 255 - y % 256);
+    for (let x = 0; x < W; x++) {
+      const u = (x % 256) / 256, v = y / H;
+      const dust = hash01(x, y) - 0.5;
+      const blue = x >= 256 && u < 0.085 + dust * 0.004;
+      const chip = grain(u, v);
+      const joint = !blue && seam < 1.4 + dust * 0.8;
+      const worn = chip + dust * 0.36 > 1.0;
+      const rgb = blue ? 0x299add : joint ? 0x545252 : worn ? 0x99958a : base;
+      const tread = Math.exp(-17 * (u - 0.32) ** 2);
+      const scuff = 0.45 * grain(u, v * 0.12) + 0.55 * hash01(x % 256, 263);
+      const value = (1 - tread * scuff * 0.43) * (0.91 + chip * 0.13);
+      const i = (y * W + x) * 4;
+      for (let k = 0; k < 3; k++) {
+        col[i + k] = Math.min(255, ((rgb >> (16 - 8 * k)) & 255) * value + dust * 21);
+        bump[i + k] = joint ? 65 : 148 + dust * 29 + 16 * chip;
+      }
+      col[i + 3] = bump[i + 3] = 255;
+    }
+  }
+  const map = roadTexture(col, W, H, THREE.ClampToEdgeWrapping);
+  const bumpMap = roadTexture(bump, W, H, THREE.ClampToEdgeWrapping);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = maxAniso;
-
-  const bumpMap = new THREE.CanvasTexture(bumpCv);
-  bumpMap.wrapS = THREE.ClampToEdgeWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.minFilter = THREE.LinearMipmapLinearFilter;
-  bumpMap.anisotropy = maxAniso;
-
   return { map, bumpMap };
 }
 
