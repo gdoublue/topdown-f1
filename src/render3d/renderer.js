@@ -6,7 +6,7 @@ import { race } from "../game/race.js";
 import { buildTrackScene, createSky, setGantryLights, setMaxAnisotropy, updateSkyDome, updateTrackVisibility, SKY_HORIZON, skySystem } from "./track3d.js";
 import { createCarMesh, syncCarMesh, disposeCarMesh } from "./car/index.js";
 import { initEffects3D, updateEffects3D } from "./effects3d.js";
-import { init3DCamera, update3DCamera, cycleCameraMode, getCamera3DLabel, CAMERA_MODES, setTopPitchDeg, setTopYawDeg, useTopCameraMode } from "./camera3d.js";
+import { init3DCamera, update3DCamera, cycleCameraMode, getCamera3DLabel, CAMERA_MODES, setTopPitchDeg, setTopYawDeg, useTopCameraMode, setCameraModeById } from "./camera3d.js";
 
 let renderer = null;
 let scene = null;
@@ -134,7 +134,11 @@ export function switchToTopCamera3D() {
   return useTopCameraMode();
 }
 
-export { getCamera3DLabel, getTopPitchDeg, getTopYawDeg } from "./camera3d.js";
+export function setCameraMode3D(id) {
+  return setCameraModeById(id);
+}
+
+export { getCamera3DLabel, getCamera3DId, getTopPitchDeg, getTopYawDeg, CAMERA_MODES } from "./camera3d.js";
 
 /* 主渲染：每帧由 main.js 的 draw() 调用 */
 export function render3D(cars, focusIndex, dt, opts = {}) {

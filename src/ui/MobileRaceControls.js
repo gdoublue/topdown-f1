@@ -26,6 +26,21 @@ const SVG_SPEED = `<svg viewBox="0 0 24 24" class="mrc-ico" aria-hidden="true">
   <path d="M4 6.5 12.5 12 4 17.5V6.5Zm9 0L21.5 12 13 17.5V6.5Z" fill="currentColor"/>
 </svg>`;
 
+const SVG_QUALITY = `<svg viewBox="0 0 24 24" class="mrc-ico" aria-hidden="true">
+  <path d="M4 6h6M14 6h6M4 12h10M18 12h2M4 18h3M11 18h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="12" cy="6" r="2.1" fill="currentColor"/>
+  <circle cx="16" cy="12" r="2.1" fill="currentColor"/>
+  <circle cx="9" cy="18" r="2.1" fill="currentColor"/>
+</svg>`;
+
+const QUALITY_LABELS = { auto: "自动", high: "高", medium: "中", low: "低" };
+const QUALITY_HINTS = {
+  auto: "按帧率动态调整分辨率",
+  high: "满分辨率 + 完整特效",
+  medium: "均衡分辨率与性能",
+  low: "关闭阴影与模糊特效",
+};
+
 const SVG_PREV = `<svg viewBox="0 0 32 32" class="mrc-arrow-svg" aria-hidden="true">
   <path d="M20.5 6.5 10.5 16l10 9.5" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
@@ -89,10 +104,13 @@ export class MobileRaceControls {
     this.cb = callbacks;
     this.toolbar = null;
     this.dock = null;
+    this.qualityPop = null;
     this.standingsOpen = false;
+    this.qualityOpen = false;
     this._lastSig = "";
     this._lastCamText = "";
     this._lastSpeedText = "";
+    this._qualityMode = "";
   }
 
   mount(hudRoot = document.getElementById("hud")) {
@@ -106,6 +124,9 @@ export class MobileRaceControls {
       <button id="mCamViewBtn" class="mrc-pill" type="button" aria-label="切换镜头视角">
         ${SVG_CAM}<span id="mCamViewText">追尾</span>
       </button>
+      <button id="mQualityBtn" class="mrc-pill" type="button" aria-label="调节画质" aria-expanded="false">
+        ${SVG_QUALITY}<span id="mQualityText">自动</span>
+      </button>
       <button id="mSpeedBtn" class="mrc-pill hidden" type="button" aria-label="切换观战倍速">
         ${SVG_SPEED}<span id="mSpeedText">1×</span>
       </button>
@@ -115,6 +136,27 @@ export class MobileRaceControls {
     `;
     hudRoot.appendChild(bar);
     this.toolbar = bar;
+
+    // 1.5 手机端画质手动调节浮层（替代电脑端 VIEW 面板的画质下拉，随时可调）
+    const qPop = document.createElement("div");
+    qPop.id = "mQualityPop";
+    qPop.className = "mq-pop hidden";
+    qPop.setAttribute("role", "menu");
+    qPop.innerHTML = `
+      <div class="mq-head">
+        <span>画面画质</span>
+        <small id="mQualityHint">按帧率动态调整分辨率</small>
+      </div>
+      <div class="mq-chips" id="mQualityChips">
+        <button class="mq-chip" type="button" data-q="auto">自动</button>
+        <button class="mq-chip" type="button" data-q="high">高</button>
+        <button class="mq-chip" type="button" data-q="medium">中</button>
+        <button class="mq-chip" type="button" data-q="low">低</button>
+      </div>
+      <p class="mq-desc">自动：按帧率动态调节分辨率 · 高 / 中 / 低：固定画质档位</p>
+    `;
+    hudRoot.appendChild(qPop);
+    this.qualityPop = qPop;
 
     // 2. 底部居中观赛切车舱（左右 ‹ › 切车键 + 上方车手名牌 + 回自车按钮）
     const dock = document.createElement("div");
@@ -151,6 +193,7 @@ export class MobileRaceControls {
 
   _bindEvents() {
     const camBtn = this.toolbar.querySelector("#mCamViewBtn");
+    const qualityBtn = this.toolbar.querySelector("#mQualityBtn");
     const speedBtn = this.toolbar.querySelector("#mSpeedBtn");
     const rankBtn = this.toolbar.querySelector("#mStandingsBtn");
     const prevBtn = this.dock.querySelector("#mPrevCarBtn");
@@ -161,6 +204,20 @@ export class MobileRaceControls {
     bindTap(camBtn, () => {
       const label = this.cb.onCycleCamera?.();
       if (label) this.setCameraLabel(label);
+    });
+
+    bindTap(qualityBtn, () => {
+      this.setQualityOpen(!this.qualityOpen);
+    });
+
+    this.qualityPop.querySelectorAll(".mq-chip").forEach(chip => {
+      bindTap(chip, () => {
+        const q = chip.getAttribute("data-q");
+        if (!q) return;
+        this.cb.onQualitySelect?.(q);
+        this.setQualityMode(q);
+        this.setQualityOpen(false);
+      });
     });
 
     bindTap(speedBtn, () => {
@@ -188,9 +245,10 @@ export class MobileRaceControls {
       this.cb.onReturnMyCar?.();
     });
 
-    // 在手机端点击画布空白处时自动收起浮动的排位抽屉，不挡驾驶视野
+    // 在手机端点击画布空白处时自动收起浮动的排位/画质抽屉，不挡驾驶视野
     document.getElementById("cv")?.addEventListener("pointerdown", () => {
       if (this.standingsOpen) this.setStandingsOpen(false);
+      if (this.qualityOpen) this.setQualityOpen(false);
     }, { passive: true });
 
     // 点击排位行切车后：若切回玩家自车且处于手驾状态，自动收起抽屉避免挡住右侧踏板
@@ -205,8 +263,33 @@ export class MobileRaceControls {
     const next = Boolean(open);
     if (next === this.standingsOpen) return;
     this.standingsOpen = next;
+    if (next && this.qualityOpen) this.setQualityOpen(false);
     document.body.classList.toggle("mobile-standings-open", next);
     this.toolbar?.querySelector("#mStandingsBtn")?.classList.toggle("active", next);
+  }
+
+  setQualityOpen(open) {
+    const next = Boolean(open);
+    if (next === this.qualityOpen) return;
+    this.qualityOpen = next;
+    if (next && this.standingsOpen) this.setStandingsOpen(false);
+    this.qualityPop?.classList.toggle("hidden", !next);
+    const btn = this.toolbar?.querySelector("#mQualityBtn");
+    btn?.classList.toggle("active", next);
+    btn?.setAttribute("aria-expanded", String(next));
+  }
+
+  setQualityMode(mode) {
+    const key = QUALITY_LABELS[mode] ? mode : "auto";
+    if (key === this._qualityMode) return;
+    this._qualityMode = key;
+    const text = this.toolbar?.querySelector("#mQualityText");
+    if (text) text.textContent = QUALITY_LABELS[key];
+    const hint = this.qualityPop?.querySelector("#mQualityHint");
+    if (hint) hint.textContent = QUALITY_HINTS[key];
+    this.qualityPop?.querySelectorAll(".mq-chip").forEach(chip => {
+      chip.classList.toggle("active", chip.getAttribute("data-q") === key);
+    });
   }
 
   setCameraLabel(fullLabel) {
@@ -229,6 +312,7 @@ export class MobileRaceControls {
     focusIndex,
     camLabel,
     speedMult,
+    qualityMode,
   }) {
     if (!this.toolbar || !this.dock) return;
 
@@ -238,12 +322,14 @@ export class MobileRaceControls {
       this.toolbar.classList.add("hidden");
       this.dock.classList.add("hidden");
       if (this.standingsOpen) this.setStandingsOpen(false);
+      if (this.qualityOpen) this.setQualityOpen(false);
       this._lastSig = "hidden";
       return;
     }
 
     this.toolbar.classList.remove("hidden");
     this.setCameraLabel(camLabel || "");
+    this.setQualityMode(qualityMode || "auto");
 
     const multiCar = mode !== "solo" && cars.length > 1;
     const showSpeed = mode === "spectate";

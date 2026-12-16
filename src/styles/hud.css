@@ -631,6 +631,149 @@ body.ai-mode #help { bottom: 104px; }
   text-shadow: 0 2px 8px rgba(0,0,0,.8);
 }
 
+/* ================= QQ 飞车手游风格视角切换提示条 =================
+   斜切白青通透玻璃 + 红色能量斜杠 + 4 机位指示条，取代原先巨大的居中 #msg 文字 */
+.cam-toast {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  z-index: 31;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -8px) skewX(-12deg) scale(.92);
+  transition: opacity .16s ease, transform .24s cubic-bezier(.22, 1.25, .36, 1);
+  will-change: opacity, transform;
+}
+.cam-toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0) skewX(-12deg) scale(1);
+}
+.cam-toast-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px 7px 14px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: linear-gradient(112deg,
+    rgba(255, 255, 255, .96) 0%,
+    rgba(226, 246, 255, .9) 36%,
+    rgba(56, 189, 248, .82) 68%,
+    rgba(37, 99, 235, .9) 100%);
+  border: 1.5px solid rgba(255, 255, 255, .92);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, .45),
+    0 0 26px rgba(0, 229, 255, .42),
+    inset 0 1px 0 rgba(255, 255, 255, .9);
+}
+/* 左侧 QQ 飞车能量斜杠（红橙渐变） */
+.cam-toast-frame::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: linear-gradient(180deg, #ff3b5c, #ff7a18);
+  box-shadow: 0 0 12px rgba(255, 59, 92, .55);
+}
+/* 入场时从左到右扫过的高光 */
+.cam-toast-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 0 32%, rgba(255, 255, 255, .62) 46%, transparent 58%);
+  transform: translateX(-120%);
+}
+.cam-toast.show .cam-toast-frame::after {
+  animation: camToastSweep .58s ease-out;
+}
+@keyframes camToastSweep {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(120%); }
+}
+.cam-toast-frame > * {
+  transform: skewX(12deg);
+  position: relative;
+  z-index: 1;
+}
+.cam-toast-ico {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: linear-gradient(150deg, rgba(10, 24, 52, .95), rgba(23, 55, 110, .95));
+  border: 1px solid rgba(125, 211, 252, .65);
+  color: #7dd3fc;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .3), inset 0 1px 0 rgba(255, 255, 255, .18);
+}
+.cam-toast-ico svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+  filter: drop-shadow(0 0 4px rgba(0, 229, 255, .6));
+}
+.cam-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  text-align: left;
+}
+.cam-toast-body small {
+  font-family: var(--font-ui);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  color: rgba(11, 30, 58, .62);
+  white-space: nowrap;
+}
+.cam-toast-body b {
+  font-family: var(--font-ui);
+  font-size: 17px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: .02em;
+  color: #0b1e3a;
+  line-height: 1.15;
+  white-space: nowrap;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .75);
+}
+.cam-toast-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+.cam-toast-dots i {
+  width: 5px;
+  height: 13px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, .42);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25);
+  transition: height .18s ease, background .18s ease, box-shadow .18s ease;
+}
+.cam-toast-dots i.active {
+  height: 18px;
+  background: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, .95), 0 0 16px rgba(0, 229, 255, .7);
+}
+@media (max-width: 960px), (max-height: 540px) and (pointer: coarse) {
+  .cam-toast { top: 24%; }
+  .cam-toast-frame { gap: 8px; padding: 6px 12px 6px 11px; }
+  .cam-toast-ico { width: 24px; height: 24px; }
+  .cam-toast-ico svg { width: 14px; height: 14px; }
+  .cam-toast-body small { font-size: 7.5px; }
+  .cam-toast-body b { font-size: 14px; }
+  .cam-toast-dots i { width: 4px; height: 11px; }
+  .cam-toast-dots i.active { height: 15px; }
+}
+
 /* 冲出正常路线提示 */
 .pit-notice {
   position: absolute;

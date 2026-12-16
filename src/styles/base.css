@@ -256,6 +256,8 @@ canvas#cv {
   cursor: pointer;
 }
 .speed-chips { display: flex; gap: 4px; }
+.cam-chips { flex-wrap: wrap; justify-content: flex-end; }
+.cam-chips .speed-chip { padding: 3px 5px; white-space: nowrap; }
 .speed-chip {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.14);

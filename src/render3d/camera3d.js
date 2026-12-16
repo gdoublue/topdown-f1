@@ -7,12 +7,15 @@ import { pitLane, terrainAt } from "../track/geometry.js";
 import { sampleGroundMeshY } from "./track/props.js";
 
 export const CAMERA_MODES = [
-  { id: "chase", label: "追尾视角", dist: 13.5, height: 5.4, look: 11, fov: 60 },
-  { id: "close", label: "低机位追车", dist: 7.6, height: 2.05, look: 5, fov: 49 },
-  { id: "far",   label: "转播远景", dist: 25,   height: 11.5, look: 7,  fov: 54 },
-  { id: "top",   label: "俯瞰视角", dist: 0,    height: 148,  look: 2,  fov: 50 },
+  { id: "chase", label: "追尾视角", short: "追尾", dist: 13.5, height: 5.4, look: 11, fov: 60 },
+  { id: "close", label: "低机位追车", short: "近景", dist: 7.6, height: 2.05, look: 5, fov: 49 },
+  { id: "far",   label: "转播远景", short: "远景", dist: 25,   height: 11.5, look: 7,  fov: 54 },
+  { id: "top",   label: "俯瞰视角", short: "俯瞰", dist: 0,    height: 148,  look: 2,  fov: 50 },
 ];
 let modeIdx = 0;
+export function getCamera3DId() {
+  return CAMERA_MODES[modeIdx].id;
+}
 
 // 俯瞰机位俯视角度（40°~90°，90° = 几乎垂直向下）：玩家在 VIEW 面板自选。
 // 固定轨道半径，按角度解算高度与后撤距离 —— 拖到 90° 就是垂直俯视，40° 接近高空追尾。
@@ -97,15 +100,20 @@ export function getCamera3DLabel() {
   return CAMERA_MODES[modeIdx].label;
 }
 
-// 直接切到指定机位（目前只有俯瞰机位需要：VIEW 面板的俯视角度只在俯瞰机位生效，
-// 玩家在追尾机位拖滑杆会以为"滑杆坏了"，所以拖滑杆就自动切过去）。
-export function useTopCameraMode() {
-  const i = CAMERA_MODES.findIndex(m => m.id === "top");
-  if (i >= 0) {
+// 直接切到指定机位（电脑端 VIEW 面板的固定机位按钮 / 移动端视角循环均可用）
+export function setCameraModeById(id) {
+  const i = CAMERA_MODES.findIndex(m => m.id === id);
+  if (i < 0) return CAMERA_MODES[modeIdx].label;
+  if (i !== modeIdx) {
     modeIdx = i;
-    _initialized = false;    // 下一帧吸附到俯瞰机位，不从上一个机位慢慢飞过来
+    _initialized = false;    // 下一帧直接吸附到目标机位，不从上一个机位慢慢飞过来
   }
   return CAMERA_MODES[modeIdx].label;
+}
+
+// 直接切到俯瞰机位（保留旧导出，内部复用 setCameraModeById）
+export function useTopCameraMode() {
+  return setCameraModeById("top");
 }
 
 // 焦点车切换 / 重开时由外部调用：镜头立即吸附，不做跨场平滑

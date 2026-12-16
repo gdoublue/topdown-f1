@@ -44,8 +44,8 @@ import {
   computeBackingSize, noteViewport, sampleFrameQuality, getQualityStats, getQualityInfo
 } from "./game/renderQuality.js";
 import {
-  init3D, resize3D, applyQuality3D, render3D, cycleCamera3D, getCamera3DLabel, setTopPitch3D, setTopYaw3D,
-  switchToTopCamera3D
+  init3D, resize3D, applyQuality3D, render3D, cycleCamera3D, getCamera3DLabel, getCamera3DId,
+  setCameraMode3D, CAMERA_MODES
 } from "./render3d/renderer.js";
 
 function escapeHtml(s) {
@@ -364,6 +364,8 @@ onQualityChange(() => {
   applyQuality3D(getQualityMode());
   resize();
   updateQualityInfo();
+  const qs = document.getElementById("qualitySelect");
+  if (qs) qs.value = getQualityMode();
 });
 
 let isModalOpen = false;
@@ -1944,76 +1946,22 @@ function initViewTools() {
     applyZoom();
   }
 
-  // 俯瞰机位俯视角度：40°（高空斜视）~ 90°（垂直向下）。
-  // 这个角度只参与俯瞰机位的解算：当前在追尾/远景机位时拖动滑杆，画面不会有任何变化，
-  // 玩家会判定"滑杆失效"——所以拖动时直接切到俯瞰机位，让调整立刻可见。
-  const pitchRange = document.getElementById("pitchRange");
-  const pitchVal = document.getElementById("pitchVal");
-  const applyPitch = () => {
-    const p = setTopPitch3D(Number(pitchRange.value) || 90);
-    if (pitchVal) pitchVal.textContent = "俯视角 " + Math.round(p) + "°";
-  };
-  if (pitchRange) {
-    pitchRange.addEventListener("input", () => {
-      applyPitch();
-      if (!getCamera3DLabel().includes("俯瞰")) {
-        switchToTopCamera3D();
-        showMsg("📷 俯瞰视角", "已切到俯瞰机位 · 滑杆实时调整俯视角度（V 键切回追尾）", 1600);
-      }
-    });
-    applyPitch();
-  }
-  const pitchReset = document.getElementById("pitchReset");
-  if (pitchReset) {
-    pitchReset.addEventListener("click", () => {
-      if (pitchRange) pitchRange.value = "90";
-      applyPitch();
-      pitchReset.textContent = "已垂直";
-      pitchReset.classList.add("is-done");
-      clearTimeout(pitchReset._doneTimer);
-      pitchReset._doneTimer = setTimeout(() => {
-        pitchReset.textContent = "垂直俯视";
-        pitchReset.classList.remove("is-done");
-      }, 900);
+  // 固定机位（与移动端「视角」按钮一致）：4 个固定机位直选，只保留视野缩放的拉近拉远。
+  const camChips = document.getElementById("camChips");
+  if (camChips) {
+    camChips.innerHTML = CAMERA_MODES.map(m =>
+      `<button class="speed-chip" data-cam="${m.id}" title="${m.label}（固定机位）">${m.short || m.label}</button>`).join("");
+    camChips.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-cam]");
+      if (!chip) return;
+      const id = chip.getAttribute("data-cam");
+      if (id === getCamera3DId()) return;
+      const label = setCameraMode3D(id);
+      syncCamChips();
+      showCamToast(label, "固定机位 · 视野缩放可拉近拉远");
     });
   }
-
-  
-  const yawRange = document.getElementById("yawRange");
-  const yawVal = document.getElementById("yawVal");
-  const applyYaw = () => {
-    const val = Number(yawRange?.value) || 0;
-    const y = setTopYaw3D(val);
-    if (yawVal) {
-      if (Math.abs(y) < 1) yawVal.textContent = "正向 0°";
-      else if (y > 0) yawVal.textContent = "向右旋转 " + Math.round(y) + "°";
-      else yawVal.textContent = "向左旋转 " + Math.round(-y) + "°";
-    }
-  };
-  if (yawRange) {
-    yawRange.addEventListener("input", () => {
-      applyYaw();
-      if (!getCamera3DLabel().includes("俯瞰")) {
-        switchToTopCamera3D();
-        showMsg("📷 俯瞰视角", "已切到俯瞰机位 · 滑杆实时环绕旋转视角（V 键切回追尾）", 1600);
-      }
-    });
-    applyYaw();
-  }
-  const yawReset = document.getElementById("yawReset");
-  if (yawReset) {
-    yawReset.addEventListener("click", () => {
-      if (yawRange) yawRange.value = "0";
-      applyYaw();
-      yawReset.textContent = "已正向";
-      yawReset.classList.add("is-done");
-      clearTimeout(yawReset._doneTimer);
-      yawReset._doneTimer = setTimeout(() => {
-        yawReset.textContent = "正向";
-        yawReset.classList.remove("is-done");
-      }, 900);
-    });
-  }
+  syncCamChips();
 
   const resetBtn = document.getElementById("zoomReset");
   if (resetBtn) {
@@ -2021,10 +1969,6 @@ function initViewTools() {
       if (range) {
         range.value = "1";
         applyZoom();
-      }
-      if (yawRange) {
-        yawRange.value = "0";
-        applyYaw();
       }
       // 滑杆归位之外，镜头也要立刻吸附回当前焦点车：
       // 只改缩放系数时，若本来就接近 1× 会"看起来毫无反应"
@@ -2235,6 +2179,7 @@ function frame(ts) {
     focusIndex,
     camLabel: getCamera3DLabel(),
     speedMult,
+    qualityMode: getQualityMode(),
   });
   const raceAudible = started && race.state === "racing" && !resultsShown && (!anyModalOpen || onlineQuitConfirmOpen);
   audio.updateAudio(activeCar, activeCtrl, dt, raceAudible);
@@ -2259,17 +2204,45 @@ function frame(ts) {
 
 applyQuality3D(getQualityMode());
 resize();
+function syncCamChips() {
+  const id = getCamera3DId();
+  document.querySelectorAll("#camChips .speed-chip").forEach(chip => {
+    chip.classList.toggle("active", chip.getAttribute("data-cam") === id);
+  });
+}
+
+let camToastTimer = 0;
+function showCamToast(label, sub = "") {
+  const toast = document.getElementById("camToast");
+  if (!toast) {
+    showMsg("📷 " + label, sub, 1000);
+    return;
+  }
+  const nameEl = document.getElementById("camToastName");
+  const subEl = document.getElementById("camToastSub");
+  if (nameEl) nameEl.textContent = label;
+  if (subEl) subEl.textContent = sub || "固定机位";
+  const idx = CAMERA_MODES.findIndex(m => m.id === getCamera3DId());
+  toast.querySelectorAll("#camToastDots i").forEach((dot, i) => dot.classList.toggle("active", i === idx));
+  // 先移除再强制回流，连续快速切换时也能重新播放入场扫光动画
+  toast.classList.remove("show");
+  void toast.offsetWidth;
+  toast.classList.add("show");
+  clearTimeout(camToastTimer);
+  camToastTimer = setTimeout(() => toast.classList.remove("show"), 1400);
+}
+
 function cycleCameraWithToast(fromTouch = false) {
   const label = cycleCamera3D();
-  const sub = fromTouch
-    ? "继续点击「视角」可切换 4 种机位"
-    : (label.includes("俯瞰") ? "VIEW 面板可调俯视角度（40°~90°，最高垂直向下）" : "再按 V 切换机位");
-  showMsg("📷 " + label, sub, label.includes("俯瞰") && !fromTouch ? 1600 : 1000);
+  syncCamChips();
+  const sub = fromTouch ? "点击「视角」继续切换 4 种机位" : "按 V 继续切换 · VIEW 面板可选机位";
+  showCamToast(label, sub);
   return label;
 }
 
 const mobileRaceControls = new MobileRaceControls({
   onCycleCamera: () => cycleCameraWithToast(true),
+  onQualitySelect: (q) => setQualityMode(q),
   onCycleSpeed: () => {
     if (mode === "onlinerace") return;
     const mobileSteps = [1, 2, 4, 8];

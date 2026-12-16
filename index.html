@@ -46,25 +46,13 @@
         <span class="vt-name">AI 探测线</span>
         <button id="aiLineToggle" class="vt-switch" aria-pressed="false" title="显示 / 隐藏 AI 前瞻目标点与引线（默认关闭）"><i></i></button>
       </div>
+      <div class="vt-row" id="camRow">
+        <span class="vt-name">机位</span>
+        <div id="camChips" class="speed-chips cam-chips" title="固定机位（也可按 V 键循环切换）"></div>
+      </div>
       <div class="vt-row">
         <span class="vt-name">视野缩放</span>
         <input id="zoomRange" type="range" min="0.1" max="3.5" step="0.05" value="1" title="手动调节镜头远近（越大越近）" />
-      </div>
-      <div class="vt-row">
-        <span class="vt-name">俯瞰角度</span>
-        <input id="pitchRange" type="range" min="40" max="90" step="1" value="90" title="3D 俯瞰机位（V 键切换）的俯视角度：90° = 垂直向下，40° = 高空斜视" />
-      </div>
-      <div class="vt-row vt-val">
-        <span id="pitchVal">俯视角 90°</span>
-        <button id="pitchReset" class="vt-mini" title="一键回到垂直俯视（90°）">垂直俯视</button>
-      </div>
-      <div class="vt-row">
-        <span class="vt-name">环绕旋转</span>
-        <input id="yawRange" type="range" min="-180" max="180" step="1" value="0" title="3D 俯瞰机位以赛车为中心环绕旋转视角（-180° ~ 180°）" />
-      </div>
-      <div class="vt-row vt-val">
-        <span id="yawVal">正向 0°</span>
-        <button id="yawReset" class="vt-mini" title="一键恢复正向朝向">正向</button>
       </div>
       <div class="vt-row" id="speedRow">
         <span class="vt-name">比赛倍速</span>
@@ -199,6 +187,21 @@
     </div>
     <div id="startLights" class="start-lights"></div>
     <div id="msg"><span id="msgMain"></span><span id="msgSub"></span></div>
+    <!-- QQ 飞车手游风格视角切换提示：斜切白青通透玻璃条 + 4 机位指示条 -->
+    <div id="camToast" class="cam-toast" aria-live="polite">
+      <div class="cam-toast-frame">
+        <span class="cam-toast-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h2l1.3-1.6A1.5 1.5 0 0 1 11 2.8h2a1.5 1.5 0 0 1 1.2.6L15.5 5h2A2.5 2.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        </span>
+        <div class="cam-toast-body">
+          <small id="camToastSub">固定机位</small>
+          <b id="camToastName">追尾视角</b>
+        </div>
+        <div class="cam-toast-dots" id="camToastDots" aria-hidden="true">
+          <i></i><i></i><i></i><i></i>
+        </div>
+      </div>
+    </div>
     <div id="offTrackWarn" class="off-track-warn hidden">⚠ OFF TRACK</div>
     <div id="pitNotice" class="pit-notice"></div>
     <button id="recoverTrackBtn" class="recover-track-btn hidden" type="button" title="一键将赛车复位回赛道中心线（快捷键 Enter）">↩ 复位赛道</button>
