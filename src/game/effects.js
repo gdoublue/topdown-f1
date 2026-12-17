@@ -8,7 +8,8 @@ export let skidClock = 0;
 // 在线模式里远端车也会落印（netrace.emitRemoteSkid 本地推算，4 条/车），
 // 8 车同场时峰值产出约是单人的 8 倍，池子上限从 5200 提到 9000：
 // 再多就只剩"挤掉最老的印子"这一个后果（留存时间被压缩），而不是卡帧。
-const MAX_SKIDS = 9000;
+// 胎印留存时间拉长后同场累积量同步增加，上限再提到 14000。
+const MAX_SKIDS = 14000;
 const MAX_DUST = 240;
 
 // yA / yB 是两端轮心估算的地面高度，供 3D 投影区分立交上下层。
@@ -91,8 +92,8 @@ export function addDust(x, y, vx, vy, z = 0, isSmoke = false) {
 
 export function updateEffects(dt) {
   updateImpacts(dt);
-  // 所有胎印留存约 55 秒，按生成顺序从队首过期。
-  const decay = dt * 0.018;
+  // 所有胎印留存约 125 秒（1 / 0.008），按生成顺序从队首过期。
+  const decay = dt * 0.008;
   skidClock += decay;
   let expired = 0;
   for (const s of skids) {

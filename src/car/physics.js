@@ -288,7 +288,8 @@ export function stepLongitudinal(car, dt, input, surf) {
   const targetLock = !perf.chassis && prev > 0 ? brakeLockTarget(prev, car.brakePress) : 0;
   car.brakeLock = lock + (targetLock - lock) * -Math.expm1(-dt * (targetLock > lock ? 10 : 30));
   if (car.brakeLock < 0.001 && !targetLock) car.brakeLock = 0;
-  if (brake !== 2 || prev > 0) car.reverseHold = 0;
+  const allowReverse = input.allowReverse !== false;
+  if (brake !== 2 || prev > 0 || !allowReverse) car.reverseHold = 0;
   if (brake > 0 || hasBrakeAnalog || (car.brakePress > 0.04 && !up)) {
     const baseBrake = brakeDecel(perf, prev, dragReduction);
     const minLight = (!hasBrakeAnalog && brake === 1) ? PHYS.lightBrakeFactor * 0.55 : 0;
@@ -296,14 +297,16 @@ export function stepLongitudinal(car, dt, input, surf) {
     if (car.speed > 0) {
       car.speed = Math.max(0, car.speed - strength * dt);
       car.braking = brake > 0 || hasBrakeAnalog || car.brakePress > 0.12;
-    } else if (brake === 2) {
+    } else if (brake === 2 && allowReverse) {
       // 重刹停稳后短暂停留，避免压线刹停时误倒车。
       car.reverseHold = (car.reverseHold || 0) + dt;
       if ((!input.manual && typeof input.steer === "number") || prev < 0 || car.reverseHold >= 0.32) {
         car.speed = Math.max(-PHYS.maxReverse, car.speed - PHYS.reverseAccel * dt);
       }
     } else {
+      // 轻刹，或重刹+轻刹同时按下：速度归零后保持静止（倒车中也会被刹停）
       car.speed = Math.min(0, car.speed + strength * dt);
+      if (car.speed === 0) car.braking = car.braking || brake > 0;
     }
   } else if (up || car.throttlePress > 0.04) {
     const v = Math.max(0, car.speed);

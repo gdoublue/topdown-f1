@@ -62,6 +62,11 @@ export const input = {
     if (keyHeavyBrake() || keyLightBrake()) return undefined;
     return touchState.brake > 0.02 ? touchState.brake : undefined;
   },
+  // 重刹与轻刹（刹车）同时按下时只刹车，停稳后不倒车
+  get allowReverse() {
+    if (keyHeavyBrake() && (keyLightBrake() || (touchState.brake > 0.02 && touchState.brake < 0.80))) return false;
+    return true;
+  },
   get left() {
     return keyLeft() || (!keyRight() && touchState.left);
   },
