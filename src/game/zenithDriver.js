@@ -15,6 +15,8 @@ import {
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { yawLimit, chassisFor } from "../car/handling.js";
+import { driveAccel, planningTopSpeed } from "../car/powertrain.js";
+import { brakeDecel, extraBrakeDistance, longitudinalUse, meanBrakeDecel, plannedDecel, safeBrakePressure } from "../car/braking.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
 import { superDriver } from "./ai.js";
 
@@ -63,35 +65,6 @@ function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
-}
-
-function accelCurveAt(v, surf) {
-  const c = PHYS.accelCurve;
-  let a = c[c.length - 1][1];
-  for (let i = 1; i < c.length; i++) {
-    if (v <= c[i][0]) {
-      const v0 = c[i - 1][0], a0 = c[i - 1][1];
-      a = a0 + (c[i][1] - a0) * (v - v0) / (c[i][0] - v0);
-      break;
-    }
-  }
-  if (surf === 1) a *= PHYS.accelKerbFactor;
-  else if (surf === 2) a *= PHYS.accelGrassFactor;
-  return a;
-}
-
-// 满油门加速度（与 physics.js 的 accelAt / evAccelAt 同口径）
-function maxAccelAt(perf, v) {
-  if (perf.powerKW != null) {
-    const P = perf.powerKW * 1000;
-    const m = perf.massKg ?? 2200;
-    const vmax = perf.naturalVmax ?? (perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0]);
-    const k = P / (m * vmax * vmax * vmax);
-    let a = P / (m * Math.max(v, 2)) - k * v * v;
-    a = Math.min(a, perf.launchAccel ?? 14.0);
-    return Math.max(a, 0);
-  }
-  return accelCurveAt(v, 0) * (perf.accelMult ?? 1.0);
 }
 
 // 摩擦圆：给定横向需求 aLat，返回允许的最大纵向制动比例 u∈[0,1]（与 physics.js 同口径）
@@ -361,7 +334,7 @@ function perfKey(perf, b) {
     b.key,
     perf.maxSpeed ? perf.maxSpeed[0] : "",
     perf.latGrip ?? "", perf.maxOmega ?? "",
-    perf.brakeMult ?? "", perf.accelMult ?? "",
+    perf.chassis ?? "", perf.brakeMult ?? "", perf.accelMult ?? "",
     perf.powerKW ?? "", perf.massKg ?? "", perf.naturalVmax ?? "", perf.launchAccel ?? "",
     perf.highSpeedAccel ?? "",
     TUNE.gripFactor, TUNE.decelFactor,
@@ -372,9 +345,10 @@ function buildSpeedProfile(b, perf) {
   const M = b.M, ds = b.uDS;
   const latGrip = perf.latGrip ?? PHYS.latGrip;
   const maxOmega = perf.maxOmega ?? PHYS.maxOmega;
-  const topSpeed = perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0];
-  const brakeCap = PHYS.brake * (perf.brakeMult ?? 1);
+  const topSpeed = planningTopSpeed(perf);
   const A_LAT = latGrip * TUNE.gripFactor;
+  // 方程式高速带刹入弯时，为液压建压和横向纠偏预留 6%。
+  const brakeFactor = TUNE.decelFactor * (perf.chassis ? 1 : 0.94);
   const vCap = new Float32Array(M);
 
   for (let m = 0; m < M; m++) {
@@ -396,32 +370,20 @@ function buildSpeedProfile(b, perf) {
   }
 
   // 反向刹车传播（真实等弧长 + 摩擦圆：弯中横向抓地占用越多，可用纵向制动力越小）
-  if (b.isLinear) {
-    for (let m = M - 2; m >= 0; m--) {
-      const j = m + 1;
+  for (let pass = 0; pass < (b.isLinear ? 1 : 2); pass++) {
+    for (let m = b.isLinear ? M - 2 : M - 1; m >= 0; m--) {
+      const j = (m + 1) % M;
       const kSeg = Math.max(Math.abs(b.uLineKBridge[m]), Math.abs(b.uLineKBridge[j]));
       const aLat = vCap[j] * vCap[j] * kSeg;
       const uMax = brakeUMax(aLat, latGrip);
       const g = 0.5 * ((b.uGrade[m] || 0) + (b.uGrade[j] || 0));
-      const aLong = Math.max(brakeCap * 0.25, brakeCap * TUNE.decelFactor * uMax + 9.81 * g);
+      const brakeCap = plannedDecel(perf, vCap[j]);
+      const aLong = Math.max(brakeCap * 0.25, brakeCap * brakeFactor * uMax + 9.81 * g);
       const v = Math.sqrt(vCap[j] * vCap[j] + 2 * aLong * ds);
       if (v < vCap[m]) vCap[m] = v;
     }
-  } else {
-    for (let pass = 0; pass < 2; pass++) {
-      for (let m = M - 1; m >= 0; m--) {
-        const j = (m + 1) % M;
-        const kSeg = Math.max(Math.abs(b.uLineKBridge[m]), Math.abs(b.uLineKBridge[j]));
-        const aLat = vCap[j] * vCap[j] * kSeg;
-        const uMax = brakeUMax(aLat, latGrip);
-        const g = 0.5 * ((b.uGrade[m] || 0) + (b.uGrade[j] || 0));
-        const aLong = Math.max(brakeCap * 0.25, brakeCap * TUNE.decelFactor * uMax + 9.81 * g);
-        const v = Math.sqrt(vCap[j] * vCap[j] + 2 * aLong * ds);
-        if (v < vCap[m]) vCap[m] = v;
-      }
-    }
   }
-  return { vCap, brakeCap, latGrip, maxOmega, topSpeed };
+  return { vCap, latGrip, maxOmega, topSpeed };
 }
 
 function getSpeedProfile(b, perf) {
@@ -528,9 +490,9 @@ export function zenithDriver(car, out, dt, otherCars) {
   const b = getTrackBundle();
   const v = Math.abs(car.speed);
   const speed = getSpeedProfile(b, perf);
-  const { vCap, brakeCap, latGrip, maxOmega } = speed;
+  const { vCap, latGrip, maxOmega } = speed;
+  const brakeCap = brakeDecel(perf, v, car.slipstream);
   const st = (car._zen && car._zen.key === b.key) ? car._zen : (initState(car, b), car._zen);
-  const brakeMult = perf.brakeMult ?? 1.0;
 
   // 0. 受困自动倒车脱困
   if (st.rev > 0) {
@@ -787,7 +749,8 @@ export function zenithDriver(car, out, dt, otherCars) {
         if (gap < 50) {
           const safeGap = Math.max(gap - 2.0, 0.2);
           const leadSpeed = Math.max(0, nb.oSpeed - (nb.o.braking ? 1.5 : 0));
-          const capFollow = Math.sqrt(leadSpeed * leadSpeed + 2 * brakeCap * 0.72 * safeGap);
+          const decel = meanBrakeDecel(perf, v, leadSpeed, car.slipstream);
+          const capFollow = Math.sqrt(leadSpeed * leadSpeed + 2 * decel * 0.72 * safeGap);
           if (capFollow < trafficSpeedCap) trafficSpeedCap = capFollow;
         }
       }
@@ -828,7 +791,7 @@ export function zenithDriver(car, out, dt, otherCars) {
   kCmd = clamp(kCmd, -0.5, 0.5);
 
   // 横向可用抓地与横摆上限（跟 physics.js 摩擦圆/横坡同口径）
-  const usedLong = clamp(Math.abs(car.accel || 0) / Math.max(1, brakeCap), 0, 1);
+  const usedLong = longitudinalUse(car);
   const trailBite = car.braking && usedLong < 0.62
     ? 1 + 0.04 * Math.sin(clamp((usedLong - 0.10) / 0.52, 0, 1) * Math.PI)
     : 1;
@@ -870,20 +833,27 @@ export function zenithDriver(car, out, dt, otherCars) {
 
   // 2. 纵向：连续模拟量油门/刹车
   let vAllow = vCap[mHere] + (vCap[ref.m1] - vCap[mHere]) * ref.f;
+  let mBrake = mHere;
+  const extra = extraBrakeDistance(perf, v, car.slipstream);
+  if (extra > 0) {
+    const ahead = sampleLine(b, s + extra);
+    const limit = vCap[ahead.m0] + (vCap[ahead.m1] - vCap[ahead.m0]) * ahead.f;
+    if (limit < vAllow) { vAllow = limit; mBrake = ahead.m0; }
+  }
   if (TUNE.edgeSlow > 0) {
     const ex = Math.abs(latCenter) - (cenNow.hw - TUNE.edgeTrigger);
     if (ex > 0) vAllow *= 1 - clamp(ex / TUNE.edgeBand, 0, 1) * TUNE.edgeSlow;
   }
   if (trafficEmergency) vAllow = 0;
   else if (trafficSpeedCap < vAllow) vAllow = trafficSpeedCap;
-  const mNext = wrapIdx(b, mHere + 1);
-  const mPrev = wrapIdx(b, mHere - 1);
+  const mNext = wrapIdx(b, mBrake + 1);
+  const mPrev = wrapIdx(b, mBrake - 1);
   const slope = (vCap[mNext] - vCap[mPrev]) / (2 * b.uDS);
   let aFF = slope * v;
-  aFF = clamp(aFF, -brakeCap, maxAccelAt(perf, v) + 3);
+  const aMax = Math.max(0.1, driveAccel(perf, v, car.slipstream));
+  aFF = clamp(aFF, -brakeCap, aMax + 3);
   const aDes = aFF + TUNE.kpSpeed * (vAllow - v);
 
-  const aMax = Math.max(0.1, maxAccelAt(perf, v));
   let throttle = 0, brakeAnalog = 0;
   if (aDes > 0.04) {
     // 直道极速段直接全油门，避免模拟量油门在极速附近产生稳态误差
@@ -900,7 +870,7 @@ export function zenithDriver(car, out, dt, otherCars) {
   if (brakeAnalog > 0) {
     const bp = car.brakePress || 0;
     const lead = brakeAnalog + TUNE.brakeLead * (brakeAnalog - bp);
-    brakeAnalog = clamp(lead, 0, 1);
+    brakeAnalog = clamp(lead, 0, safeBrakePressure(perf, v));
     if (brakeAnalog < 0.004) brakeAnalog = 0;
   }
   if (throttle > 0) {

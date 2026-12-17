@@ -57,20 +57,21 @@ superDriver    │ 法拉利 #16        │ 1:10.717  │ 3:35.767   │ 1:14.30
 ### 最小可跑示例（纯追踪 + 刹车距离扫描）
 
 ```js
-// my_driver.js —— 实测：蒙扎 1:10.2 / 银石 1:15.0 / 上赛 1:18.0 / 直线赛道 1:05.0
+// my_driver.js
 function driver(car, out, dt) {
   const v = Math.abs(car.speed);
   const perf = car.perf || {};
   const cap = getSuperCornerCap(car.perf);      // 每个采样点的弯中极限速度表（m/s）
 
   // 1) 纵向：向前扫一段"刹车距离"，算出此刻允许的最高速度
-  const brakeA = PHYS.brake * (perf.brakeMult ?? 1) * 0.85;
-  const scanM = (v * v) / (2 * brakeA) + 30;
+  const scanM = (v * v) / (2 * meanBrakeDecel(perf, v, 0, car.slipstream) * 0.85) + 30;
   const steps = Math.min(Math.round(scanM / DS), N - 1);
   let vLimit = cap[car.nearIdx];
   for (let s = 1; s <= steps; s++) {
     const d = s * DS;
-    const allowed = Math.sqrt(cap[track.idxAt(car.trackS + d)] ** 2 + 2 * brakeA * d);
+    const target = cap[track.idxAt(car.trackS + d)];
+    const brakeA = meanBrakeDecel(perf, v, target, car.slipstream) * 0.85;
+    const allowed = Math.sqrt(target ** 2 + 2 * brakeA * d);
     if (allowed < vLimit) vLimit = allowed;
   }
   out.brake = v > vLimit + 3 ? 2 : v > vLimit ? 1 : 0;
@@ -305,6 +306,9 @@ npm run algo:bench -- --algo=superDriver --track=all --car=all --laps=1 --baseli
 | `lineX[i]` / `lineY[i]` | 预计算赛车线（离沥青边缘至少 3.4m） |
 | `DS` | **平均**采样间距；换算索引请用 `track.idxAt` |
 | `PHYS` | 物理常量（`brake` / `latGrip` / `maxOmega` / `accelCurve` …，已冻结副本） |
+| `brakeDecel(perf, v, car.slipstream)` | 当前车速下的平路制动上限，单位 m/s² |
+| `driveAccel(perf, v, car.slipstream)` | 平路全油门加速度，单位 m/s²。方程式车超过当前平衡速度时为负值 |
+| `meanBrakeDecel(perf, v, target, car.slipstream)` | 降至目标车速的等效减速度，速度用 m/s |
 | `clamp` / `wrapAngle` | 限幅 / 角度归一化 |
 | `getSuperCornerCap(perf)` | 对称 ±30m 窗口的弯速表（96% 抓地，`superDriver` 用） |
 | `getApexReleaseCap(perf)` | 过弯心即释放的非对称弯速表（96.5%，`geminiDriver` 用） |

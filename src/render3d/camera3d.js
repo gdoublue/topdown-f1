@@ -6,10 +6,12 @@ import { clamp } from "../utils.js";
 import { pitLane } from "../track/geometry.js";
 import { sampleGroundMeshY } from "./track/props.js";
 import { F1_EYE } from "./car/formulaCockpit.js";
+import { roadCockpitFor } from "./car/roadCockpit.js";
+import { mirrorMounts } from "./mirrors.js";
 import { currentCameraMode, setCameraModeById } from "./cameraModes.js";
 export { CAMERA_MODES, getCamera3DId, getCamera3DLabel, cycleCameraMode, setCameraModeById } from "./cameraModes.js";
 
-// 第一人称过渡权重（0=车外机位，1=座舱内），渲染层据此隐藏遮挡视线的自身车体
+// 第一人称过渡权重（0=车外机位，1=座舱内），车内可见性和镜面刷新共用。
 export function getFirstPersonBlend() {
   return _rig ? (_rig.firstW || 0) : 0;
 }
@@ -74,17 +76,35 @@ let camera3D = null;
 const eyeOffset = new THREE.Vector3();
 const eyeForward = new THREE.Vector3();
 const eyeUp = new THREE.Vector3();
+const seatDelta = new THREE.Vector3(), cabinForward = new THREE.Vector3();
 const eyeRotation = new THREE.Quaternion();
 const eyeEuler = new THREE.Euler(0, 0, 0, "YXZ");
 const ENTRY_HEIGHT = 1.32;
 const LOOK_DOWN = 5 * Math.PI / 180;
 
-function driverPose(car, body, pan, dip) {
-  if (car.livery === "su7ultra") eyeOffset.set(0.18, 1.14, 0);
-  else if (car.livery === "yangwang") eyeOffset.set(0.10, 1.04, 0);
+const mirrorTarget = new THREE.Vector3();
+function driverPose(car, body, glance) {
+  const cabin = roadCockpitFor(car.livery);
+  if (cabin) eyeOffset.set(...cabin.eye);
   else if (car.livery === "offroad") eyeOffset.set(0.62, 1.24, 0);
   else eyeOffset.set(...F1_EYE);
 
+  // 在车身坐标内对准同侧镜片，随转头略微低头。左舵车的两侧角度不同。
+  let pan = 0, dip = cabin ? cabin.dip * Math.PI / 180 : LOOK_DOWN;
+  if (car.livery === "offroad") {
+    pan = glance * LOOK_YAW_MAX * Math.PI / 180;
+    dip *= 0.5 + 0.5 * Math.cos(pan);
+  } else if (glance) {
+    const side = glance < 0 ? 0 : 1;
+    if (cabin) mirrorTarget.set(...cabin.mirrors[side].center);
+    else mirrorTarget.setFromMatrixPosition(mirrorMounts[side].pose);
+    mirrorTarget.sub(eyeOffset);
+    const { x, y, z } = mirrorTarget;
+    // 镜片略靠画面外侧，留出前方赛道作为方向参照。
+    const turn = Math.abs(glance) * 0.92;
+    pan = Math.atan2(z, x) * turn;
+    dip += (Math.atan2(-y, Math.hypot(x, z)) - dip) * turn;
+  }
   if (body) {
     // 与前轮、单体壳使用相同的四轮采样和悬挂姿态。只更新车身到根节点的链路。
     body.updateWorldMatrix(true, false);
@@ -100,6 +120,7 @@ function driverPose(car, body, pan, dip) {
   }
   eyeUp.set(0, 1, 0).applyQuaternion(eyeRotation);
   eyeForward.set(Math.cos(pan), -Math.tan(dip), Math.sin(pan)).normalize().applyQuaternion(eyeRotation);
+  return cabin;
 }
 
 function rigOf(spec, car) {
@@ -116,10 +137,11 @@ function rigOf(spec, car) {
     const narrow = clamp(1.65 - camera3D.aspect, 0, 0.9);
     const wide = clamp(camera3D.aspect - 1.8, 0, 0.55);
     // 宽屏限制边缘拉伸。手动缩放只改变视角，不把眼点推进方向盘。
-    const fov = spec.fov + 17 * narrow - 6 * wide + 1.6 * Math.min(1, speed / 95);
+    const cabin = roadCockpitFor(car.livery);
+    const fov = (cabin?.fov ?? spec.fov) + 17 * narrow - 6 * wide + 1.6 * Math.min(1, speed / 95);
     return {
       logRadius: Math.log(ENTRY_HEIGHT - PIVOT_HEIGHT),
-      elevation: Math.PI / 2, pitch: LOOK_DOWN, aimDistance: spec.look,
+      elevation: Math.PI / 2, pitch: cabin ? cabin.dip * Math.PI / 180 : LOOK_DOWN, aimDistance: spec.look,
       fov: fov * clamp(zoom ** -0.22, 0.88, 1.16),
       yawDeg: 0, zoomMul: 1, chaseW: 0, closeW: 0, topW: 0, firstW: 1,
     };
@@ -167,7 +189,7 @@ function followRig(target, dt, snap) {
   return _rig;
 }
 
-// 左右看车：Q / E 按住时镜头绕车左右偏转，松开后平滑回正
+// Q / E 在车外绕车观察，在车内看后视镜，松开后平滑回正。
 const LOOK_YAW_MAX = 78;
 let _lookLeft = false;
 let _lookRight = false;
@@ -264,8 +286,7 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
   camera3D.up.set(0, 1, 0);
   const inside = THREE.MathUtils.smoothstep(firstW, 0.38, 1);
   if (inside > 0) {
-    const pan = _lookYaw * Math.PI / 180;
-    driverPose(car, body, pan, LOOK_DOWN * (0.5 + 0.5 * Math.cos(pan)));
+    const cabin = driverPose(car, body, _lookYaw / LOOK_YAW_MAX);
     // 旋转视线，不让眼点绕车身公转。平滑接入横坡、纵坡以及制动俯仰。
     _pos.x += (eyeOffset.x - car.x) * inside;
     _pos.y += (eyeOffset.y - roadY - ENTRY_HEIGHT) * inside;
@@ -273,6 +294,18 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
     eyeForward.multiplyScalar(rig.aimDistance).add(_pos);
     _look.lerp(eyeForward, inside);
     camera3D.up.lerp(eyeUp, inside).normalize();
+    // 封闭座舱沿前挡风玻璃入座。用车身局部高度判断是否经过顶梁，
+    // 从俯瞰和近景切入都适用，进出和中途反向走同一条曲线。
+    if (cabin && firstW < 1) {
+      seatDelta.subVectors(_pos, eyeOffset);
+      const over = seatDelta.dot(eyeUp);
+      const weight = THREE.MathUtils.smoothstep(over, 0.02, cabin.header)
+        * (1 - THREE.MathUtils.smoothstep(over, 0.26, 0.74));
+      cabinForward.set(1, 0, 0).applyQuaternion(eyeRotation);
+      const shift = (cabin.windshield - cabin.eye[0] - seatDelta.dot(cabinForward)) * weight;
+      _pos.addScaledVector(cabinForward, shift);
+      _look.addScaledVector(cabinForward, shift);
+    }
   }
   // 在低矮卷帘门外收短跟车距离，保持视线从门洞穿过，倒车沿用车头方向。
   const facing = car.pit && pitLane

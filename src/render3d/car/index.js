@@ -6,6 +6,7 @@ import * as f1 from "./f1.js";
 import * as su7 from "./su7.js";
 import * as offroad from "./offroad.js";
 import * as yangwang from "./yangwang.js";
+import { setRoadDriverView } from "./roadDisplay.js";
 
 const MODELS = { f1, su7, offroad, yangwang };
 // 有专属涂装标识的车型优先匹配；f1 为兜底默认车型
@@ -38,8 +39,12 @@ export function syncCarMesh(root, car, dt) {
 export function setDriverView(root, car, blend, distant = false) {
   const u = root.userData;
   if (u.modelId === "f1") return f1.setDriverView(root, car, blend, distant);
-  // 封闭车顶会挡住视线。退出时仍须尊重幽灵车和退赛状态。
-  if (!u.isGlb || u.glbReady) root.visible = blend <= 0.6 && u.lastAlpha > 0.02;
+  if (u.cabin) return setRoadDriverView(root, car, blend);
+  // 未加载完的占位车也不能挡住驾驶视线。
+  const visible = u.isGlb && !u.glbReady
+    ? !car.retired && !car.ghostHidden && (car.ghostAlpha ?? 1) > 0.02
+    : u.lastAlpha > 0.02;
+  root.visible = blend <= 0.6 && visible;
 }
 
 export function disposeCarMesh(root) {

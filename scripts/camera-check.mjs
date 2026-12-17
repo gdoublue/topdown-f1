@@ -12,6 +12,7 @@ import {
 } from "../src/render3d/camera3d.js";
 import { aimMirror, mirrorMounts, createRearMirrors } from "../src/render3d/mirrors.js";
 import { F1_EYE, HALO_FRONT, HALO_REAR, haloSections } from "../src/render3d/car/formulaCockpit.js";
+import { roadCockpitFor } from "../src/render3d/car/roadCockpit.js";
 
 const dt = 1 / 60;
 
@@ -154,8 +155,11 @@ test("斯帕整圈的近景与车手视角跟随修整后的路面，不被原�
   }
 });
 
-test("横坡上眼点锁在悬挂车身，左右侧看只转头，松开回正不滞后", () => {
+for (const livery of ["f1", "su7ultra", "yangwang"]) test(livery + " 横坡上 Q/E 斜看同侧镜片，眼点不移，松开回正", () => {
   const { car, camera } = drive("first");
+  car.livery = livery;
+  const cabin = roadCockpitFor(livery);
+  const anchor = new THREE.Vector3(...(cabin?.eye ?? F1_EYE));
   const root = new THREE.Group(), body = new THREE.Group();
   root.add(body);
   body.position.y = -0.006;
@@ -172,10 +176,19 @@ test("横坡上眼点锁在悬挂车身，左右侧看只转头，松开回正�
     update3DCamera(car, dt, dt, body);
     const inverse = body.matrixWorld.clone().invert();
     eye.copy(camera.position).applyMatrix4(inverse);
-    assert.ok(eye.distanceTo(new THREE.Vector3(...F1_EYE)) < 1e-5);
+    assert.ok(eye.distanceTo(anchor) < 1e-5);
     camera.getWorldDirection(forward).transformDirection(inverse);
-    if (i === 59) assert.ok(forward.z < -0.96);
-    if (i === 119) assert.ok(forward.z > 0.96);
+    if (i === 59 || i === 119) {
+      const k = i === 59 ? 0 : 1;
+      const target = cabin ? new THREE.Vector3(...cabin.mirrors[k].center)
+        : new THREE.Vector3().setFromMatrixPosition(mirrorMounts[k].pose);
+      const sight = target.clone().sub(eye).normalize();
+      assert.ok(forward.x > 0.4 && forward.y < -0.055);
+      assert.ok(forward.angleTo(sight) < 0.105);
+      camera.updateMatrixWorld();
+      const screen = target.applyMatrix4(body.matrixWorld).project(camera);
+      assert.ok(Math.abs(screen.x) < 0.15 && Math.abs(screen.y) < 0.05 && screen.z < 1);
+    }
   }
   assert.ok(forward.x > 0.99 && Math.abs(forward.z) < 1e-5);
 });

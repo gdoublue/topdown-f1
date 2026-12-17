@@ -2,6 +2,8 @@ import { RUNOFF, surfaceAt } from "../track/surface.js";
 import { limitPitSpeed, resolvePitContact, updatePitProfile } from "./pitDriving.js";
 import { carContact, applyCarContact, CAR_LENGTH, CAR_WIDTH } from "./contact.js";
 import { resolveWallContact } from "./wallContact.js";
+import { brakeDecel, brakeLockTarget, longitudinalUse } from "./braking.js";
+import { coastDecel, driveAccel } from "./powertrain.js";
 // 赛车物理：加减速、转向（抓地极限模型）、路面判定、轮胎印与粒子
 import { chassisFor, wheelContacts, ROAD_EV, SPORT_EV, TRUCK, steeringCommand, integrateSteering, yawLimit } from "./handling.js";
 import { PHYS } from "../config.js";
@@ -90,6 +92,7 @@ export function createCar(gridPos = 0) {
     yawRate: 0, contactYaw: 0,  // 转向与碰撞分别产生的横摆角速度（rad/s）
     slipAngle: 0,       // 车身侧偏角 β（rad，速度方向 = angle - slipAngle）
     brakePress: 0,      // 液压制动压力（0~1，渐进建压与释放）
+    brakeLock: 0,       // 方程式前轮抱死程度，影响制动效率与转向
     throttlePress: 0,   // 油门开度（0~1，平滑响应）
     slipstream: 0,      // 当前尾流减阻比例，由全场车辆积分前的相对位置决定
     lockShake: 0,       // 锁胎/搓胎高频微震反馈
@@ -188,57 +191,22 @@ export function nearestIndex(x, y, hintIdx = -1) {
   return { i: bi, d: dExact, s };
 }
 
-// 满油门加速度（m/s²，随速度查表衰减，路肩/草地按系数折减）
-// highBoost：超过基准曲线末段（100 m/s）后的高速推力系数，
-// 模拟大功率电车功率限制特性 a = P/(m·v)（普通 F1 取 1 保持原曲线）
-function accelAt(v, surf, mult = 1.0, highBoost = 1.0) {
-  const c = PHYS.accelCurve;
-  let a = c[c.length - 1][1];
-  for (let i = 1; i < c.length; i++) {
-    if (v <= c[i][0]) {
-      const v0 = c[i - 1][0], a0 = c[i - 1][1];
-      a = a0 + (c[i][1] - a0) * (v - v0) / (c[i][0] - v0);
-      break;
-    }
-  }
-  if (v > c[c.length - 1][0]) a *= highBoost;
-  if (surf === 1) a *= PHYS.accelKerbFactor;
-  else if (surf === 2) a *= PHYS.accelGrassFactor;
-  return a * mult;
+// 方程式主路靠动力与阻力自然平衡，只有电子限速和其他路面需要额外降速。
+function limitSpeed(speed, perf, surf, dt) {
+  if (surf === 0 && perf.powerKW == null) return speed;
+  const limit = (perf.maxSpeed ?? PHYS.maxSpeed)[surf === RUNOFF ? 0 : surf];
+  return speed > limit ? Math.max(limit, speed - 120 * dt) : speed;
 }
 
-// 纵向物理（油门/刹车/滑行），支持每辆赛车专属性能配置
-// 电动车功率限制加速模型：a = min(起步抓地极限, P/(m·v) − 风阻)
-// 风阻系数由标称极速反推（极速处 a = 0），功率差距在高速段自然指数级拉开（3000Ps vs 1500Ps）
-function evAccelAt(perf, v, surf, dragReduction = 0) {
-  const P = perf.powerKW * 1000;
-  const m = perf.massKg ?? 2200;
-  // 风阻标定用自然极速（无电子限速时空气阻力与功率平衡的速度）；电子限速只作硬封顶
-  const vmax = perf.naturalVmax ?? (perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0]);
-  const k = P / (m * vmax * vmax * vmax);            // 风阻/质量系数（a=0 at 自然极速）
-  let a = P / (m * Math.max(v, 2)) - k * v * v * (1 - dragReduction);
-  a = Math.min(a, perf.launchAccel ?? 14.0);         // 四四驱弹射的起步抓地极限
-  if (surf === 1) a *= PHYS.accelKerbFactor;
-  else if (surf === 2) a *= PHYS.accelGrassFactor;
-  return Math.max(a, 0);
-}
-
-// 直线赛理论最快用时（毫秒）：静止起步、全油门、无转向，按该车纵向物理积分。
+// 直线赛基准用时（毫秒）：静止起步、全油门、无尾流，按该车纵向物理积分。
 // 各车型极速差距很大（F1 ≈360km/h，U9 ≈496km/h），固定时间阈值会把高极速
 // 电车的合法成绩判成作弊；成绩校验以这里的物理下限为基准。
 export function estimateStraightTimeMs(perf, distance) {
   perf = perf || {};
   const dt = 1 / 120;
-  const maxSpeed = perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0];
-  const accelMult = perf.accelMult ?? 1.0;
-  const highBoost = perf.highSpeedAccel ?? 1.0;
   let v = 0, s = 0, t = 0;
   while (s < distance && t < 3600) {
-    const a = perf.powerKW != null
-      ? evAccelAt(perf, v, 0)
-      : accelAt(v, 0, accelMult, highBoost);
-    v += a * dt;
-    if (v > maxSpeed) v = Math.max(maxSpeed, v - 120 * dt);
+    v = limitSpeed(v + driveAccel(perf, v) * dt, perf, 0, dt);
     s += v * dt;
     t += dt;
   }
@@ -290,9 +258,6 @@ export function updateRoadProfile(car) {
 
 export function stepLongitudinal(car, dt, input, surf) {
   const perf = car.perf || {};
-  const maxSpeed = (perf.maxSpeed ?? PHYS.maxSpeed)[surf === RUNOFF ? 0 : surf];
-  const accelMult = perf.accelMult ?? 1.0;
-  const brakeMult = perf.brakeMult ?? 1.0;
   const up = input.up;
   const brake = input.brake;      // 0 无 / 1 轻刹 / 2 重刹（优先级高于油门）
   const isEV = perf.powerKW != null;
@@ -319,11 +284,15 @@ export function stepLongitudinal(car, dt, input, surf) {
 
   const prev = car.speed;
   car.braking = false;
+  const lock = car.brakeLock || 0;
+  const targetLock = !perf.chassis && prev > 0 ? brakeLockTarget(prev, car.brakePress) : 0;
+  car.brakeLock = lock + (targetLock - lock) * -Math.expm1(-dt * (targetLock > lock ? 10 : 30));
+  if (car.brakeLock < 0.001 && !targetLock) car.brakeLock = 0;
   if (brake !== 2 || prev > 0) car.reverseHold = 0;
   if (brake > 0 || hasBrakeAnalog || (car.brakePress > 0.04 && !up)) {
-    const baseBrake = PHYS.brake * brakeMult;
+    const baseBrake = brakeDecel(perf, prev, dragReduction);
     const minLight = (!hasBrakeAnalog && brake === 1) ? PHYS.lightBrakeFactor * 0.55 : 0;
-    const strength = baseBrake * Math.max(car.brakePress, minLight);
+    const strength = baseBrake * Math.max(car.brakePress, minLight) * (1 - 0.09 * car.brakeLock);
     if (car.speed > 0) {
       car.speed = Math.max(0, car.speed - strength * dt);
       car.braking = brake > 0 || hasBrakeAnalog || car.brakePress > 0.12;
@@ -337,21 +306,22 @@ export function stepLongitudinal(car, dt, input, surf) {
       car.speed = Math.min(0, car.speed + strength * dt);
     }
   } else if (up || car.throttlePress > 0.04) {
-    // 功率模型直接减小风阻项。方程式查表已含风阻，只补回尾流省下的部分。
     const v = Math.max(0, car.speed);
-    const a = isEV
-      ? evAccelAt(perf, v, surf, dragReduction)
-      : accelAt(v, surf, accelMult, perf.highSpeedAccel ?? 1.0) + PHYS.formulaDrag * v * v * dragReduction;
-    car.speed += a * car.throttlePress * dt;
+    let a = driveAccel(perf, v, dragReduction, car.throttlePress);
+    if (surf === 1) a *= PHYS.accelKerbFactor;
+    else if (surf === 2) a *= PHYS.accelGrassFactor;
+    car.speed += a * dt;
     if (surf === 2) car.speed -= car.speed * PHYS.grassDrag * dt;
   } else {
     // 松油门滑行：引擎制动 + 速度阻尼（草地额外阻力）
-    const dec = PHYS.coastDecel + Math.abs(car.speed) * PHYS.coastDrag * (1 - dragReduction)
+    const dec = coastDecel(perf, Math.abs(car.speed), dragReduction)
       + (surf === 2 ? PHYS.grassCoastExtra : 0);
     const dv = dec * dt;
     if (Math.abs(car.speed) <= dv) car.speed = 0;
     else car.speed -= Math.sign(car.speed) * dv;
   }
+
+  if (car.speed <= 0) car.brakeLock = 0;
 
   // 极限侧滑诱导阻力（Tire Scrub Drag）：大侧偏角搓胎会损失部分前向动能，鼓励走顺滑赛车线
   const absSlip = Math.abs(car.slipAngle || 0);
@@ -366,7 +336,7 @@ export function stepLongitudinal(car, dt, input, surf) {
   if (!(brake && car.speed === 0)) car.speed -= 9.81 * (car.roadPitch || 0) * dt;
 
   if (surf === RUNOFF) car.speed *= Math.exp(-0.055 * dt);
-  if (car.speed > maxSpeed) car.speed = Math.max(maxSpeed, car.speed - 120 * dt);
+  car.speed = limitSpeed(car.speed, perf, surf, dt);
   if (car.pit) limitPitSpeed(car, dt, prev);
 
   // 实际纵向加速度（m/s²，轮胎印判定用）
@@ -455,8 +425,7 @@ function stepVehicle(car, dt, input, fx) {
   // 摩擦圆（椭圆）+ 循迹刹车重心前移：
   // · 轻/中度带刹入弯（usedLong ∈ 0.15~0.55）重心前移压紧前胎，给前轴约 +4% 切弯咬地感
   // · 重刹满载（usedLong → 1）挤占前胎抓地圆，产生真实推头（需稍微松刹才能切进弯心）
-  const longMax = PHYS.brake * (perf.brakeMult ?? 1);
-  const usedLong = Math.min(1, Math.abs(car.accel) / Math.max(1, longMax));
+  const usedLong = longitudinalUse(car);
   const trailBite = car.braking && usedLong < 0.62
     ? 1 + 0.04 * Math.sin(clamp((usedLong - 0.10) / 0.52, 0, 1) * Math.PI)
     : 1;
@@ -472,7 +441,8 @@ function stepVehicle(car, dt, input, fx) {
     latFriction * bankCos - steerSide * 9.81 * bankSlope
   );
 
-  integrateSteering(car, dt, effSteer, latAvail, maxOmega, surf === 2 ? 0.74 : surf === RUNOFF ? 0.88 : surf === 1 ? 0.96 : 1);
+  const traction = surf === 2 ? 0.74 : surf === RUNOFF ? 0.88 : surf === 1 ? 0.96 : 1;
+  integrateSteering(car, dt, effSteer, latAvail, maxOmega, traction * (1 - 0.4 * car.brakeLock));
   if (car.contactYaw) {
     const drag = surf === 2 ? 4.5 : 7;
     const decay = Math.exp(-dt * drag);
@@ -566,8 +536,7 @@ function stepVehicle(car, dt, input, fx) {
 
   const turnSign = car.yawRate >= 0 ? 1 : -1;
   /* 四轮独立物理滑移与热惯性留印系统（制动锁胎 / 极限侧滑搓胎 / 弹射烧胎 / 草地车辙）：
-     1. 纵/横耦合摩擦圆（Trail Braking）：直道需重刹锁胎；弯中横向载荷已占用抓地时阈值自动降低，
-        弯内侧前轮因重心前移+外倾卸载最先抱死留深印，重刹到底四轮全面抱死。
+     1. 弯中横向载荷越高，制动留印阈值越低。方程式前轮锁胎时加深前胎的印迹。
      2. 极限侧滑搓胎：高侧向载荷或大侧偏角滑移时，重载的弯外侧车轮留下加宽橡胶搓胎印。
      3. 起步/低速出弯烧胎：大马力满油弹射时后轮短暂滑转留下双道加速胶印。
      4. 草地/土路车辙（surf === 2）：冲出赛道在草坪滑移或制动时，压出深棕泥土车辙。 */
@@ -577,7 +546,6 @@ function stepVehicle(car, dt, input, fx) {
   const absSlipNow = Math.abs(car.slipAngle || 0);
 
   if (car.prevWheels && spd > 2.2) {
-    const brakeCap = PHYS.brake * (perf.brakeMult ?? 1);
     const latLimitG = Math.max(0.5, latGrip / 9.81);
     const latRatio = clamp((car.gLat || 0) / latLimitG, 0, 1.18);
     const steerMag = clamp(Math.abs(car.steer || 0) / 0.30, 0, 1);
@@ -601,14 +569,17 @@ function stepVehicle(car, dt, input, fx) {
     } else {
       // 1) 制动锁胎（直道重刹 & 弯中循迹刹车）
       if (car.braking && spd > 3.2) {
+        const brakeCap = brakeDecel(perf, spd, car.slipstream);
         const lockDecel = brakeCap * (0.46 - 0.20 * clamp(latRatio, 0, 1));
         if (car.accel < -lockDecel) {
           const over = clamp((-car.accel - lockDecel) / Math.max(1, brakeCap - lockDecel), 0, 1);
           const baseI = (0.28 + 0.72 * over) * (0.78 + 0.22 * Math.min(1, spd / 40));
-          const inFront = baseI * (1.0 + 0.18 * steerMag);
-          const outFront = baseI * clamp((over - 0.14 * steerMag) / Math.max(0.2, 1 - 0.14 * steerMag), 0, 1);
-          const inRear = baseI * 0.85 * clamp((over - 0.08 * steerMag) / 0.92, 0, 1);
-          const outRear = baseI * 0.78 * clamp((over - 0.18 * steerMag) / 0.82, 0, 1);
+          const frontI = baseI * (perf.chassis ? 1 : 0.3 + 0.7 * car.brakeLock);
+          const rearI = baseI * (perf.chassis ? 1 : 0.3);
+          const inFront = frontI * (1.0 + 0.18 * steerMag);
+          const outFront = frontI * clamp((over - 0.14 * steerMag) / Math.max(0.2, 1 - 0.14 * steerMag), 0, 1);
+          const inRear = rearI * 0.85 * clamp((over - 0.08 * steerMag) / 0.92, 0, 1);
+          const outRear = rearI * 0.78 * clamp((over - 0.18 * steerMag) / 0.82, 0, 1);
           wTarget.fl = clamp(flIsInside ? inFront : outFront, 0, 1);
           wTarget.fr = clamp(flIsInside ? outFront : inFront, 0, 1);
           wTarget.rl = clamp(flIsInside ? inRear : outRear, 0, 1);

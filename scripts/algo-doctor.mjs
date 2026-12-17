@@ -118,7 +118,7 @@ function makeCollector(sections) {
       // 实际加速度（物理本步算出的 car.accel）vs 该车满油门模型值
       if (brake === 0 && up) {
         g.accelSum += car.accel || 0;
-        g.modelSum += perfAccelAt(car.perf || {}, v);
+        g.modelSum += perfAccelAt(car.perf || {}, v, car.slipstream);
         g.accelN++;
       }
 

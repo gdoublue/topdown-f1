@@ -1,6 +1,8 @@
 // 混战短时域规划。预测邻车一次，所有候选走线与同一组预测比较。
 import { LAP_LENGTH, isLinear } from "../track/geometry.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
+import { brakeDecel, meanBrakeDecel, plannedDecel } from "../car/braking.js";
+import { driveAccel } from "../car/powertrain.js";
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { sample } from "./astraLine.js";
@@ -49,7 +51,7 @@ function forecast(plan, car, otherCars, dt) {
     const drift = speed * (Math.cos(heading) * ref.nx + Math.sin(heading) * ref.ny);
     const startLat = ref.lat;
     const braking = o.braking || o.inBrake > 0;
-    const accel = braking ? clamp(o.accel || -30, -plan.brake, -12) : clamp(o.accel || 0, -6, 12);
+    const accel = braking ? Math.min(o.accel || -30, -12) : clamp(o.accel || 0, -6, 12);
     let v = speed, predictedLat = lat;
     // 物理步内逐车更新，近距离留出半步的位置误差。
     const delay = dt * 0.5;
@@ -59,7 +61,7 @@ function forecast(plan, car, otherCars, dt) {
     const path = [];
     for (let j = 1; j <= STEPS; j++) {
       const t = j * H - delay;
-      const a = j <= 3 ? accel : clamp((ref.limit - v) * 5, -42, 4);
+      const a = Math.max(-brakeDecel(o.perf, v, o.slipstream), j <= 3 ? accel : Math.min((ref.limit - v) * 5, 4));
       const next = Math.max(0, v + a * H);
       d += 0.5 * (v + next) * H / clamp(1 - ref.bend * predictedLat, 0.64, 1.45);
       v = next;
@@ -95,11 +97,13 @@ function evaluate(plan, ego, traffic, bias, slow, previous) {
   for (let j = 0; j < STEPS; j++) {
     aimPoint(plan, s, v, ref.k, bias, aim);
     const k = pursuitK(x, y, angle - slip, aim);
-    const accel = clamp(ref.accel + 10 * (ref.limit - v), -plan.brake, clamp(13 - v * 0.1, 1, 11));
-    const a = j < 2 && slow ? Math.min(accel, -plan.brake * slow) : accel;
+    const brake = plannedDecel(ego.perf, v, ego.slipstream);
+    const accel = clamp(ref.accel + 10 * (ref.limit - v), -brake, driveAccel(ego.perf, v, ego.slipstream));
+    const a = j < 2 && slow ? Math.min(accel, -brake * slow) : accel;
     const next = clamp(v + a * H, 0, plan.top);
     const speed = 0.5 * (next + v);
-    const latMax = plan.grip * Math.sqrt(Math.max(PHYS.frictionLatFloor, 1 - (a / plan.brake) ** 2));
+    const longMax = a < 0 ? brake : PHYS.brake * (plan.brakeMult ?? 1);
+    const latMax = plan.grip * Math.sqrt(Math.max(PHYS.frictionLatFloor, 1 - (a / longMax) ** 2));
     const omega = Math.min(0.14 * speed, plan.omega, latMax / Math.max(1, speed));
     const turn = clamp(k * speed, -omega, omega);
     const demand = clamp((Math.abs(turn) * speed / latMax - 0.32) / 0.68, 0, 1);
@@ -147,6 +151,7 @@ export function planTraffic(plan, car, otherCars, dt, state) {
   const traffic = forecast(plan, car, otherCars, dt);
   const ego = {
     s: car.trackS, x: car.x, y: car.y, v: Math.max(0, car.speed),
+    perf: car.perf, slipstream: car.slipstream,
     angle: car.angle, slip: car.slipAngle || 0, yaw: car.yawRate || 0,
   };
   // 出弯时车群可能已经落后，仍需确认当前速度和侧偏足以留在赛道内。
@@ -177,7 +182,7 @@ export function planTraffic(plan, car, otherCars, dt, state) {
 }
 
 // 每个物理步检查相对制动距离，覆盖两次规划之间的急刹或切入。
-export function safetyBrake(brakeCap, car, otherCars, dt) {
+export function safetyBrake(car, otherCars, dt) {
   let brake = 0;
   for (const o of otherCars || []) {
     if (o === car || o.finished) continue;
@@ -185,6 +190,7 @@ export function safetyBrake(brakeCap, car, otherCars, dt) {
     if (closing < 0.8) continue;
     const g = getCarDistance(car, o);
     const gap = g.sLon - CAR_LENGTH;
+    const brakeCap = meanBrakeDecel(car.perf, car.speed, Math.max(0, o.speed), car.slipstream);
     if (gap < -0.65 || gap > 1.8 + closing * (0.12 + closing / brakeCap)) continue;
     const time = clamp(gap / closing, 0, 0.32);
     const sideSpeed = Math.sin(o.angle - car.angle) * (o.speed + car.speed) * 0.5

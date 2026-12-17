@@ -10,6 +10,8 @@ import {
 } from "./shared.js";
 import { bindRoadWheels, rollRoadWheels } from "./roadCarRig.js";
 import { makeYangwangTemplate, syncYangwangSuspension } from "./yangwangRig.js";
+import { prepareRoadCockpit } from "./roadCockpit.js";
+import { installRoadCockpit } from "./roadDisplay.js";
 
 export const id = "yangwang";
 
@@ -37,7 +39,7 @@ function loadTemplate(onProgress) {
   if (!templatePromise) {
     const loader = new GLTFLoader();
     templatePromise = loader.loadAsync(modelUrl(), onProgress)
-      .then(gltf => makeYangwangTemplate(gltf.scene))
+      .then(gltf => prepareRoadCockpit(makeYangwangTemplate(gltf.scene), "yangwang"))
       .catch(err => {
         console.warn("[render3d] 仰望 U9 模型加载失败，回退占位车体", err);
         templatePromise = null;
@@ -109,6 +111,7 @@ function buildInstance(root, template, car) {
 
   u.brakeMats = brakeMats;
   u.contactShadow = createRoadCarShadow(template, u.hubs);
+  installRoadCockpit(root, car);
   root.add(inst, u.contactShadow);
   u.glbReady = true;
   u.lastAlpha = null;

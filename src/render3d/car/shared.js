@@ -398,6 +398,7 @@ export function syncWheels(root, car, ctx) {
         slipFactor = 1.0 + ws * 0.85;
       }
     }
+    if (i < 2 && car.brakeLock) slipFactor = Math.min(slipFactor, 1 - car.brakeLock);
     u.wheelSpins[i] = (u.wheelSpins[i] + baseSpin * slipFactor) % (Math.PI * 2);
     u.wheels.spin[i].rotation.z = u.wheelSpins[i];
   }

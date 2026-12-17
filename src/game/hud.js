@@ -2,6 +2,7 @@ function escapeHtml(s) {
   return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 import { M, effectiveLaps } from "../config.js";
+import { brakeDecel } from "../car/braking.js";
 import { N, currentTrack, pitLane } from "../track/geometry.js";
 import { PIT_KMH, bayAt, pitDistance } from "../track/pitLane.js";
 import { race, simClock, START_LIGHT_COUNT } from "./race.js";
@@ -18,7 +19,7 @@ export function initHud(aiMode = false, onSelectCar = null) {
   const ids = [
     "lap", "time", "best", "last", "speed", "msg", "msgMain", "msgSub",
     "standingsList", "standingsHint", "carColorDot", "carBadgeName", "carBadgeModel",
-    "speedVal", "slipstream", "gVal", "gLatVal", "gLonVal", "statusPos", "statusLap", "statusTime",
+    "speedVal", "speedLabel", "slipstream", "gVal", "gLatVal", "gLonVal", "statusPos", "statusLap", "statusTime",
     "statusBest", "statusLast", "soloDriver", "soloCar", "pitNotice"
   ];
   for (const id of ids) {
@@ -211,7 +212,23 @@ export function tickMsg(now) {
 }
 
 export function updateSpeedHUD(car) {
-  if (car) setText(isAI ? el.speedVal : el.speed, String(Math.round(Math.abs(car.speed) / M * 3.6)));
+  if (!car) return;
+  setText(isAI ? el.speedVal : el.speed, String(Math.round(Math.abs(car.speed) / M * 3.6)));
+  const label = isAI ? el.slipstream : el.speedLabel;
+  const live = race.state === "racing" && !car.finished;
+  const reduction = live ? Math.round((car.slipstream || 0) * 100) : 0;
+  const braking = car.braking || car.inBrake;
+  let warning = "";
+  if (live && braking && car.brakeLock > 0.35) {
+    warning = "前轮抱死";
+  } else if (braking && reduction && !car.perf?.chassis) {
+    const clean = brakeDecel(car.perf, car.speed);
+    const loss = Math.round(100 * (1 - brakeDecel(car.perf, car.speed, car.slipstream) / clean));
+    if (loss > 0) warning = `尾流 · 制动 −${loss}%`;
+  }
+  label?.classList.toggle("brake-warning", !!warning);
+  const normal = isAI ? (reduction && !braking ? `尾流减阻 ${reduction}%` : "") : "SPEED";
+  setText(label, warning || normal);
 }
 
 // 单人模式 HUD
@@ -317,9 +334,6 @@ export function updateAIHUD(cars, focusIndex, onSelectCar) {
   if (el.carColorDot) el.carColorDot.style.backgroundColor = activeCar.color || "#ff3b3b";
   setText(el.statusPos, focusRank >= 0 ? `P${focusRank + 1}` : "P—");
   updateSpeedHUD(activeCar);
-  const reduction = race.state === "racing" && !activeCar.finished && !activeCar.braking && !activeCar.inBrake
-    ? Math.round((activeCar.slipstream || 0) * 100) : 0;
-  setText(el.slipstream, reduction ? `尾流减阻 ${reduction}%` : "");
 
   const gTotal = activeCar.gTotal || 0;
   setText(el.gVal, gTotal.toFixed(1));

@@ -13,17 +13,17 @@
 
 | 环节 | 代码位置 | 读到的字段 |
 | --- | --- | --- |
-| 纵向物理（油门 / 刹车 / 滑行） | `src/car/physics.js` `stepLongitudinal()` | `maxSpeed` `accelMult` `highSpeedAccel` `brakeMult` `powerKW` `massKg` `launchAccel` `naturalVmax` |
+| 纵向物理（油门 / 刹车 / 滑行） | `src/car/physics.js`、`src/car/powertrain.js`、`src/car/braking.js` | `maxSpeed` `accelMult` `highSpeedAccel` `brakeMult` `powerKW` `massKg` `launchAccel` `naturalVmax` |
 | 转向物理（轴距、抓地和摩擦圆） | `src/car/physics.js`、`src/car/handling.js` | `chassis` `latGrip` `maxOmega` `brakeMult` `steerRate` |
 | 内置 AI 弯速表（单机/在线的主力 AI 算法） | `src/game/geminiDriver.js` `getApexReleaseCap()` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` `cornerGripMult` |
-| 内置 AI 刹车规划 | `src/game/geminiDriver.js` | `brakeMult` |
+| 内置 AI 刹车规划 | `src/car/braking.js`、`src/game/brakePlan.js`、`src/game/zenithDriver.js`、`src/game/astraLine.js` | `chassis`、`brakeMult` |
 | `car.vTarget`（给玩家脚本 / 旧算法的目标速度表） | `src/game/ai.js` `buildCarVTarget()` | `maxSpeed` `latGrip` `maxOmega` `brakeMult` `cornerGripMult` |
 | 旧算法：`driveApexHunter` / `driveVectorPursuit` / `driveSmoothCruiser` 已不再用于正式车手；`superDriver` 现用于 vs 模式同队二号车（见 `secondSeatConfig()`） | `src/game/ai.js` | `superDriver` 读 `brakeMult` / `latGrip` / `maxOmega`；老旧算法读 `car.vTarget`（间接吃上表字段） |
 | 车卡面板 / 实时调校 | `src/ui/menuPanels.js`、`src/game/tuner.js` | `maxSpeed` `latGrip` + 调校项 |
 | 服务端圈速校验（理论下限） | `server/services/lapValidation.js` → `estimateStraightTimeMs()` | `maxSpeed` `accelMult` `highSpeedAccel` `powerKW` `massKg` `launchAccel` `naturalVmax` |
 
-`PHYS`（`src/config.js`）是所有字段的缺省底座：`PHYS.brake = 61.6 m/s² (≈6.3g)`、
-`PHYS.latGrip = 45`、`PHYS.maxOmega = 3.4`、沥青极速默认 `100 m/s`。
+`PHYS`（`src/config.js`）提供默认参数，含 `latGrip = 45`、`maxOmega = 3.4`、沥青极速 `100 m/s`。
+电车与越野车的制动基准为 `PHYS.brake = 61.6 m/s²`，各车再乘自己的倍率。
 
 ---
 
@@ -31,7 +31,15 @@
 
 多车同场时，每个物理步先调用 `src/car/slipstream.js` 的 `updateSlipstreams(cars, dt)`，再逐车调用 `stepCar()`。两车都在主路上同向行驶且超过 90 km/h 时，后车在前车尾部 70 米内可获得减阻。减阻随速度、净车距、横向偏移和航向差变化，最后 2 米逐渐减弱。多车只取最大值，驶出尾流后保留已获得的车速。
 
-`car.slipstream` 是当前尾流减阻比例，范围为 0 到 0.18。方程式车按 `PHYS.formulaDrag × v²` 估计净加速曲线中的风阻，功率模型直接折减风阻项，滑行时只减小速度阻尼。制动和 `perf.maxSpeed` 不变。联机观战时，远端车的减阻读数由本地插值车位估算。
+`car.slipstream` 是当前气动减阻比例，范围为 0 到 0.18。联机观战时，远端车的减阻读数由本地插值车位估算。
+
+方程式车的 `perf.maxSpeed[0]` 是无尾流、平路、全油门时的平衡速度。模型用它标定单位质量的轮上功率。原加速曲线已含风阻，计算时先加回无尾流阻力得到驱动力，再用功率除以车速限制驱动力。油门只控制驱动力，最终扣除当前阻力。
+
+游戏将高速总阻力中受尾流影响的比例标定为 `PHYS.formulaAeroShare = 0.8`。持续减阻 `r` 时的平衡速度为 `perf.maxSpeed[0] / Math.cbrt(1 - 0.8 * r)`。以法拉利为例，减阻 0%、9%、18% 分别对应约 360、369、379 km/h。抽头后立即恢复风阻，速度逐步回落。AI 的直道速度表按最强尾流预留余量，弯道仍受抓地和制动约束。运行 `node --test scripts/slipstream-check.mjs` 可验证。
+
+方程式车在 `src/car/braking.js` 中按速度线性插值。每隔 50 km/h，从 0 到 350 km/h 的基准制动上限依次为 1.6、1.7、2.0、2.6、3.3、4.0、4.8、5.5g，更高车速沿用最后一档。尾流按减阻比例削弱超出 1.6g 的气动部分。查询 `brakeDecel(perf, speed, slipstream)` 得到已计入车型倍率的上限，速度用 m/s，返回值用 m/s²。
+
+方程式车在 162 km/h 以下持续施加超过 94% 的制动压力时，`car.brakeLock` 随车速下降逐步增大。完全抱死时制动效率下降 9%，转向响应下降 40%。松刹后抓地恢复。AI 用 `meanBrakeDecel()` 估算区间减速度，或按逐段速度反推制动点。可运行 `node --test scripts/braking-check.mjs` 验证。
 
 底盘参数保存在 `src/car/handling.js`。车轮转角 `wheelAngle` 以弧度表示，渲染时按内外轮位置分别计算阿克曼转角。`steer` 仍按 ±0.55 的量程提供给仪表与车身动画。胎印和车身贴地采样共用轮心坐标，刹车灯与制动声共用 `brakeLoad()`。
 
@@ -42,13 +50,13 @@
 | 字段 | 单位 | 缺省 | 作用 | 备注 |
 | --- | --- | --- | --- | --- |
 | `chassis` | 枚举 | 方程式 | `roadEV`、`sportEV`、`truck` 对应两台电车和越野车 | 轮位按游戏模型标定，影响转向上限和横摆响应 |
-| `maxSpeed` | m/s ×3 | `PHYS.maxSpeed` | `[沥青, 路肩, 草地]` 三档极速，超速后逐步减速。铺装缓冲区沿用沥青档并增加阻力 | 显示换算 ×3.6 = km/h |
+| `maxSpeed` | m/s ×3 | `PHYS.maxSpeed` | `[沥青, 路肩, 草地]`。方程式车主路用平衡速度，电车和越野车保留电子限速。铺装缓冲区用沥青档限速并增加阻力 | 显示换算 ×3.6 = km/h |
 | `latGrip` | m/s² | 45 | 最大侧向加速度。过弯极限 `v = √(latGrip × R)` | ÷9.81 = g |
 | `maxOmega` | rad/s | 3.4 | 横摆角速度上限，同时调节最大转角 | 同时进 AI 弯速表 |
 | `steerRate` | 1/s | 11 | 调整打舵、回正及反打响应 | 影响实际行驶轨迹 |
 | `accelMult` | × | 1.0 | 燃油车加速曲线整体倍率（`PHYS.accelCurve × accelMult`） | **电车（有 `powerKW`）不读它，也就不用填** |
 | `highSpeedAccel` | × | 1.0 | 超过曲线末速（100 m/s）后的推力倍率 | 配置表不填，调校面板可改 |
-| `brakeMult` | × | 1.0 | 满刹减速度 = `PHYS.brake × brakeMult` | 同时参与摩擦圆归一与 AI 刹车规划 |
+| `brakeMult` | × | 1.0 | 制动上限的倍率，方程式车按车速查表 | 同时参与 AI 刹车规划 |
 | `powerKW` | kW | 无 | 一旦存在 → 加速改走**功率限制模型** `a = P/(m·v) − k·v²` | 电车专用；填了它 `accelMult` 失效 |
 | `massKg` | kg | 2200 | 功率模型的质量 | 仅电车 |
 | `launchAccel` | m/s² | 14.0 | 起步抓地极限（功率模型的加速度上限） | 仅电车，≈0-100km/h 时间 |
@@ -59,15 +67,15 @@
 
 ## 3. 各车当前实际参数
 
-换算约定：极速 ×3.6 = km/h；`latGrip / 9.81` = 横向 g；`brakeMult × 61.6 / 9.81` = 制动 g。
+下表为无尾流时的平路极速，横向 g 为 `latGrip / 9.81`。制动 g 按 200 km/h、无尾流、未抱死的瞬时上限计算。
 
 | 车（id） | maxSpeed m/s（沥青/路肩/草地） | 极速 km/h | latGrip | 横向 g | maxOmega | 加速 | 制动 | 制动 g | steerRate |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 法拉利 #16 `apex-hunter` | 100.0 / 90.0 / 33.6 | 360.0 | 48.2 | 4.91 | 3.75 | `accelMult 1.05` | 1.03 | 6.47 | 13.5 |
-| 红牛 #1 `vector-pursuit` | 101.5 / 92.0 / 34.0 | 365.4 | 47.6 | 4.85 | 3.60 | `accelMult 1.03` | 1.04 | 6.53 | 13.8 |
-| 阿斯顿 #14 `classic-baseline` | 100.3 / 87.5 / 33.0 | 361.1 | 47.2 | 4.81 | 3.55 | `accelMult 0.99` | 0.98 | 6.15 | 11.0 |
-| 梅奔 #44 `mercedes-w15` | 103.2 / 92.8 / 33.6 | 371.5 | 46.0 | 4.69 | 3.30 | `accelMult 1.00` | 1.08 | 6.78 | 10.5 |
-| Ai Motor `AiMotor` | 101.5 / 91.8 / 33.6 | 365.4 | 47.0 | 4.79 | 3.40 | `accelMult 1.02` | 1.08 | 6.78 | 13.5 |
+| 法拉利 #16 `apex-hunter` | 100.0 / 90.0 / 33.6 | 360.0 | 48.2 | 4.91 | 3.75 | `accelMult 1.05` | 1.03 | 3.40 | 13.5 |
+| 红牛 #1 `vector-pursuit` | 101.5 / 92.0 / 34.0 | 365.4 | 47.6 | 4.85 | 3.60 | `accelMult 1.03` | 1.04 | 3.43 | 13.8 |
+| 阿斯顿 #14 `classic-baseline` | 100.3 / 87.5 / 33.0 | 361.1 | 47.2 | 4.81 | 3.55 | `accelMult 0.99` | 0.98 | 3.23 | 11.0 |
+| 梅奔 #44 `mercedes-w15` | 103.2 / 92.8 / 33.6 | 371.5 | 46.5 | 4.74 | 3.50 | `accelMult 1.04` | 1.08 | 3.56 | 12.5 |
+| Ai Motor `AiMotor` | 101.5 / 91.8 / 33.6 | 365.4 | 47.0 | 4.79 | 3.40 | `accelMult 1.02` | 1.08 | 3.56 | 13.5 |
 | 小米 SU7 Ultra #7 `smooth-cruiser` | 97.2 / 87.5 / 33.6 | 350.0 | 12.75 | 1.30 | 3.50 | `powerKW 790` `massKg 2360` `launchAccel 14.4` | 0.21 | 1.32 | 9.5 |
 | 仰望 U9X #9 `yangwang-u9x` | 139.8 / 125.8 / 33.6 | 503.2 | 17.0 | 1.73 | 2.60 | `powerKW 1540` `massKg 2475` `launchAccel 14.8` | 0.22 | 1.38 | 9.5 |
 
@@ -83,7 +91,7 @@
 ### 4.2 电车（SU7 Ultra / U9X）的 `accelMult`（已删除）
 
 - `stepLongitudinal()` / `estimateStraightTimeMs()` 一旦发现 `perf.powerKW != null` 就走
-  `evAccelAt()` 功率模型，从不读 `accelMult`；调校面板同样对电车隐藏「加速系数」。
+  `driveAccel()` 的电车功率模型。这个分支不读 `accelMult`，调校面板也对电车隐藏「加速系数」。
 - 只有删掉 `powerKW`（退回燃油曲线）时它才可能生效，故配置表中已一并移除。
 
 ---

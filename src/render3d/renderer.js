@@ -24,6 +24,7 @@ let carGroup = null;
 let aiLine = null;
 let aiTargetRing = null;
 let mirrors = null;
+const mirrorSets = new Map();
 let cockpitShadows;
 let mirrorCalls = 0, mirrorTriangles = 0;
 let trackDirty = false, shadowUpdated = false;
@@ -276,17 +277,28 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   // 车辆跟随使用比赛步长，机位过渡使用实际帧间隔。
   if (focusCar) {
     const focus = carVisuals.get(focusCar);
-    // 在首辆 F1 初始化或阴影档位改变时准备对应的着色器。此时车灯的数量已经确定。
-    if (focus.userData.modelId === "f1" && cockpitShadows !== renderer.shadowMap.enabled) {
-      mirrors ??= createRearMirrors();
-      mirrors.prepare(renderer, scene, camera);
+    const { modelId, cabin, chassis, body } = focus.userData;
+    // 镜片位置因车型而异。只挂载当前车型的镜组，切车后不留下上一台的反射。
+    const supportsMirrors = modelId === "f1" || cabin;
+    if (supportsMirrors && !mirrorSets.has(modelId)) {
+      const set = createRearMirrors(cabin?.spec.faces);
+      set.prepare(renderer, scene, camera);
+      mirrorSets.set(modelId, set);
+      if (cabin) for (const screen of cabin.screens.children) renderer.initTexture(screen.material.map);
+    }
+    const activeSet = supportsMirrors ? mirrorSets.get(modelId) : null;
+    if (activeSet !== mirrors) {
+      mirrors?.hide();
+      mirrors = activeSet;
+    }
+    if (modelId === "f1" && cockpitShadows !== renderer.shadowMap.enabled) {
       const screen = focus.userData.screen;
       updateDriverDisplay(focusCar);
       renderer.initTexture(screen.material.map);
       renderer.compile(screen, camera, scene);
       cockpitShadows = renderer.shadowMap.enabled;
     }
-    update3DCamera(focusCar, dt, opts.viewDt, focus.userData.chassis || focus);
+    update3DCamera(focusCar, dt, opts.viewDt, chassis || (cabin && body) || focus);
     // 眼点和车内可见性使用同一帧的车身姿态、同一个切换进度。
     const blend = getFirstPersonBlend();
     // 2 米车宽的屏幕投影。近车、焦点车保持全细节，进出阈值错开避免临界处反复切换。
@@ -320,7 +332,7 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   const grid = race.state === "loading" || race.state === "countdown";
   shadowUpdated = renderer.shadowMap.enabled && shadows.update(camera, sun, carVisuals, grid, !!driver);
   renderer.shadowMap.needsUpdate = shadowUpdated;
-  if (driver?.visible && driver.userData.modelId === "f1" && (!renderer.shadowMap.enabled || sun.shadow.map)) {
+  if (driver?.visible && mirrors && (!renderer.shadowMap.enabled || sun.shadow.map)) {
     mirrors.render(renderer, scene, camera, driver);
   } else {
     mirrors?.hide();

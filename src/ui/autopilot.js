@@ -19,6 +19,8 @@ import { astraDriver } from "../game/astraDriver.js";
 import { PHYS, effectiveLaps } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
+import { brakeDecel, meanBrakeDecel } from "../car/braking.js";
+import { driveAccel } from "../car/powertrain.js";
 
 const ON_KEY = "gp_autopilot_on";
 const ALGO_KEY = "gp_autopilot_algo";
@@ -148,7 +150,8 @@ export const BUILTIN_DRIVERS = {
 const DEFAULT_CUSTOM_SOURCE = [
   "// 自定义自动驾驶算法",
   "// 入口约定：必须定义名为 driver(car, out, dt, otherCars) 的函数",
-  "// 输出控制量：out.up (0~1 油门), out.brake (0~1 刹车), out.steer (-1~1 转向)",
+  "// 输出控制量：out.up (油门开关), out.brake (0 松开 / 1 轻刹 / 2 重刹), out.steer (-1~1 转向)",
+  "// 平路从 v 降到 target 的等效减速度可用 meanBrakeDecel(car.perf, v, target, car.slipstream) 估算。",
   "// 详细 API 与数据文档见右上角「📖 开发参数文档」",
   "const driver = (car, out, dt, otherCars) => {",
   "  // 方式 1：直接调用内置 superDriver（推荐）并在其基础上进行微调：",
@@ -191,7 +194,7 @@ export const API_PARAMS = [
   "clamp", "wrapAngle", "getSuperCornerCap", "evaluateTrafficAndOvertake",
   "CAR_LENGTH", "CAR_WIDTH", "getCarDistance", "superDriver", "zenithDriver", "track",
   "getApexReleaseCap", "geminiDriver", "driveApexHunter", "driveVectorPursuit",
-  "driveClassicBaseline", "driveSmoothCruiser", "astraDriver"
+  "driveClassicBaseline", "driveSmoothCruiser", "astraDriver", "brakeDecel", "meanBrakeDecel", "driveAccel"
 ];
 
 Object.freeze(TRACK_API);
@@ -236,6 +239,9 @@ export function createAutopilotApiValues(copy = true) {
     driveClassicBaseline,
     driveSmoothCruiser,
     astraDriver,
+    brakeDecel,
+    meanBrakeDecel,
+    driveAccel,
   ];
   for (let i = 0; i < BLOCKED_GLOBALS.length; i++) values.push(undefined);
   return values;

@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import * as G from "../src/track/geometry.js";
+import { TRACKS } from "../src/track/tracks.js";
 import { kerbAt, surfaceAt, RUNOFF, KERB_WIDTH } from "../src/track/surface.js";
 import { pitOpening } from "../src/track/pitLane.js";
 import { nearestIndex } from "../src/car/physics.js";
@@ -158,6 +159,18 @@ test("沥青没有平铺的纵向黑缝，静态积胶没有固定轮距的双�
   for (const side of [-1, 1]) {
     const wheel = side * 0.81 * roughnessMap.image.width / WEAR_SPAN;
     close(mean(roughnessMap, wheel), mean(roughnessMap, 0), 7);
+  }
+});
+
+test("所有赛道的沥青顶点颜色有效，保留积胶和路肩扬尘的明暗变化", () => {
+  for (const { id } of TRACKS) {
+    G.switchTrack(id);
+    const geo = asphaltGeometry();
+    const { color, position } = geo.attributes;
+    assert.equal(color.count, position.count, id);
+    assert.ok(color.array.every(v => Number.isFinite(v) && v > 0), id);
+    assert.ok(color.array.some(v => v < 1) && color.array.some(v => v > 1), id);
+    geo.dispose();
   }
 });
 

@@ -368,6 +368,11 @@ body.ai-mode #speedo {
   pointer-events: none;
 }
 #slipstream:empty { display: none; }
+#slipstream.brake-warning, #speedo .brake-warning {
+  color: #ffc260;
+  border-color: currentColor;
+  white-space: nowrap;
+}
 body.mobile-spectate-dock #slipstream { bottom: calc(100% + 44px); }
 
 .g-box {

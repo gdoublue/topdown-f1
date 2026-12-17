@@ -71,10 +71,13 @@ test("重刹停稳后延迟倒车，轻刹和重刹均优先于油门", () => {
   const c = makeCar();
   c.speed = 8;
   const input = { manual: true, up: true, brake: 2 };
-  for (let i = 0; i < 36; i++) stepLongitudinal(c, 1 / 120, input, 0);
+  // 倒车延迟从真正停稳起算，与各车制动能力无关。
+  for (let i = 0; i < 120 && c.speed > 0; i++) stepLongitudinal(c, 1 / 120, input, 0);
   assert.equal(c.speed, 0);
   assert.equal(c.throttlePress, 0);
   for (let i = 0; i < 36; i++) stepLongitudinal(c, 1 / 120, input, 0);
+  assert.equal(c.speed, 0);
+  for (let i = 0; i < 4; i++) stepLongitudinal(c, 1 / 120, input, 0);
   assert.ok(c.speed < 0);
   for (let i = 0; i < 24; i++) stepLongitudinal(c, 1 / 120, { ...input, brake: 1 }, 0);
   assert.equal(c.speed, 0);

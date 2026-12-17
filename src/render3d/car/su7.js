@@ -9,6 +9,8 @@ import {
 } from "./shared.js";
 import { bindRoadWheels, rollRoadWheels } from "./roadCarRig.js";
 import { makeSu7Template, syncSu7Suspension } from "./su7Rig.js";
+import { prepareRoadCockpit } from "./roadCockpit.js";
+import { installRoadCockpit } from "./roadDisplay.js";
 
 export const id = "su7";
 
@@ -35,7 +37,7 @@ function getSu7Template(onProgress) {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
     su7TemplatePromise = loader.loadAsync(su7ModelUrl(), onProgress).then(gltf =>
-      makeSu7Template(gltf.scene)
+      prepareRoadCockpit(makeSu7Template(gltf.scene), "su7ultra")
     ).catch(err => {
       console.warn("[render3d] SU7 模型加载失败，回退程序化车体", err);
       su7TemplatePromise = null;
@@ -112,6 +114,7 @@ function buildSu7Instance(root, template, car) {
   });
 
   u.contactShadow = createRoadCarShadow(template, u.hubs);
+  installRoadCockpit(root, car);
   root.add(inst, u.contactShadow);
 }
 

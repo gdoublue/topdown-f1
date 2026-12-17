@@ -1316,26 +1316,27 @@ function quitOnlineRaceWithSurrender() {
 function updateHelpText() {
   const help = document.getElementById("helpBody");
   if (!help) return;
+  const pedals = "W/J 油门　空格/K 轻刹　S/↓/L 重刹，停稳后长按倒车";
   // 自动驾驶开启时给个明确提示（键盘操作不再作用于你的车）
   const auto = isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶（可在顶栏或按 B 关闭）" : "";
   if (isSpectating()) {
     help.innerHTML = "👀 观赛模式 · 实时画面 · 1-7 / Tab 或点击计时塔切换观看的赛车 · Esc 退出观赛";
   } else if (manualRace()) {
-    help.innerHTML = "仅限手动驾驶 · J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · Esc 退出 (认输)";
+    help.innerHTML = "仅限手动驾驶 · " + pedals + " · ← → / A D 转向 · Q/E 左右看车 · Esc 退出 (认输)";
   } else if (mode === "onlinerace") {
     // 在线：可以换视角，但换走时自己的车会临时交给算法；Esc 是"退出/认输"而不是重选模式
     const focusAuto = focusAutopilot
       ? "<br>🤖 正在看别人的视角：你的车已交给本地算法驾驶（切回自己的车即交还键盘）"
       : (isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶" : "");
-    help.innerHTML = "在线竞速 · J 油门　空格 刹车　S/↓ 倒车 · Q/E 左右看车 · 1-7 / Tab 换视角 · B 自动驾驶 · Esc 退出 (认输)" + focusAuto;
+    help.innerHTML = "在线竞速 · " + pedals + " · Q/E 左右看车 · 1-7 / Tab 换视角 · B 自动驾驶 · Esc 退出 (认输)" + focusAuto;
   } else if (mode === "solo" && onlinePractice) {
-    help.innerHTML = "在线练习 · J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · B 自动驾驶 · T 换赛道 · Enter 复位赛道 · Esc 退出到练习房" + auto;
+    help.innerHTML = "在线练习 · " + pedals + " · ← → / A D 转向 · Q/E 左右看车 · B 自动驾驶 · T 换赛道 · Enter 复位赛道 · Esc 退出到练习房" + auto;
   } else if (mode === "spectate") {
     help.innerHTML = "AI 锦标赛 · 点击顶部或按 T 选赛道 · 1-7 换视角 · V 切换镜头 · + / - 倍速快进 · R 重开 · Esc 菜单";
   } else if (mode === "vs") {
-    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 返回房间" + auto;
+    help.innerHTML = pedals + " · ← → / A D 转向 · Q/E 左右看车 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 返回房间" + auto;
   } else {
-    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 返回房间" + auto;
+    help.innerHTML = pedals + " · ← → / A D 转向 · Q/E 左右看车 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 返回房间" + auto;
   }
 }
 
@@ -1368,6 +1369,7 @@ function recoverToTrack() {
   car.slipAngle = 0;
   car.slideV = 0;
   car.shake = 0;
+  car.brakeLock = 0;
   car.lockShake = 0;
   car.skidI = 0;
   car.prevWheels = null;

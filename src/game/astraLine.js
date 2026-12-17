@@ -1,6 +1,8 @@
 // Astra 的离线部分。s 始终是赛道中心线里程，刹车距离则沿实际赛车线积分。
 import { N, pts, nor, hw, curv, cumDist, grade, bank, LAP_LENGTH, isLinear } from "../track/geometry.js";
 import { PHYS } from "../config.js";
+import { plannedDecel } from "../car/braking.js";
+import { planningTopSpeed } from "../car/powertrain.js";
 import { clamp } from "../utils.js";
 
 const PLAN = { margin: 1.45, lengthCost: 0.000035, grip: 0.95, brake: 0.98, smooth: 3 };
@@ -100,7 +102,7 @@ function buildLine() {
   return { nodes, n, ds, source: pts };
 }
 
-function speedPlan(line, grip, omega, top, brake) {
+function speedPlan(line, grip, omega, top, perf) {
   const { nodes, n } = line;
   const v2 = new Float64Array(n);
   for (let i = 0; i < n; i++) {
@@ -114,10 +116,10 @@ function speedPlan(line, grip, omega, top, brake) {
     const i = m % n, j = (i + 1) % n, a = nodes[i];
     const q = Math.abs(a.k) * v2[j] / grip;
     const use = q * q <= PHYS.frictionLatFloor ? 1 : Math.sqrt(Math.max(0.04, 1 - q * q));
-    const decel = brake * PLAN.brake * use + 9.81 * a.grade;
+    const decel = plannedDecel(perf, Math.sqrt(v2[j])) * PLAN.brake * use + 9.81 * a.grade;
     v2[i] = Math.min(v2[i], v2[j] + 2 * a.length * decel);
   }
-  return { line, v2, grip, omega, top, brake };
+  return { line, v2, grip, omega, top };
 }
 
 let line;
@@ -125,18 +127,19 @@ const profiles = new WeakMap();
 export function astraPlan(car) {
   const perf = car.perf || {};
   const grip = perf.latGrip ?? PHYS.latGrip, omega = perf.maxOmega ?? PHYS.maxOmega;
-  const top = (perf.maxSpeed ?? PHYS.maxSpeed)[0], brake = PHYS.brake * (perf.brakeMult ?? 1);
+  const top = planningTopSpeed(perf);
   let plan = profiles.get(car);
-  if (plan?.source !== pts || plan.grip !== grip || plan.omega !== omega || plan.top !== top || plan.brake !== brake) {
+  if (plan?.source !== pts || plan.grip !== grip || plan.omega !== omega || plan.top !== top || plan.brakeMult !== perf.brakeMult) {
     if (isLinear) {
       // 直线赛沿用接管时的车道，避免并排发车后所有车向中心合流。
       const lane = (car.x - pts[0].x) * nor[0].x + (car.y - pts[0].y) * nor[0].y;
-      plan = { lane, grip, omega, top, brake };
+      plan = { lane, grip, omega, top };
     } else {
       if (line?.source !== pts) line = buildLine();
-      plan = speedPlan(line, grip, omega, top, brake);
+      plan = speedPlan(line, grip, omega, top, perf);
     }
     plan.source = pts;
+    plan.brakeMult = perf.brakeMult;
     profiles.set(car, plan);
   }
   return plan;

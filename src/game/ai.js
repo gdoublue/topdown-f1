@@ -1,4 +1,7 @@
 import { yawLimit } from "../car/handling.js";
+import { extraBrakeDistance, plannedDecel } from "../car/braking.js";
+import { planningTopSpeed } from "../car/powertrain.js";
+import { BrakePlan } from "./brakePlan.js";
 // 自动驾驶算法集合：支持多车同场竞技与多算法对比
 // 包含：
 // 1. Apex Hunter（新一代算法：双前瞻曲率融合 + 循迹刹车 Trail-Braking + Apex 弹射出弯）
@@ -6,7 +9,7 @@ import { yawLimit } from "../car/handling.js";
 // 3. Classic Baseline（完整保留原基准算法）
 // 4. Smooth Cruiser Pro（时间最优闭环纵向规划 + 双前瞻融合转向 + 主动防撞脱困）
 
-import { N, pts, nor, hw, tan, curvS, cumDist, onTrackChange, LAP_LENGTH, isLinear, currentTrackId, bank, grade } from "../track/geometry.js";
+import { N, pts, nor, hw, tan, curvS, cumDist, onTrackChange, LAP_LENGTH, isLinear, currentTrackId, bank, grade, indexAtDistance } from "../track/geometry.js";
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
@@ -33,23 +36,24 @@ const _superCornerCapCache = new Map();    // superDriver 弯速表缓存（更�
 /* ================= 3. 目标速度表生成器（适配各车性能，支持 per-car 调优） ================= */
 // opts: gripFactor 弯中抓地利用率（默认 0.78）、brakeFactor 刹车规划系数（默认 0.58）、
 //       noBrakePlan=true 时跳过反向刹车传播（返回纯弯中极限速度表）
-// data: 可选注入 { N, DS, rcurvS }（服务端上下文构建用）；缺省读全局激活赛道
+// data: 可注入赛道上下文及赛车线曲率；缺省读全局激活赛道。
 export function buildCarVTarget(perf = {}, opts = {}, data = null) {
   const _N = data ? data.N : N;
   const _DS = data ? data.DS : DS;
   const _rcurvS = data ? data.rcurvS : rcurvS;
   const _bank = data ? data.bank : bank;
   const _grade = data ? data.grade : grade;
-  const topSpeed = perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0];
+  const _cumDist = data ? data.cumDist : cumDist;
+  const linear = data ? data.isLinear : isLinear;
+  const topSpeed = planningTopSpeed(perf);
   const latGrip = perf.latGrip ?? PHYS.latGrip;
   const maxOmega = perf.maxOmega ?? PHYS.maxOmega;
-  const brakePlan = PHYS.brake * (perf.brakeMult ?? 1.0) * (opts.brakeFactor ?? 0.58);
+  const brakeFactor = opts.brakeFactor ?? 0.58;
   const A_LAT = latGrip
     * Math.min(1.0, (opts.gripFactor ?? 0.78) * (perf.cornerGripMult ?? 1));
   const vt = new Float32Array(_N);
 
   const aLatArr = new Float32Array(_N);
-  const brakeArr = new Float32Array(_N);
   for (let i = 0; i < _N; i++) {
     const b = _bank && _bank.length ? (_bank[i] || 0) : 0;
     const cosPhi = 1 / Math.sqrt(1 + b * b);
@@ -70,8 +74,6 @@ export function buildCarVTarget(perf = {}, opts = {}, data = null) {
     }
 
     aLatArr[i] = latEff;
-    const gHere = _grade && _grade.length ? (_grade[i] || 0) : 0;
-    brakeArr[i] = Math.max(brakePlan * 0.3, brakePlan + 9.81 * gHere);
   }
 
   const w = Math.max(1, Math.round(30 / Math.max(0.1, _DS)));
@@ -114,10 +116,13 @@ export function buildCarVTarget(perf = {}, opts = {}, data = null) {
 
   if (!opts.noBrakePlan) {
     // 反向传播刹车规划
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = _N - 1; i >= 0; i--) {
+    for (let pass = 0; pass < (linear ? 1 : 2); pass++) {
+      for (let i = linear ? _N - 2 : _N - 1; i >= 0; i--) {
         const j = (i + 1) % _N;
-        const v = Math.sqrt(vt[j] * vt[j] + 2 * brakeArr[j] * _DS);
+        const a = plannedDecel(perf, vt[j]) * brakeFactor;
+        const brake = Math.max(a * 0.3, a + 9.81 * (_grade?.[j] || 0));
+        const ds = _cumDist?.length > i + 1 ? _cumDist[i + 1] - _cumDist[i] : _DS;
+        const v = Math.sqrt(vt[j] * vt[j] + 2 * brake * ds);
         if (v < vt[i]) vt[i] = v;
       }
     }
@@ -226,7 +231,7 @@ export function buildAIData(ctx) {
   const bundle = {
     DS: cDS, lineX: cLineX, lineY: cLineY, lineYaw: cLineYaw, rcurv: cRcurv, rcurvS: cRcurvS,
     vTarget: buildCarVTarget({}, {}, {
-      N: cN, DS: cDS, rcurvS: cRcurvS, bank: ctx.bank, grade: ctx.grade
+      N: cN, DS: cDS, rcurvS: cRcurvS, bank: ctx.bank, grade: ctx.grade, cumDist: ctx.cumDist, isLinear: cLinear
     }),
   };
   _aiDataCache.set(ctx.id, bundle);
@@ -429,7 +434,7 @@ export function driveApexHunter(car, out, dt, otherCars) {
   out.right = out.steer > 0.05;
 
   // 循迹刹车 (Trail-Braking) 控制
-  const iAhead = (idx + Math.round(12 / DS)) % N;
+  const iAhead = indexAtDistance(car.trackS + 12 + extraBrakeDistance(perf, v, car.slipstream));
   let vt = Math.min(vtTable[idx], vtTable[iAhead]);
   if (tr.shouldSlow && tr.speedCap < vt) {
     vt = tr.speedCap;
@@ -496,7 +501,8 @@ export function driveVectorPursuit(car, out, dt, otherCars) {
   out.right = out.steer > 0.04;
 
   // 维斯塔潘式极限定点晚刹车
-  let vt = vtTable[idx];
+  const iBrake = car.slipstream ? indexAtDistance(car.trackS + extraBrakeDistance(perf, v, car.slipstream)) : idx;
+  let vt = Math.min(vtTable[idx], vtTable[iBrake]);
   if (tr.shouldSlow && tr.speedCap < vt) {
     vt = tr.speedCap;
   }
@@ -564,7 +570,7 @@ export function driveClassicBaseline(car, out, dt, otherCars) {
   out.steer = duty;
 
   // 原始分段纵向控制
-  const i2 = (idx + Math.round(10 / DS)) % N;
+  const i2 = indexAtDistance(car.trackS + 10 + extraBrakeDistance(perf, v, car.slipstream));
   let vt = Math.min(vtTable[idx], vtTable[i2]);
   if (tr.shouldSlow && tr.speedCap < vt) {
     vt = tr.speedCap;
@@ -1057,31 +1063,11 @@ export function driveSmoothCruiser(car, out, dt, otherCars) {
      等价于"最晚刹车点"的连续解，比离散步长的查表规划更贴近时间最优。 */
   // 当前坡度修正：下坡（grade<0）重力抵消制动 → 规划/兜底减速度变小（刹车点提前）；
   // 上坡相反。坡度只影响纵向能力，横向抓地仍由 cornerCap 的 bank 项处理。
-  const baseBrake = PHYS.brake * (perf.brakeMult ?? 1.0);  // 真实重刹减速度 ≈66.5 m/s²（全场最强）
-  const brakeCap = Math.max(baseBrake * 0.5, baseBrake + 9.81 * (grade[idx] || 0));
-  const lightCap = brakeCap * PHYS.lightBrakeFactor;      // 轻刹减速度 ≈29.9 m/s²
+  const plan = new BrakePlan(perf, v, car.slipstream, cornerCap[idx], grade[idx] || 0);
   // 预瞄窗口自适应：极速越高、制动越弱的车需要看得越远
   // （Vmax 496km/h 的电车从尾速刹到弯速需 460m+，固定 320m 会导致高速末段刹车规划失真）
-  const scanCapM = Math.max(320, v * v / (2 * brakeCap) + 80);
-  const scanSteps = Math.min(Math.round((v * v / (2 * lightCap) + 80) / DS), Math.round(scanCapM / DS));
-  // env1：轻刹可持续包络（在其上做 coast/轻刹 duty-cycle 调制，等效任意所需减速度）
-  // env2：全刹物理极限包络（安全兜底线）
-  let env1 = cornerCap[idx], env2 = cornerCap[idx], aReq = 0;
-  for (let s = 1; s <= scanSteps; s += (s < 40 ? 1 : 2)) {
-    const j = (idx + s) % N;
-    const d = s * DS;
-    const cap = cornerCap[j];
-    if (cap < v) {
-      const req = (v * v - cap * cap) / (2 * d);
-      if (req > aReq) aReq = req;
-    }
-    const r1 = Math.sqrt(cap * cap + 2 * lightCap * d);
-    // 全刹兜底包络按【目标点】坡度修正：跑到下坡段时制动能力下降，包络自然收窄
-    const brakeJ = Math.max(baseBrake * 0.5, baseBrake + 9.81 * (grade[j] || 0));
-    const r2 = Math.sqrt(cap * cap + 2 * brakeJ * 0.98 * d);
-    if (r1 < env1) env1 = r1;
-    if (r2 < env2) env2 = r2;
-  }
+  plan.scan(car, j => cornerCap[j]);
+  let { normal: env1, emergency: env2 } = plan;
 
   /* ---- 晚刹强攻（Dive Pass）：已抽头到并排位、入弯贴身时，
      凭借全场最强刹车直接按物理极限包络晚刹，从内线/外线强行完成超越。
@@ -1108,7 +1094,7 @@ export function driveSmoothCruiser(car, out, dt, otherCars) {
         && Math.abs(geo.dLat) < CAR_WIDTH + 0.35) { emergency = true; break; }
       // 恰好能在前车车尾前收刹到前车速度的最大允许车速（进攻模式贴得更近换超车动能）
       const safeGap = Math.max(gap - (attacking ? 1.2 : 1.8), 0.4);
-      const followCap = Math.sqrt(o.speed * o.speed + 2 * brakeCap * 0.90 * safeGap)
+      const followCap = Math.sqrt(o.speed * o.speed + 2 * plan.decelTo(o.speed) * 0.90 * safeGap)
         + closing * 0.12;
       if (followCap < env1) env1 = followCap;
       if (followCap < env2) env2 = followCap;
@@ -1123,8 +1109,8 @@ export function driveSmoothCruiser(car, out, dt, otherCars) {
   /* ---- 分档执行：双包络 Bang-Bang + 轻刹 duty-cycle 调制 ---- */
   if (emergency) {
     out.brake = 2;
-  } else if (!dive && aReq > lightCap * 1.05) {
-    out.brake = 2;                                        // 轻刹已不足以维持最优刹车线 → 直接重刹
+  } else if (!dive && plan.demand > 1.05) {
+    out.brake = 2;
   } else if (v > env2 + 0.3) {
     out.brake = 2;                                        // 逼近物理极限包络：安全兜底重刹
   } else if (v > envGo + 0.2) {
@@ -1372,7 +1358,7 @@ export function superDriver(car, out, dt, otherCars) {
       // 仅当真正处于需要减速的弯道制动区 (inBrakingZone) 时，前车因更靠近弯心 (领先 sLon 米)，其正常制动包络速度比本车低 Δv_brake；
       // 在全油门高速环道或直道巡航时 (minCapAhead >= v)，前车正常速度即等于 v，任何低于 v 的前车均为可超越慢车！
       const capAtO = cornerCap[oIdx];
-      const baseBrakeHere = PHYS.brake * brakeMult;
+      const baseBrakeHere = plannedDecel(perf, v, car.slipstream);
       const vNormalAtO = (inBrakingZone && sLon > 0)
         ? Math.max(minCapAhead, Math.min(capAtO, Math.sqrt(Math.max(0, v * v - 2 * baseBrakeHere * 0.88 * sLon))))
         : v;
@@ -1825,12 +1811,7 @@ export function superDriver(car, out, dt, otherCars) {
   out.right = out.steer > 0.05;
 
   /* ---- 5. 3D 纵向控制：基于真实物理弧长的闭环刹车包络 + 坡度补偿 + 偏离理想线真实曲率限速 ---- */
-  const baseBrake = PHYS.brake * brakeMult;
   const gNow = (grade && grade[idx]) || 0;
-  const brakeCap = Math.max(baseBrake * 0.45, baseBrake + 9.81 * gNow);
-  const lightCap = brakeCap * PHYS.lightBrakeFactor;
-
-  const scanDistance = Math.max(340, v * v / (2 * lightCap) + 95);
 
   // 当近距离超车或并排博弈真正迫使本车偏离 F1 切弯理想线 (f1Lat) 时，无法享受切 S 弯拉直后的小曲率 (f1CurvS)，
   // 仅在切弯拉直路段（真实曲率显著大于 f1CurvS）或被挤向弯道外侧时平滑过渡至真实曲率物理极速，绝不在普通跟车时无故减速！
@@ -1855,18 +1836,10 @@ export function superDriver(car, out, dt, otherCars) {
     : cornerCap[idx];
   const effectiveCapHere = cornerCap[idx] - (cornerCap[idx] - Math.min(cornerCap[idx], vSafeHere)) * offLineRatio;
 
-  let env1 = effectiveCapHere;
-  let env2 = effectiveCapHere;
-  let aReq = 0;
+  const plan = new BrakePlan(perf, v, car.slipstream, effectiveCapHere, gNow);
+  const scanDistance = Math.max(340, plan.stopDistance / plan.use + 95);
 
-  for (let s = 1; s < N; s++) {
-    const j = isLinear ? Math.min(idx + s, N - 1) : (idx + s) % N;
-    if (isLinear && j === idx) break;
-    let d = cumDist[j] - sHere;
-    if (!isLinear && d <= 0) d += f1.totalLen;
-    if (d <= 0) continue;
-    if (d > scanDistance) break;
-
+  plan.scan(car, (j, d) => {
     let cap = cornerCap[j];
     if (offLineRatio > 0 && d < 115) {
       const kRawJ = Math.max(Math.abs(centerK[j]), Math.abs(rcurvS[j]) * 1.05);
@@ -1877,19 +1850,9 @@ export function superDriver(car, out, dt, otherCars) {
         cap = cap - (cap - Math.min(cap, vSafeJ)) * (offLineRatio * distDecay);
       }
     }
-    if (cap < v) {
-      const req = (v * v - cap * cap) / (2 * d);
-      if (req > aReq) aReq = req;
-    }
-    const gJ = (grade && grade[j]) || 0;
-    const gAvg = 0.55 * gNow + 0.45 * gJ;
-    const effBrakeJ = Math.max(baseBrake * 0.45, baseBrake + 9.81 * gAvg);
-    const effLightJ = effBrakeJ * PHYS.lightBrakeFactor;
-    const r1 = Math.sqrt(cap * cap + 2 * effLightJ * d);
-    const r2 = Math.sqrt(cap * cap + 2 * effBrakeJ * 0.98 * d);
-    if (r1 < env1) env1 = r1;
-    if (r2 < env2) env2 = r2;
-  }
+    return cap;
+  }, scanDistance);
+  let { normal: env1, emergency: env2 } = plan;
 
   // 出弯直道探测
   let exitStraight = false;
@@ -1937,7 +1900,8 @@ export function superDriver(car, out, dt, otherCars) {
       }
       const leadEffSpeed = Math.max(0, o.speed - (o.braking ? 1.8 : 0));
       const safeGap = Math.max(gap - (attacking ? 1.4 : 2.0), 0.1);
-      const followCap1 = Math.sqrt(leadEffSpeed * leadEffSpeed + 2 * lightCap * 0.95 * safeGap);
+      const brakeCap = plan.decelTo(leadEffSpeed);
+      const followCap1 = Math.sqrt(leadEffSpeed * leadEffSpeed + 2 * brakeCap * PHYS.lightBrakeFactor * 0.95 * safeGap);
       const followCap2 = Math.sqrt(leadEffSpeed * leadEffSpeed + 2 * brakeCap * 0.88 * safeGap);
       if (followCap1 < env1) env1 = followCap1;
       if (followCap2 < env2) env2 = followCap2;
@@ -1955,7 +1919,7 @@ export function superDriver(car, out, dt, otherCars) {
     out.brake = 2;
   } else if (rearUrgentThreat && !directLeadCar && v < env2 * 1.04) {
     out.brake = v > env2 ? 1 : 0;
-  } else if (aReq > lightCap * 1.04) {
+  } else if (plan.demand > 1.04) {
     out.brake = 2; // 直道末端极限晚刹
   } else if (v > env2 + 0.25) {
     out.brake = 2;

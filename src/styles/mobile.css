@@ -726,6 +726,15 @@ body.is-mobile textarea {
   }
   #speedo > * { transform: skewX(10deg); }
   #speedo .speedo-label { display: none; }
+  #speedo .speedo-label.brake-warning {
+    display: block;
+    top: auto;
+    bottom: calc(100% + 5px);
+    left: 50%;
+    transform: translateX(-50%) skewX(10deg);
+    background: rgba(6, 20, 30, .92);
+    padding: 3px 8px;
+  }
   #speedo b {
     font-size: 26px !important;
     font-style: italic;

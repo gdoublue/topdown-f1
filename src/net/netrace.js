@@ -2,6 +2,7 @@ import { surfaceAt } from "../track/surface.js";
 import { chassisFor, wheelContacts } from "../car/handling.js";
 import { carContact, applyCarContact } from "../car/contact.js";
 import { updateSlipstreams } from "../car/slipstream.js";
+import { brakeDecel, brakeLockTarget } from "../car/braking.js";
 // 自车在本地模拟；远端用服务器时钟驱动插值，每车独立吸收抖动。
 // 画面与短时预测同时确认接触才处理本地碰撞，视觉推开不写回网络样本。
 import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance } from "../track/geometry.js";
@@ -568,7 +569,7 @@ function onSnapshot(msg) {
  *   a_lat ≈ v · Δθ / Δt    （航向角差分 = 横摆角速度，再 × v）
  * 阈值与本地同源（本地：制动力用到本车刹车上限的 55% / 侧向极限的 90%），但差分量噪声更大，故：
  *   · 纵向：慢车 60Hz 重采样 + 0.1m/s 量化 → 先做 50ms 指数平滑，
- *     锁胎判定按"本车制动能力的 55%"换算（F1 ≈3.5g、街车 ≈1g），开闸点再放宽 12% 抵消平滑；
+ *     按当前车速下制动上限的 55% 换算，开闸点再放宽 12% 抵消平滑；
  *     inBrake（30Hz 快照，且【不】随播放缓冲延后）只当"提前开闸"用，不作为必要条件，
  *     否则闸门会比车身早关 80ms，把印子的尾巴削掉一截。
  *   · 横向：阈值抬到本车侧向极限的 95%，且必须弯中带刹或压路肩才起印（纯转向过弯不留印），
@@ -616,7 +617,7 @@ function emitRemoteSkid(e, dt, fx) {
   let target = 0, frontBias = 1.0, rearBias = 1.0;
   if (spd > 3.5) {
     // 阈值按远端车自己的制动/侧向能力换算，与 physics.js 同源
-    const brakeCap = PHYS.brake * (c.perf?.brakeMult ?? 1);
+    const brakeCap = brakeDecel(c.perf, spd, c.slipstream);
     const lockDecel = brakeCap * 0.55;
     const latLimitG = (c.perf?.latGrip ?? PHYS.latGrip) / 9.81;
     const scrubG = latLimitG * 0.95;
@@ -624,8 +625,11 @@ function emitRemoteSkid(e, dt, fx) {
     const gate = lockDecel * (c.inBrake > 0 ? 0.88 : 1.0);
     if (sk.accel < -gate) {
       const over = clamp((-sk.accel - lockDecel) / Math.max(1, brakeCap - lockDecel), 0, 1);
-      target = (0.28 + 0.62 * over) * (0.82 + 0.18 * Math.min(1, spd / 45));
-      frontBias = 1.0; rearBias = 0.86;      // 重心前移：前轮印更深（与本地一致）
+      // 远端快照只有踏板档位，按速度和重刹档估计前轮锁胎，不反写远端物理。
+      const load = c.perf?.chassis ? 1 : 0.3 + 0.7 * brakeLockTarget(spd, c.inBrake === 2 ? 1 : 0);
+      target = (0.28 + 0.62 * over) * (0.82 + 0.18 * Math.min(1, spd / 45)) * load;
+      frontBias = 1.0;
+      rearBias = 0.86 * (c.perf?.chassis ? 1 : 0.3 / load);
     }
     if (target === 0 && sk.glat > scrubG) {
       // 2. 极限侧滑搓胎：与本地同源 —— 转向之外还要有额外负载（弯中带刹 / 压路肩），

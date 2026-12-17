@@ -27,15 +27,17 @@ export const ZOOM_LO = 9;            // 镜头远景（高速）：视野约 133
 
 // 物理参数（单位：米、米/秒）
 export const PHYS = {
-  maxSpeed: [100, 90, 33.6],         // 沥青 / 路肩 / 草地（360 / 324 / 121 km/h）
-  // 满油门加速度曲线（m/s²，随速度衰减）：0→100km/h ≈ 2.4s，极速 360km/h
+  maxSpeed: [100, 90, 33.6],         // 方程式在平路无尾流时的平衡速度 / 路肩限速 / 草地限速
+  // 方程式满油门净加速曲线（m/s²），高速段还受轮上功率限制
   accelCurve: [[0, 11.6], [28, 11.0], [56, 8.5], [78.4, 5.5], [100, 1.5]],
-  formulaDrag: 0.0008,               // 方程式净加速曲线内含的估算风阻 k·v²，100 m/s 时约 8 m/s²
+  formulaDrag: 0.0008,               // 方程式气动阻力系数，100 m/s 时约 8 m/s²
+  formulaAeroShare: 0.8,             // 高速总阻力中受尾流影响的份额
+  maxSlipstream: 0.18,               // 最强尾流下的气动减阻比例
   accelKerbFactor: 0.85,
   accelGrassFactor: 0.6,
   grassDrag: 0.4,
-  brake: 61.6,                       // 重刹（S / ↓ / L）≈6.3g
-  lightBrakeFactor: 0.45,            // 轻刹（空格 / K）= 重刹的 45%
+  brake: 61.6,                       // 非方程式底盘的制动基准和原有驱动摩擦圆标尺（m/s²）
+  lightBrakeFactor: 0.45,            // 轻刹（空格 / K）请求 45% 液压
   reverseAccel: 16.8,
   maxReverse: 15.4,                  // 倒挡极速 ≈55km/h（真实 F1 倒挡水平；121km/h 倒车不合理）
   coastDecel: 2.24,                  // 松油门引擎制动 ≈0.23g

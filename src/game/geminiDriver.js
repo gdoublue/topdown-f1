@@ -1,11 +1,13 @@
 import { yawLimit } from "../car/handling.js";
+import { planningTopSpeed } from "../car/powertrain.js";
 // Gemini Driver：终极进化算法 Super Driver Pro
 // 含后向防追尾预判 + 非最佳路径智能超车博弈 + 曲率自适应三段前瞻 + 时间最优闭环刹车规划
 //
 // 依赖 ai.js 中的赛道数据表与通用工具（弯速表生成、角度归一化），
 // 仅在函数调用期使用，不存在模块求值期的循环依赖问题。
 
-import { N, pts, nor, hw, curvS, isLinear, currentTrackId } from "../track/geometry.js";
+import { N, pts, nor, hw, curvS, grade, isLinear, currentTrackId } from "../track/geometry.js";
+import { BrakePlan } from "./brakePlan.js";
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
@@ -398,11 +400,6 @@ export function geminiDriver(car, out, dt, otherCars)
   out.right = out.steer > 0.05;
 
   /* ---- 7. 纵向：闭环刹车规划 + 智能区分“有害偏离”与“有益出弯外抛” ---- */
-  const brakeCap = PHYS.brake * (perf.brakeMult ?? 1.0);
-  const lightCap = brakeCap * PHYS.lightBrakeFactor;
-  const scanCapM = Math.max(320, v * v / (2 * brakeCap) + 80);
-  const scanSteps = Math.min(Math.round((v * v / (2 * lightCap) + 80) / DS), Math.round(scanCapM / DS));
-
   // ★ 智能区分：如果是为了超车在弯中强行偏离理想线，适度降速防推头；
   // 但如果是在非连续弯道出弯做 Track-Out 外抛，不仅不降速，反而给予 1.06 倍的出弯半径扩容加速增益！
   const deviationFromIdeal = Math.abs(carLatNow - (isIsolatedExit ? idealLatFar : baseLatIdx));
@@ -419,30 +416,16 @@ export function geminiDriver(car, out, dt, otherCars)
     traffic = Math.max(traffic, clamp((32 - geo.distCenter) / 20, 0, 1));
   }
   const crowded = traffic > 0.5;
-  const topSpeed = perf.maxSpeed?.[0] ?? PHYS.maxSpeed[0];
+  const topSpeed = planningTopSpeed(perf);
   function trafficCap(j) {
     const cap = cornerCap[j];
     // 直道极速保持不变，慢弯最多预留 10% 的速度余量。
     return cap - traffic * 0.10 * Math.min(cap, topSpeed - cap);
   }
-  let env1 = trafficCap(idx) * pathSpeedMult;
-  let env2 = env1;
-  let aReq = 0;
-
-  for (let s = 1; s <= scanSteps; s++) {
-    const j = (idx + s) % N;
-    const d = s * DS;
-    const localMult = d < 35 ? pathSpeedMult : 1.0;
-    const cap = trafficCap(j) * localMult;
-    if (cap < v) {
-      const req = (v * v - cap * cap) / (2 * d);
-      if (req > aReq) aReq = req;
-    }
-    const r1 = Math.sqrt(cap * cap + 2 * lightCap * d);
-    const r2 = Math.sqrt(cap * cap + 2 * brakeCap * 0.98 * d);
-    if (r1 < env1) env1 = r1;
-    if (r2 < env2) env2 = r2;
-  }
+  const gNow = grade[idx] || 0;
+  const plan = new BrakePlan(perf, v, car.slipstream, trafficCap(idx) * pathSpeedMult, gNow);
+  plan.scan(car, (j, d) => trafficCap(j) * (d < 35 ? pathSpeedMult : 1));
+  let { normal: env1, emergency: env2 } = plan;
 
   // 前向与盒装防撞速度约束
   let emergencyBrake = false;
@@ -463,7 +446,7 @@ export function geminiDriver(car, out, dt, otherCars)
         break;
       }
       const safeGap = Math.max(gap - (car._blockTimer > 0.8 ? 1.25 : 1.75), 0.35);
-      const followCap = Math.sqrt(o.speed * o.speed + 2 * brakeCap * 0.90 * safeGap) + closing * 0.12;
+      const followCap = Math.sqrt(o.speed * o.speed + 2 * plan.decelTo(o.speed) * 0.90 * safeGap) + closing * 0.12;
       if (followCap < env1) env1 = followCap;
       if (followCap < env2) env2 = followCap;
     }
@@ -484,7 +467,7 @@ export function geminiDriver(car, out, dt, otherCars)
     out.brake = 2;
   } else if (rearUrgentThreat && !directLeadCar && !crowded && v < env2 * 1.04) {
     out.brake = v > env2 ? 1 : 0;
-  } else if (aReq > lightCap * 1.02) {
+  } else if (plan.demand > 1.02) {
     out.brake = 2;
   } else if (v > env2 + 0.2) {
     out.brake = 2;

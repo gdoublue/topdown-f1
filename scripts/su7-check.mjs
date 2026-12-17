@@ -7,6 +7,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { makeSu7Template, syncSu7Suspension } from "../src/render3d/car/su7Rig.js";
 import { registerSkidSurface } from "../src/render3d/track/props.js";
+import { checkRoadCockpit } from "./lib/check-road-cockpit.mjs";
 
 // 直接解码游戏内的压缩车模。只测几何，去掉需要浏览器解码的车漆贴图。
 const url = new URL("../public/models/su7/sm_car.gltf", import.meta.url);
@@ -17,6 +18,10 @@ data.buffers[0].uri = "data:application/octet-stream;base64," + bytes.toString("
 globalThis.ProgressEvent ??= class extends Event {};
 const { scene } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data, "");
 const template = makeSu7Template(scene);
+
+test("SU7 分离方向盘和车窗，三块镜片覆盖同侧后方与正后方", () => {
+  checkRoadCockpit(template, "su7ultra");
+});
 
 function tireBottom(hub) {
   const tire = hub.getObjectByName("su7Spin").children[0];

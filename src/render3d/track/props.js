@@ -2,6 +2,7 @@ import { DEFAULT_KERB_COLORS, KERB_WIDTH, EDGE_LINE_WIDTH } from "../../track/su
 import { pitLocal, pitSection, pitOpening } from "../../track/pitLane.js";
 import { kerbGeometry } from "./kerbs.js";
 import { astraPlan, sample as sampleLine } from "../../game/astraLine.js";
+import { plannedDecel } from "../../car/braking.js";
 // 赛道通用景物构建器：沥青/边线/路牙/起终点线/地面/树木/看台/龙门架/维修区/广告牌/桥墩/云。
 // 全部从 geometry.js 权威数据构建；赛道间差异通过 options（树密度/云数/广告牌配色等）
 // 与各赛道 decorate 钩子（track/tracks/<id>.js）注入。
@@ -260,7 +261,8 @@ function buildVerge(material) {
 // 与 AI 共用赛车线。两组 UV 独立，闭环各取整圈数，起终点没有接缝。
 export function asphaltGeometry() {
   const positions = [], colors = [], uv = [], wearUV = [], indices = [];
-  const plan = astraPlan({ x: pts[0].x, y: pts[0].y });
+  const perf = {}; // 用同一辆默认赛车规划速度、估算各段的制动积胶。
+  const plan = astraPlan({ x: pts[0].x, y: pts[0].y, perf });
   const repeats = meters => isLinear ? 1 / meters : Math.max(1, Math.round(LAP_LENGTH / meters)) / LAP_LENGTH;
   const paving = repeats(ASPHALT_TILE), rubber = repeats(WEAR_REPEAT);
   const columns = isLinear ? 12 : 20;
@@ -269,7 +271,8 @@ export function asphaltGeometry() {
     const line = sampleLine(plan, s);
     let braking = 0;
     for (const ds of [-16, -8, 0, 8, 16]) {
-      braking += THREE.MathUtils.clamp(-sampleLine(plan, s + ds).accel / plan.brake, 0, 1) / 5;
+      const point = ds === 0 ? line : sampleLine(plan, s + ds);
+      braking += THREE.MathUtils.clamp(-point.accel / plannedDecel(perf, point.limit), 0, 1) / 5;
     }
     const load = 0.018 + 0.21 * Math.tanh(92 * Math.abs(line.k)) + 0.19 * braking;
     for (let k = 0; k <= columns; k++) {

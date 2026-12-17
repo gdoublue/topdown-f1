@@ -116,16 +116,16 @@ const fn = factory()(...注入值);
 
 | 字段 | 含义 |
 |---|---|
-| `perf.maxSpeed` | `[沥青, 路肩, 草地]` 三档**极速**（m/s） |
+| `perf.maxSpeed` | `[沥青, 路肩, 草地]`，单位 m/s。方程式车的沥青档表示平路无尾流时的平衡速度 |
 | `perf.latGrip` | 最大横向抓地（m/s²，÷9.81 = G） |
 | `perf.maxOmega` | 低速最大转向角速度（rad/s） |
-| `perf.brakeMult` | 刹车倍率：满刹减速度 = `PHYS.brake × brakeMult` |
+| `perf.brakeMult` | 制动倍率，已计入 `brakeDecel()` 和 `meanBrakeDecel()` 的返回值 |
 | `perf.accelMult` / `perf.highSpeedAccel` | 油门加速倍率 / 100 m/s 以上推力倍率（燃油车曲线） |
 | `perf.powerKW` / `perf.massKg` / `perf.launchAccel` | 电车功率模型参数（有 `powerKW` 时走功率限速，见 §6.4） |
 | `perf.steerRate` | 只影响 `car.steer` 的平滑，**不影响物理转向** |
 | `perf.cornerGripMult` | 调校面板「弯速极限」，**两张弯速表都会乘它**（默认视为 1） |
 
-**车辆谱系（说明不能硬编码任何常量）**：沥青极速 100 ~ 137.8 m/s（360 ~ 496 km/h）；`latGrip` 16.2 ~ 48.2 m/s²（1.65g ~ 4.9g）；`brakeMult` 0.29 ~ 1.08 → 满刹减速度 **17.9 ~ 66.5 m/s²**（最弱的是 `smooth-cruiser` 17.9，其次 `yangwang-u9x` 19.7）。
+**车辆差异**　方程式车的制动能力随车速和尾流变化。电车和越野车仍使用各自的固定倍率，刹车规划应读取当前车辆参数。
 
 ---
 
@@ -148,7 +148,8 @@ const fn = factory()(...注入值);
 |---|---|---|
 | `out.steer` | `-1 ~ 1` | **方向盘占空比**（不是转角）。会被钳到 -1~1。**必须有速度才能转**：0→3 m/s 线性生效，静止打方向无效 |
 | `out.up` | bool | 油门。**只在 `out.brake === 0`（严格数字 0）时才生效** |
-| `out.brake` | **数字** `0 / 1 / 2` | `0` 松开、`1` 轻刹（45% 制动力）、`2` 重刹（100%）。**只有严格 `=== 2` 才是重刹**，其它任何正数（含 1.5、3）都按轻刹；`0` / 负数 = 松开；字符串 `"0"` 不满足 `=== 0`，油门会被忽略 |
+| `out.brake` | **数字** `0 / 1 / 2` | `0` 松开、`1` 轻刹（45% 液压）、`2` 重刹（100% 液压） |
+| `out.brakeAnalog` | 0 ~ 1 | 正值覆盖离散档位的压力。松刹时与 `out.brake` 一同归零 |
 | `out.left` / `out.right` | bool | 老式方向键模拟，**只在 `out.steer` 不是数字时才生效**。建议只写 `out.steer` |
 | `out.targetX` / `out.targetY` / `out.targetSpeed` | 数字 | 仅用于「AI 探测线」可视化，不影响物理 |
 
@@ -177,7 +178,7 @@ car.angle += steerIn * omega * dt          // steerIn = clamp(out.steer, -1, 1)
 
 ```
 longMax  = PHYS.brake * (perf.brakeMult ?? 1)
-usedLong = min(1, |car.accel| / max(1, longMax))
+usedLong = car.braking && !perf.chassis ? car.brakePress : min(1, |car.accel| / max(1, longMax))
 latAvail = latGrip * sqrt(max(0.6, 1 - usedLong²))
 ```
 
@@ -186,9 +187,10 @@ latAvail = latGrip * sqrt(max(0.6, 1 - usedLong²))
 **转向控制律必须用它，不能只用名义 `latGrip`**（这是最常见的"入弯推头冲出赛道"来源）：
 
 ```js
-const brakeA = PHYS.brake * (perf.brakeMult ?? 1.0);              // 满刹减速度
+const longMax = PHYS.brake * (perf.brakeMult ?? 1.0);
 const v = Math.abs(car.speed);
-const usedLong = Math.min(1, Math.abs(car.accel || 0) / Math.max(1, brakeA));
+const usedLong = car.braking && !perf.chassis ? car.brakePress
+  : Math.min(1, Math.abs(car.accel || 0) / Math.max(1, longMax));
 const latAvail = latGrip * Math.sqrt(Math.max(PHYS.frictionLatFloor, 1 - usedLong * usedLong));
 const omegaMax = Math.min(maxOmega, latAvail / Math.max(v, 1)) * Math.min(1, v / 3);  // 再乘 (surf===2 ? 0.74 : 1)
 const steer = clamp((v * kappa) / Math.max(omegaMax, 1e-4), -1, 1);   // kappa 见 §11 骨架
@@ -199,14 +201,15 @@ const steer = clamp((v * kappa) / Math.max(omegaMax, 1e-4), -1, 1);   // kappa �
 ### 6.3 纵向（油门 / 刹车 / 滑行）
 
 ```
-满刹减速度 = PHYS.brake * perf.brakeMult        (PHYS.brake = 61.6)
-轻刹       = 满刹 * 0.45
-滑行减速   = 2.24 + |v| * 0.02  (+ 11.2 在草地)
+平路制动上限 = brakeDecel(perf, v, car.slipstream)
+实际制动减速度 ≈ 平路制动上限 × car.brakePress × (1 - 0.09 × car.brakeLock)
+平路满油门加速度 = driveAccel(perf, v, car.slipstream)
 ```
 
-- 燃油车满油门加速度：对 `PHYS.accelCurve = [[0,11.6],[28,11.0],[56,8.5],[78.4,5.5],[100,1.5]]` 做**分段线性插值**，再乘 `perf.accelMult`；`v > 100 m/s` 时固定为 `1.5 × (perf.highSpeedAccel ?? 1) × accelMult`。
+- 方程式车在 162 km/h 以下持续重刹可能抱死，`car.brakeLock` 从 0 增至 1 时转向能力最多再下降 40%。入弯时逐步松刹。规划降速距离时，用 `meanBrakeDecel(perf, v, target, car.slipstream)` 估算区间减速度，并为建压、坡度和转向留出余量。
+- 方程式车按 `PHYS.accelCurve` 插值得到净加速曲线，还原驱动力后再受轮上功率限制。高速松油时仍承受风阻。
 - 路肩：加速度 ×0.85；草地：加速度 ×0.6，并且速度会额外乘 `(1 - 0.4·dt)`。
-- 超过极速会被强行拉回：`|v| > maxSpeed[surf]` 时按 120 m/s² 收敛到极速。
+- 持续跟车时，方程式车的平路全油门平衡速度为 `perf.maxSpeed[0] / Math.cbrt(1 - PHYS.formulaAeroShare * car.slipstream)`。抽头后减阻消失，速度差会逐步缩小。电车、越野车和特殊路面仍有限速。
 
 ### 6.4 电车功率模型（`perf.powerKW != null`）
 
@@ -250,6 +253,8 @@ else                            surf = d < hwHere + 0.4 ? 0 : 2   // 白线 0.4m
 | `lineX[i]` / `lineY[i]` | **预计算赛车线**：900 次拉普拉斯松弛得到的最小曲率线，横向被限制在 `±(hw - 3.4)` 内，弯中贴内侧。跟这条线通常最快 |
 | `DS` | **平均**采样间距（米）。采样点按曲线参数均匀、**不是按米均匀**（同一条赛道直道可能是 18 m/点、弯里 8 m/点），所以 `round(距离 / DS)` 误差能到一倍 |
 | `PHYS` | 全局物理常量（冻结副本）：`brake 61.6`、`lightBrakeFactor 0.45`、`latGrip 45`、`maxOmega 3.4`、`maxSpeed [100,90,33.6]`、`accelCurve`、`frictionLatFloor 0.6`、`coastDecel 2.24`、`grassCoastExtra 11.2`、`reverseAccel 16.8`、`maxReverse 15.4` … |
+| `brakeDecel(perf, v, slipstream)` / `meanBrakeDecel(perf, v, target, slipstream)` | 瞬时上限和规划用的区间减速度。输入速度为 m/s，输出为 m/s² |
+| `driveAccel(perf, v, slipstream = 0, throttle = 1)` | 平路给油时的加速度（m/s²），未计入坡度、转向和限速，超过平衡速度时方程式车返回负值 |
 | `CAR_LENGTH` / `CAR_WIDTH` | `5.6` / `2.0`（车头车尾各 2.8 m、左右各 1.0 m） |
 
 > 注入给你的 `pts / nor / hw / curvS / lineX / lineY / PHYS` 都是**每次编译的副本**，随便改（但只会让你自己算错）。
@@ -299,7 +304,7 @@ wrapAngle(a)            // 角度差归一化到 [-π, π]，算航向误差必�
 ### 8.2 `getSuperCornerCap(perf)` / `getApexReleaseCap(perf)`
 
 - 返回 `Float32Array`（长度 `N`，单位 m/s）：**每个采样点的极限过弯速度**，只回答"这一点最快能跑多快"，不含刹车规划、不含交通。
-- 值 = `min(沥青极速, √(A_LAT · R), maxOmega / k)`，其中 `k` = 该点附近窗口内**最大**曲率（用的是赛车线曲率），`R = 1/k`。
+- 值 = `min(直道规划上限, √(A_LAT · R), maxOmega / k)`。方程式车的直道上限按最强尾流预留。这里 `k` 为附近窗口内最大的赛车线曲率绝对值，`R = 1/k`。
 
 | | `getSuperCornerCap` | `getApexReleaseCap` |
 |---|---|---|
@@ -372,7 +377,7 @@ wrapAngle(a)            // 角度差归一化到 [-π, π]，算航向误差必�
 - 蒙扎 / 法拉利 SF-24 / 3 圈：**最快圈 ≤ 1:09.8 且快于 §11 骨架的 1:09.817**（连骨架都没超过视为未达标）；
 - 全赛道 × 全车型：**0 违规、0 异常、全部完赛、草地 ≤ 0.5%**；
 - 同一条赛道上不允许明显慢于 `superDriver`（±0.3 s 内即可，个别慢 1 s 视为退步）；
-- 参考：同一次复测里，极弱制动车型（`yangwang-u9x`，满刹只有 19.7 m/s²）是最容易出界的一档——**刹车规划必须按 `perf.brakeMult` 现场算余量，不要按 F1 的经验值写死**。（`smooth-cruiser` 制动已修正为 17.9 m/s²，现在是全场最弱制动车，刹车余量要按它留足。）
+- 确保 `smooth-cruiser` 与 `yangwang-u9x` 等制动力较弱的车型也有足够的刹车距离。
 
 内置 `superDriver` 的设计骨架（供参考，别照抄）：
 1. 曲率自适应三段前瞻（near / mid / far 权重随 `|curvS|` 在 0.25~0.5 之间切换）+ 纯追踪曲率 `κ = 2 sin α / d`，再换算成 `steer = clamp(v·κ / omegaMax, -1, 1)`；
@@ -421,8 +426,7 @@ function driver(car, out, dt, otherCars) {
   const perf = car.perf || {};
   const latGrip = perf.latGrip ?? PHYS.latGrip;
   const maxOmega = perf.maxOmega ?? PHYS.maxOmega;
-  const brakeA = PHYS.brake * (perf.brakeMult ?? 1.0);
-  const lightA = brakeA * PHYS.lightBrakeFactor;
+  const decelTo = target => meanBrakeDecel(perf, v, target, car.slipstream);
 
   // ---- 私有状态（只写 car._ 前缀）----
   if (car._myAI == null) car._myAI = { stuck: 0, rev: 0, moved: false };
@@ -443,13 +447,15 @@ function driver(car, out, dt, otherCars) {
   const cap = getApexReleaseCap(perf);
 
   // ---- 2) 纵向：向前扫刹车包络，求"此刻允许的最高速度" ----
-  const scanM = (v * v) / (2 * brakeA) + 60;
+  const scanM = (v * v) / (2 * decelTo(0)) + 60;
   const steps = Math.min(Math.round(scanM / DS), N - 1);
   let envLight = cap[track.idxAt(car.trackS)];
   let envHeavy = envLight;
   for (let s = 1; s <= steps; s++) {
     const d = s * DS;
     const c = cap[track.idxAt(car.trackS + d)];
+    const brakeA = decelTo(c);
+    const lightA = brakeA * PHYS.lightBrakeFactor;
     const r1 = Math.sqrt(c * c + 2 * lightA * d);          // 轻刹可持续包络
     const r2 = Math.sqrt(c * c + 2 * brakeA * 0.98 * d);   // 物理极限兜底
     if (r1 < envLight) envLight = r1;
@@ -467,7 +473,7 @@ function driver(car, out, dt, otherCars) {
       if (Math.abs(geo.dLat) > CAR_WIDTH + 0.9) continue;    // 横向已净空：不设限
       if (geo.gapFrontRear < 1.0 && v > o.speed + 0.5 && Math.abs(geo.dLat) < CAR_WIDTH + 0.35) emergency = true;
       const safeGap = Math.max(geo.gapFrontRear - 1.8, 0.4);
-      const followCap = Math.sqrt(o.speed * o.speed + 2 * brakeA * 0.9 * safeGap) + Math.max(0, v - o.speed) * 0.12;
+      const followCap = Math.sqrt(o.speed * o.speed + 2 * decelTo(o.speed) * 0.9 * safeGap) + Math.max(0, v - o.speed) * 0.12;
       if (followCap < envLight) envLight = followCap;
     }
   }
@@ -480,7 +486,9 @@ function driver(car, out, dt, otherCars) {
   const alpha = wrapAngle(Math.atan2(dy, dx) - car.angle);
   const kappa = (2 * Math.sin(alpha)) / dist;
   // 摩擦圆：重刹时横向抓地只剩 77.5%，转向上限必须按 latAvail 折算（见 §6.2）
-  const usedLong = Math.min(1, Math.abs(car.accel || 0) / Math.max(1, brakeA));
+  const longMax = PHYS.brake * (perf.brakeMult ?? 1);
+  const usedLong = car.braking && !perf.chassis ? car.brakePress
+    : Math.min(1, Math.abs(car.accel || 0) / Math.max(1, longMax));
   const latAvail = latGrip * Math.sqrt(Math.max(PHYS.frictionLatFloor, 1 - usedLong * usedLong));
   const omegaMax = Math.min(maxOmega, latAvail / Math.max(v, 1)) * Math.min(1, v / 3);
   let steer = clamp((v * kappa) / Math.max(omegaMax, 1e-4), -1, 1);

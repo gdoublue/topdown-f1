@@ -17,7 +17,8 @@ import {
 } from "../../src/game/ai.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../../src/game/race.js";
 import { switchTrack } from "../../src/track/geometry.js";
-import { PHYS, setRaceLaps } from "../../src/config.js";
+import { setRaceLaps } from "../../src/config.js";
+export { driveAccel as perfAccelAt } from "../../src/car/powertrain.js";
 import {
   autopilotFactoryCode, createAutopilotApiValues, API_PARAMS, DRIVER_PARAMS, BUILTIN_DRIVERS,
 } from "../../src/ui/autopilot.js";
@@ -343,31 +344,6 @@ export function runRace(o) {
 /** 单车计时（runRace 的 solo 快捷方式，给只关心圈速的工具用） */
 export function runSolo(o) {
   return runRace({ ...o, mode: "solo" });
-}
-
-/* ============================== 物理模型参考值 ============================== */
-
-/** 满油门纵向加速度（与 src/car/physics.js 的 accelAt / evAccelAt 同式，用于"实际 vs 模型"对比） */
-export function perfAccelAt(perf = {}, v = 0) {
-  if (perf.powerKW != null) {
-    const P = perf.powerKW * 1000;
-    const m = perf.massKg ?? 2200;
-    const vmax = perf.naturalVmax ?? (perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0]);
-    const k = P / Math.max(1, m * vmax * vmax * vmax);
-    const a = P / (m * Math.max(v, 2)) - k * v * v;
-    return Math.max(0, Math.min(a, perf.launchAccel ?? 14.0));
-  }
-  const c = PHYS.accelCurve;
-  let a = c[c.length - 1][1];
-  for (let i = 1; i < c.length; i++) {
-    if (v <= c[i][0]) {
-      const v0 = c[i - 1][0], a0 = c[i - 1][1];
-      a = a0 + (c[i][1] - a0) * (v - v0) / (Math.max(1e-4, c[i][0] - v0));
-      break;
-    }
-  }
-  if (v > c[c.length - 1][0]) a *= perf.highSpeedAccel ?? 1.0;
-  return a * (perf.accelMult ?? 1.0);
 }
 
 /* ============================== 小工具 ============================== */

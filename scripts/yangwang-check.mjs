@@ -7,6 +7,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { bindRoadWheels, rollRoadWheels } from "../src/render3d/car/roadCarRig.js";
 import { makeYangwangTemplate, syncYangwangSuspension } from "../src/render3d/car/yangwangRig.js";
 import { registerSkidSurface } from "../src/render3d/track/props.js";
+import { checkRoadCockpit } from "./lib/check-road-cockpit.mjs";
 
 // 保留游戏 GLB 的实际网格和材质名，跳过需要浏览器解码的贴图。
 const bytes = await readFile(new URL("../public/models/u9/u9.glb", import.meta.url));
@@ -17,6 +18,10 @@ loader.register(({ json }) => {
 });
 const { scene } = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), "");
 const template = makeYangwangTemplate(scene);
+
+test("U9 分离方向盘和车窗，三块镜片覆盖同侧后方与正后方", () => {
+  checkRoadCockpit(template, "yangwang");
+});
 
 function instance() {
   const rig = template.clone(true);

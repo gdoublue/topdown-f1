@@ -67,8 +67,8 @@ export function lobbyMarkup(online) {
       <section id="onlineWrap" class="hidden" aria-labelledby="startTitle">${online}</section>
 
       <footer class="driving-keys">
-        <span><kbd>W / J</kbd> 油门</span><span><kbd>空格</kbd> 刹车</span>
-        <span><kbd>S / ↓</kbd> 倒车</span><span><kbd>A D / ← →</kbd> 转向</span>
+        <span><kbd>W / J</kbd> 油门</span><span><kbd>空格</kbd> 轻刹</span>
+        <span><kbd>S / ↓</kbd> 重刹 / 倒车</span><span><kbd>A D / ← →</kbd> 转向</span>
         <span><kbd>V</kbd> 切换视角</span><span><kbd>B</kbd> 自动驾驶</span>
         <span><kbd>Enter</kbd> 复位赛道</span><span><kbd>Esc</kbd> 返回</span>
       </footer>

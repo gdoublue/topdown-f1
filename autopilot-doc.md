@@ -67,6 +67,8 @@ function driver(car, out, dt, otherCars) {
 | `car.surf` | 0 / 1 / 2 | 当前路面：`0` 沥青、`1` 路肩（仅铺了路缘石的弯）、`2` 草地。 |
 | `car.gLat` / `car.gLon` / `car.gTotal` | G | 平滑后的横向 / 纵向 / 合成加速度，可判断是否已吃满抓地。 |
 | `car.braking` | bool | 上一步是否**真的在减速**（踩死刹车停稳后为 false）。 |
+| `car.brakePress` / `car.brakeLock` | 0 ~ 1 | 自车液压和前轮抱死程度。松刹后两者逐渐回落。 |
+| `car.slipstream` | 0 ~ 0.18 | 当前尾流减阻比例，方程式车的气动制动能力也会随之下降。 |
 | `car.inBrake` | 0 / 1 / 2 | 上一步的**刹车踏板输入**：0 松开、1 轻刹、2 重刹（停稳也保留）。 |
 | `car.inUp` | bool | 上一步是否踩油门。 |
 | `car.inSteer` | -1 ~ 1 | 上一步的方向输入，与车身横摆方向一致。 |
@@ -82,10 +84,10 @@ function driver(car, out, dt, otherCars) {
 
 | 字段 | 含义 |
 | --- | --- |
-| `perf.maxSpeed` | `[沥青, 路肩, 草地]` 三档极速（m/s）。 |
+| `perf.maxSpeed` | `[沥青, 路肩, 草地]`，单位 m/s。方程式车的沥青档表示平路无尾流时的平衡速度。 |
 | `perf.latGrip` | 最大横向抓地（m/s²，÷9.81 得 G）。 |
 | `perf.maxOmega` | 低速最大转向角速度（rad/s）。 |
-| `perf.brakeMult` | 刹车倍率，满刹 = `PHYS.brake × brakeMult`。 |
+| `perf.brakeMult` | 制动倍率。查询函数已计入此值，无需再乘一次。 |
 | `perf.accelMult` / `perf.highSpeedAccel` | 油门加速倍率 / 高速段推力倍率（燃油车曲线）。 |
 | `perf.powerKW` / `perf.massKg` / `perf.launchAccel` | 电车功率模型参数（有 `powerKW` 时走功率限速）。 |
 | `perf.steerRate` | 方向盘跟随速度，只影响 `car.steer` 的平滑（不改物理转向角速度）。 |
@@ -237,6 +239,7 @@ if (geo.gapFrontRear < 0 && geo.gapLateral < 0) { /* 已经贴上，赶紧减速
 | `out.steer` | -1 ~ 1 | 方向盘。负 = 左，正 = 右。**转向需要速度**：0→3 m/s 线性生效，静止打不了方向。 |
 | `out.up` | bool | 油门。只有在 `brake === 0`（数字 0）时才生效。 |
 | `out.brake` | 0 / 1 / 2 | 0 松开、1 轻刹（45% 制动力）、2 重刹（100%）。刹车优先级高于油门。 |
+| `out.brakeAnalog` | 0 ~ 1 | 正值覆盖离散踏板压力。每帧写入，松开时同步将 `brakeAnalog` 和 `brake` 设为 0。 |
 | `out.left` / `out.right` | bool | 旧式方向键模拟。**只在你把 `out.steer` 写成非数字时才生效**，建议直接用 `out.steer`。 |
 | `out.targetX` / `out.targetY` / `out.targetSpeed` | 数字 | 只用于「AI 探测线」可视化（视图工具里打开开关），不影响物理。**单人计时 / 在线练习不绘制；在线对战里这个开关本身被隐藏**，所以真正能看到的是对战 AI / 全 AI 观战。 |
 
@@ -256,7 +259,10 @@ if (geo.gapFrontRear < 0 && geo.gapLateral < 0) { /* 已经贴上，赶紧减速
 | `grade[i]` | 该点纵向坡度 `dh/ds`（+ = 上坡，- = 下坡）。可用 `9.81 * grade[i]` 修正制动能力：下坡制动距离更长、上坡更短。 |
 | `lineX[i]` / `lineY[i]` | 预计算的最优赛车线：横向被限制在 ±(hw - 3.4) 内（即离沥青边缘至少 3.4m），弯中贴内侧。跟这条线通常最快。 |
 | `DS` | **平均**采样间距（米）。采样点按曲线参数均匀、不是按米均匀（直道一段可能是弯道的两倍长），所以 `idx + 距离 / DS` 只是近似——精确换算请用 `track.idxAt(米)`。直线冲刺赛道的 DS 按整条沥青（11km）算，不等于 `track.length / N`。 |
-| `PHYS` | 全局物理常量：`brake`(61.6)、`lightBrakeFactor`(0.45)、`latGrip`、`maxOmega`、`maxSpeed`、`accelCurve` 等。 |
+| `PHYS` | 物理常量含 `lightBrakeFactor`（0.45）、`latGrip`、`maxOmega`、`maxSpeed`、`accelCurve` 等。`brake` 是电车和越野车的制动基准。 |
+| `driveAccel(perf, speed, slipstream = 0, throttle = 1)` | 估算平路给油时的纵向加速度（m/s²），输入速度用 m/s。返回值未计入坡度、转向和限速。 |
+| `brakeDecel(perf, speed, slipstream = 0)` | 平路瞬时制动上限，单位 m/s²。速度用 m/s，尾流参数传 `car.slipstream`。 |
+| `meanBrakeDecel(perf, from, to, slipstream = 0)` | 从高速减到目标速度的等效减速度，含防抱死余量。可用 `(from² - to²) / (2 × a)` 估算距离，还需留出液压建压和转向余量。 |
 | `CAR_LENGTH` / `CAR_WIDTH` | 车身包围盒 **5.6m × 2.0m**（车头车尾各 2.8m、左右各 1.0m），详见 [车距与车身尺寸](#spacing)。 |
 
 ### track：赛道元信息
@@ -396,8 +402,9 @@ out.up    = out.brake === 0;
 
 ## 8. 物理边界（写这些值不会突破） {#physics}
 
-- 满刹减速度 = `PHYS.brake × perf.brakeMult`（默认约 61.6 m/s² ≈ 6.3g），轻刹为其 45%。
-- 转向角速度 `ω = min(maxOmega, 可用横向抓地 / v) × min(1, v/3)`；刹车会占用摩擦圆，重刹时可用横向抓地会下降到约 77%。
+- 尾流会提高方程式赛车的平衡速度。直道速度表为最强尾流留出余量，出尾流后车速自然回落。规划入弯时请使用实际车速 `car.speed`。
+- 方程式赛车的制动上限随车速下降。基准车在 300、200、100 km/h 时分别约为 4.8g、3.3g、2.0g。电车和越野车使用 `PHYS.brake × perf.brakeMult`。
+- 重刹会占用横向抓地。方程式车降到 162 km/h 以下仍持续重刹时可能抱死，转向进一步减弱。逐步松刹可恢复转向。
 - `out.brake > 0` 时 `out.up` 无效；倒车需要用 `brake = 2` 停稳后继续按住。
 - 草地会大幅降低极速、加速，并削弱转向（×0.74）。
 

@@ -1,10 +1,10 @@
 import { CAR_LENGTH, CAR_WIDTH } from "./contact.js";
+import { PHYS } from "../config.js";
 import { isLinear, LAP_LENGTH } from "../track/geometry.js";
 import { clamp } from "../utils.js";
 
 // 玩法标定。距离按车头到前车车尾的净空计，减阻比例直接供纵向物理和仪表使用。
 const RANGE = 70;
-const MAX_REDUCTION = 0.18;
 const MIN_SPEED = 25;  // 90 km/h
 const MIN_ALIGNMENT = Math.cos(15 * Math.PI / 180);
 
@@ -42,7 +42,7 @@ function reductionBehind(car, lead) {
 
   const speed = smooth((Math.min(car.speed, lead.speed) - MIN_SPEED) / 30);
   // 最后两米收掉收益，避免贴着保险杠持续顶推。
-  return MAX_REDUCTION * speed * smooth(gap / 2) * smooth(1 - gap / RANGE)
+  return PHYS.maxSlipstream * speed * smooth(gap / 2) * smooth(1 - gap / RANGE)
     * smooth(1 - offset / width) * smooth((alignment - MIN_ALIGNMENT) / (1 - MIN_ALIGNMENT));
 }
 

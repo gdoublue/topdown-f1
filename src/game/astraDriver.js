@@ -2,6 +2,7 @@
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { FORMULA, chassisFor, yawLimit } from "../car/handling.js";
+import { brakeDecel, extraBrakeDistance, longitudinalUse, safeBrakePressure } from "../car/braking.js";
 import { superDriver } from "./ai.js";
 import { astraPlan, sample } from "./astraLine.js";
 import { aimPoint, pursuitK, planTraffic, safetyBrake } from "./astraTraffic.js";
@@ -20,11 +21,12 @@ function controls(out, steer, throttle, brake) {
 
 // 用赛车线上的速度平方差作前馈，反馈补偿液压建压延迟。
 function pedals(car, out, plan, ref, slow, steer) {
-  const { brake } = plan;
   const v = car.speed;
+  const brake = brakeDecel(car.perf, v, car.slipstream);
   const a = clamp(ref.accel, -brake, 12) + 12 * (ref.limit - v);
   const demand = Math.max(slow, -a / brake);
-  const pressure = demand > 0 && v > 1 ? clamp(demand + 1.3 * (demand - (car.brakePress || 0)), 0, 1) : 0;
+  const pressure = demand > 0 && v > 1
+    ? clamp(demand + 1.3 * (demand - (car.brakePress || 0)), 0, safeBrakePressure(car.perf, v)) : 0;
   const throttle = ref.limit >= plan.top - 0.01 ? 1 : clamp(a / Math.max(1, 14 - 0.1 * v), 0, 1);
   controls(out, steer, pressure > 0 ? 0 : throttle, pressure);
   out.targetSpeed = ref.limit;
@@ -33,7 +35,7 @@ function pedals(car, out, plan, ref, slow, steer) {
 function pursuit(car, plan, aim, dt) {
   const k = pursuitK(car.x, car.y, car.angle - (car.slipAngle || 0), aim);
   const v = Math.max(2, car.speed);
-  const used = (car.accel || 0) / plan.brake;
+  const used = longitudinalUse(car);
   const bank = car.roadRoll || 0;
   const grip = plan.grip * Math.sqrt(Math.max(PHYS.frictionLatFloor, 1 - used * used) / (1 + bank * bank))
     - Math.sign(k) * 9.81 * bank;
@@ -55,7 +57,7 @@ export function astraDriver(car, out, dt, otherCars) {
   const s = car.trackS, v = Math.max(0, car.speed);
   let state = states.get(car);
   if (state?.plan !== plan) {
-    state = { plan, bias: 0, slow: 0, timer: 0, ref: {}, aim: {} };
+    state = { plan, bias: 0, slow: 0, timer: 0, ref: {}, aim: {}, ahead: {} };
     states.set(car, state);
   }
   const ref = sample(plan, s, state.ref);
@@ -81,6 +83,8 @@ export function astraDriver(car, out, dt, otherCars) {
   out.targetX = state.aim.x;
   out.targetY = state.aim.y;
   const steer = pursuit(car, plan, state.aim, dt);
-  const slow = Math.max(state.slow, safetyBrake(plan.brake, car, traffic, dt));
-  pedals(car, out, plan, ref, slow, steer);
+  const slow = Math.max(state.slow, safetyBrake(car, traffic, dt));
+  const extra = extraBrakeDistance(car.perf, v, car.slipstream);
+  const ahead = extra > 0 ? sample(plan, s + extra, state.ahead) : ref;
+  pedals(car, out, plan, ahead.limit < ref.limit ? ahead : ref, slow, steer);
 }

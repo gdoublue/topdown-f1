@@ -5,6 +5,8 @@ import { CAR_LENGTH, createCar, resolveCarCollisions, stepCar, stepLongitudinal 
 import { updateSlipstreams } from "../src/car/slipstream.js";
 import { AI_CONFIGS, applyCarConfig, createAIInput, driveAI, rosterForPlayer, secondSeatConfig } from "../src/game/ai.js";
 import { switchTrack, LAP_LENGTH } from "../src/track/geometry.js";
+import { BUILTIN_DRIVERS } from "../src/ui/autopilot.js";
+import { compileSandbox } from "./lib/algo-harness.mjs";
 
 const throttle = { up: true, brake: 0, steer: 0 };
 const fx = { addDust() {}, addSkid() {} };
@@ -80,7 +82,95 @@ test("不同动力模型跟车后加速更快，前车不受影响，30 / 60 / 1
   }
 });
 
-test("松油减阻但仍减速，制动、路面限制和车型极速保持不变", () => {
+test("方程式在平路按减阻强度达到稳定极速，电车和越野车仍受限速约束", () => {
+  function terminal(perf, slipstream, hz) {
+    const car = { perf, speed: perf.maxSpeed[0] * 0.8, throttlePress: 1, slipstream };
+    for (let i = 0; i < 40 * hz; i++) stepLongitudinal(car, 1 / hz, throttle, 0);
+    assert.ok(Math.abs(car.accel) < 0.001);
+    return car.speed * 3.6;
+  }
+  const ferrari = AI_CONFIGS.find(c => c.id === "apex-hunter").perf;
+  for (const hz of [30, 60, 120]) {
+    const medium = terminal(ferrari, 0.09, hz), strong = terminal(ferrari, 0.18, hz);
+    assert.ok(medium >= 368 && medium <= 372, medium);
+    assert.ok(strong >= 375 && strong <= 380, strong);
+  }
+  for (const { perf, shortName } of AI_CONFIGS) {
+    const top = perf.maxSpeed[0] * 3.6;
+    if (perf.powerKW != null) {
+      assert.equal(terminal(perf, 0.18, 60), top, shortName);
+    } else {
+      assert.ok(Math.abs(terminal(perf, 0, 60) - top) < 0.01, shortName);
+      assert.ok(terminal(perf, 0.18, 60) > top + 15, shortName);
+    }
+  }
+});
+
+test("同款车在标称极速仍能追近，抽头后靠速度差完成超车并逐步回落", () => {
+  switchTrack("dragstrip");
+  const cfg = AI_CONFIGS.find(c => c.id === "apex-hunter");
+  const make = () => Object.assign(applyCarConfig(createCar(), cfg), { speed: 100, throttlePress: 1 });
+  const lead = make(), car = make(), dt = 1 / 60;
+  lead.x += 20 + CAR_LENGTH;
+  lead.trackS += 20 + CAR_LENGTH;
+  const cars = [car, lead];
+  const effects = { ...fx, addContact: () => assert.fail("抽头超车发生碰撞") };
+  function tick(steer = 0) {
+    updateSlipstreams(cars, dt);
+    stepCar(car, dt, { ...throttle, manual: true, steer }, fx);
+    stepCar(lead, dt, throttle, fx);
+    resolveCarCollisions(cars, effects);
+  }
+  for (let i = 0; i < 7 * 60; i++) tick();
+  assert.equal(lead.speed, 100);
+  assert.ok(car.speed > 102 && lead.x - car.x > CAR_LENGTH);
+  // 连续打舵半秒，再反打半秒。全程由物理积分推进两车的位置和速度。
+  for (let i = 0; i < 60; i++) tick(i < 30 ? 0.27 : -0.27);
+  assert.equal(car.slipstream, 0);
+  assert.ok(car.speed > 102 && car.x < lead.x);
+  const exit = car.speed;
+  for (let i = 0; i < 12 * 60; i++) tick();
+  assert.ok(car.x > lead.x + CAR_LENGTH);
+  assert.ok(car.speed > 100 && car.speed < exit - 1);
+  for (let i = 0; i < 1800; i++) tick();
+  assert.ok(Math.abs(car.speed - 100) < 0.01);
+});
+
+test("直道超过标称极速时所有内置车手继续给油，抽头后也不主动刹回", () => {
+  switchTrack("dragstrip");
+  for (const [id, { fn }] of Object.entries(BUILTIN_DRIVERS)) {
+    const car = applyCarConfig(createCar(), AI_CONFIGS[0]), out = createAIInput();
+    car.driver = fn;
+    car.speed = car.perf.maxSpeed[0] + 3;
+    car.throttlePress = 1;
+    for (const reduction of [0.16, 0]) {
+      car.slipstream = reduction;
+      driveAI(car, out, 1 / 60, [car]);
+      assert.ok(out.up && !out.brake && !out.brakeAnalog, id);
+    }
+  }
+});
+
+test("调校后平衡点随标称极速变化，脚本预测和实际油门、减阻响应一致", () => {
+  const predict = compileSandbox(`function driver(car, out) {
+    out.a = driveAccel(car.perf, car.speed, car.slipstream, car.throttlePress);
+  }`);
+  const perf = { maxSpeed: [110, 90, 33.6] };
+  function accel(speed, slipstream, throttlePress = 1) {
+    const car = { speed, perf, slipstream, throttlePress }, out = {};
+    predict(car, out);
+    stepLongitudinal(car, 1 / 60, { ...throttle, throttle: throttlePress }, 0);
+    assert.ok(Math.abs(car.accel - out.a) < 1e-8);
+    return car.accel;
+  }
+  assert.ok(accel(100, 0) > 0);
+  assert.ok(Math.abs(accel(110, 0)) < 1e-8);
+  assert.ok(accel(110, 0.18, 0.5) < 0);
+  assert.ok(accel(112, 0.18) > 0);
+  assert.ok(accel(112, 0) < 0 && accel(112, 0) > -1);
+});
+
+test("松油减阻但仍减速，尾流只削弱方程式制动，路面限制保持不变", () => {
   for (const { perf } of AI_CONFIGS) {
     function step(slipstream, input, surf = 0, speed = 50) {
       const car = { perf, speed, slipstream };
@@ -90,12 +180,15 @@ test("松油减阻但仍减速，制动、路面限制和车型极速保持不�
     const coast = { up: false, brake: 0 };
     assert.ok(step(0, coast) < step(0.18, coast) && step(0.18, coast) < 50);
     for (const input of [{ ...throttle, brake: 2 }, { ...throttle, brakeAnalog: 0.3 }]) {
-      assert.equal(step(0.18, input), step(0, input));
+      if (perf.chassis) assert.equal(step(0.18, input), step(0, input));
+      else assert.ok(step(0, input) < step(0.18, input) && step(0.18, input) < 50);
     }
     for (const surf of [1, 2, 3]) {
       assert.equal(step(0.18, throttle, surf), step(0, throttle, surf));
     }
-    assert.equal(step(0.18, throttle, 0, perf.maxSpeed[0]), perf.maxSpeed[0]);
+    for (const surf of [1, 2]) {
+      assert.equal(step(0.18, throttle, surf, perf.maxSpeed[surf] + 1), perf.maxSpeed[surf]);
+    }
   }
 });
 
