@@ -3,20 +3,12 @@ import * as THREE from "three";
 import { cam } from "../game/camera.js";
 import { impactMotion } from "../game/impacts.js";
 import { clamp } from "../utils.js";
-import { pitLane, terrainAt } from "../track/geometry.js";
+import { pitLane } from "../track/geometry.js";
 import { sampleGroundMeshY } from "./track/props.js";
+import { F1_EYE } from "./car/formulaCockpit.js";
+import { currentCameraMode, setCameraModeById } from "./cameraModes.js";
+export { CAMERA_MODES, getCamera3DId, getCamera3DLabel, cycleCameraMode, setCameraModeById } from "./cameraModes.js";
 
-export const CAMERA_MODES = [
-  { id: "chase", label: "追尾视角", short: "追尾", dist: 13.5, height: 5.4, look: 11, fov: 60 },
-  { id: "close", label: "低机位追车", short: "近景", dist: 7.6, height: 2.05, look: 5, fov: 49 },
-  { id: "first", label: "第一人称视角", short: "车手", look: 28, fov: 56 },
-  { id: "far",   label: "转播远景", short: "远景", dist: 25,   height: 11.5, look: 7,  fov: 54 },
-  { id: "top",   label: "俯瞰视角", short: "俯瞰", dist: 0,    height: 148,  look: 2,  fov: 50 },
-];
-let modeIdx = 0;
-export function getCamera3DId() {
-  return CAMERA_MODES[modeIdx].id;
-}
 // 第一人称过渡权重（0=车外机位，1=座舱内），渲染层据此隐藏遮挡视线的自身车体
 export function getFirstPersonBlend() {
   return _rig ? (_rig.firstW || 0) : 0;
@@ -91,7 +83,7 @@ function driverPose(car, body, pan, dip) {
   if (car.livery === "su7ultra") eyeOffset.set(0.18, 1.14, 0);
   else if (car.livery === "yangwang") eyeOffset.set(0.10, 1.04, 0);
   else if (car.livery === "offroad") eyeOffset.set(0.62, 1.24, 0);
-  else eyeOffset.set(0.36, 0.812, 0);
+  else eyeOffset.set(...F1_EYE);
 
   if (body) {
     // 与前轮、单体壳使用相同的四轮采样和悬挂姿态。只更新车身到根节点的链路。
@@ -206,22 +198,6 @@ function shortestArc(a) {
   return a;
 }
 
-export function cycleCameraMode() {
-  modeIdx = (modeIdx + 1) % CAMERA_MODES.length;
-  return CAMERA_MODES[modeIdx].label;
-}
-
-export function getCamera3DLabel() {
-  return CAMERA_MODES[modeIdx].label;
-}
-
-// 直接切到指定机位（电脑端 VIEW 面板的固定机位按钮 / 移动端视角循环均可用）
-export function setCameraModeById(id) {
-  const i = CAMERA_MODES.findIndex(m => m.id === id);
-  if (i >= 0) modeIdx = i;
-  return CAMERA_MODES[modeIdx].label;
-}
-
 // 直接切到俯瞰机位（保留旧导出，内部复用 setCameraModeById）
 export function useTopCameraMode() {
   return setCameraModeById("top");
@@ -245,7 +221,7 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
   _lastX = car.x;
   _lastY = car.y;
 
-  const spec = modeSpec(CAMERA_MODES[modeIdx]);
+  const spec = modeSpec(currentCameraMode());
   const step = clamp(viewDt, 0, 0.05);
   const rig = followRig(rigOf(spec, car), step, !_rig);
   const { chaseW, closeW, firstW } = rig;
@@ -281,7 +257,8 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
   const fwdAim = Math.cos(rig.pitch) * rig.aimDistance;
   const ahead = fwdAim - back;
   const aimY = height - Math.sin(rig.pitch) * rig.aimDistance;
-  _pos.set(car.x - hx * dist, roadY + height - rise * dist, car.y - hz * dist);
+  const cameraRoadY = roadY - rise * dist;
+  _pos.set(car.x - hx * dist, cameraRoadY + height, car.y - hz * dist);
   _look.set(car.x + hx * ahead - hz * _apexShift, roadY + aimY + rise * ahead,
     car.y + hz * ahead + hx * _apexShift);
   camera3D.up.set(0, 1, 0);
@@ -315,10 +292,13 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
     const look = 1.4*dist/reach - (reach-dist)*0.32;
     _look.lerp(eyeForward.set(car.x+fx*look,roadY+0.86,car.y+fz*look), weight);
   }
-  const gFloor = sampleGroundMeshY(_pos.x, _pos.z);
-  const tFloor = terrainAt && !car.pit ? terrainAt(_pos.x, _pos.z) : -Infinity;
-  const camFloor = Math.max(gFloor, tFloor) + 1.2 - 0.95 * firstW;
-  _pos.y = Math.max(_pos.y, roadY + 1.15 - 0.6 * firstW, camFloor);
+  // 近景后撤时，最低高度也沿坡面计算。赛道开挖后的地表可能比原始海拔低数米。
+  // 进座舱时逐渐交给车身支撑面，避免地形修正把眼点从头盔里顶出去。
+  if (inside < 1) {
+    const groundFloor = sampleGroundMeshY(_pos.x, _pos.z) + 1.2 - 0.95 * firstW;
+    const roadFloor = cameraRoadY + 1.15 - 0.6 * firstW;
+    _pos.y += Math.max(0, Math.max(groundFloor, roadFloor) - _pos.y) * (1 - inside);
+  }
 
   // 草地、重刹锁胎与压路肩的高频微震
   const spd = Math.abs(car.speed || 0);

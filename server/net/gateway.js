@@ -155,26 +155,36 @@ function raceStartPayload(room, spectate = false) {
 // ================= 开赛核心（房主手动开赛 / AFK 自动开赛共用） =================
 // 返回 { ok } 或 { ok:false, code, msg }，由调用方决定是回 error 还是只记日志。
 
-function checkRoomLoadingComplete(room) {
-  if (!room || room.state !== "loading" || !room.sim) return;
-  const racers = room.racers();
-  const allLoaded = racers.every(m => {
-    return (room.loadProgress.get(m.session.id) || 0) >= 100;
-  });
-  const timeout = room.loadingStartedAt && (Date.now() - room.loadingStartedAt > 30000);
-  if (allLoaded || timeout) {
-    if (timeout && !allLoaded) {
-      console.warn("[gateway] 房间 " + room.id + " 加载超时，强制开始倒计时发车");
-    }
-    room.state = "countdown";
-    room.sim.race.state = "countdown";
-    // 广播进入倒计时，并同步大厅房间状态
-    broadcastRoom(room, "race_countdown", {
-      countdown: room.sim.race.countdown,
-      countdownTotal: room.sim.race.countdownTotal,
-    });
-    broadcastLobby();
+// 仅在名单或进度变化时检查。退赛者可能还留在房间，必须以本局在赛车手为准。
+function updateRoomLoading(room) {
+  const sim = room.sim;
+  if (room.state !== "loading" || !sim) return;
+  const players = [];
+  for (const g of sim.ghosts.values()) {
+    const member = room.members.get(g.sid);
+    if (!member || member.spectating || g.gone || g.forfeited) continue;
+    players.push({ id: g.sid, nickname: g.nickname, carId: g.carId, progress: room.loadProgress.get(g.sid) || 0 });
   }
+  if (!players.length) {
+    sim.ended = true;
+    checkRaceEnd(room);
+    return;
+  }
+  broadcastRoom(room, "load_progress", { raceId: sim.raceId, players });
+  if (!players.every(p => p.progress === 100)) return;
+
+  // 不按加载耗时强制开跑。最后一名车手就绪时才确定全房间共用的灭灯时刻。
+  room.state = sim.race.state = "countdown";
+  sim.goWallMs = performance.now() + sim.race.countdown * 1000;
+  broadcastRoom(room, "race_countdown", {
+    raceId: sim.raceId, countdown: sim.race.countdown, countdownTotal: sim.race.countdownTotal,
+  });
+  broadcastLobby();
+}
+
+function afterRetirement(room) {
+  if (room.state === "loading") updateRoomLoading(room);
+  else checkRaceEnd(room);
 }
 
 function startRaceCore(room, lapsOpt) {
@@ -211,11 +221,11 @@ function startRaceCore(room, lapsOpt) {
     room.state = "loading";
     room.loadProgress.clear();
     for (const h of humans) room.loadProgress.set(h.sid, 0);
-    room.loadingStartedAt = Date.now();
     room.autoStartAt = 0;          // 已经开了：自动开赛倒计时作废
     ensureSimLoop();
     // 参赛名单顺序 = 客户端发车格顺序（人类在前、AI 补位在后）
     broadcastRoom(room, "race_start", raceStartPayload(room, false));
+    updateRoomLoading(room);
     broadcastLobby();   // 房间状态变为比赛中 → 大厅列表即时刷新
     return { ok: true };
   } catch (e) {
@@ -404,8 +414,7 @@ function simLoop() {
       const sim = room.sim;
       if (!sim || sim.destroyed) continue;
       try {
-        if (room.state === "loading") checkRoomLoadingComplete(room);
-sim.tick(SIM_DT, now);
+        sim.tick(SIM_DT, now);
         // 房间状态跟随模拟器（倒计时结束 → racing），离开房间判定/大厅展示都依赖它
         if (sim.race.state === "racing" && room.state !== "racing") { room.state = "racing"; broadcastLobby(); }
         // 不足 2 名真人的比赛：真人全部冲线后，剩下的 AI 直接无渲染快进到终局，
@@ -519,7 +528,7 @@ function onClosed(session) {
             nickname: session.player?.nickname || "Player",
           });
         }
-        checkRaceEnd(room);
+        afterRetirement(room);
       }
     }
   }
@@ -705,7 +714,7 @@ function route(session, msg) {
                 nickname: session.player?.nickname || "Player",
               });
             }
-            checkRaceEnd(room);
+            afterRetirement(room);
           }
           room.setSpectating(session.id, true);
           broadcastRoom(room, "room_update", { room: room.view() });
@@ -747,7 +756,7 @@ function route(session, msg) {
             nickname: session.player?.nickname || "Player",
           });
         }
-        checkRaceEnd(room);
+        afterRetirement(room);
       }
       // 认输后回到房间不自动准备：是否参加下一局由玩家自己决定
       const member = room.members.get(session.id);
@@ -776,7 +785,7 @@ function route(session, msg) {
               nickname: session.player?.nickname || "Player",
             });
           }
-          checkRaceEnd(room);
+          afterRetirement(room);
         }
         const res = leaveRoom(session, room.id);
         send(ws, { t: "room_leave_ok" });
@@ -860,19 +869,15 @@ function route(session, msg) {
     
     case "load_progress": {
       const room = findRoomOf(session.id);
-      if (!room || room.state !== "loading") break;
+      if (!room?.sim || room.state !== "loading") break;
+      if (msg.raceId != null && msg.raceId !== room.sim.raceId) break;
       const member = room.members.get(session.id);
-      if (!member || member.spectating) break;
-      const progress = Math.max(0, Math.min(100, Math.round(Number(msg.progress) || 0)));
+      const ghost = room.sim.ghosts.get(session.id);
+      if (!member || member.spectating || !ghost || ghost.gone || ghost.forfeited) break;
+      const progress = Number(msg.progress);
+      if (!Number.isInteger(progress) || progress > 100 || progress <= (room.loadProgress.get(session.id) || 0)) break;
       room.loadProgress.set(session.id, progress);
-      const list = room.racers().map(m => ({
-        id: m.session.id,
-        nickname: m.session.player?.nickname || "车手",
-        carId: m.carId,
-        progress: room.loadProgress.get(m.session.id) || 0,
-      }));
-      broadcastRoom(room, "load_progress", { players: list });
-      checkRoomLoadingComplete(room);
+      updateRoomLoading(room);
       break;
     }
 

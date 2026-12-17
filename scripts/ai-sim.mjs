@@ -1,4 +1,5 @@
 import { setRaceLaps } from "../src/config.js";
+import { updateSlipstreams } from "../src/car/slipstream.js";
 import { createCar, stepCar, resolveCarCollisions, nearestIndex, finishedCarInput } from "../src/car/physics.js";
 import { AI_CONFIGS, buildGridSlots, applyCarConfig, createAIInput, driveAI } from "../src/game/ai.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../src/game/race.js";
@@ -90,6 +91,7 @@ function runGrandPrix(trackObj, laps, verbose = true) {
     totalFrames++;
 
     const liveCars = cars.filter(c => !c.finished);   // 完赛车幽灵化
+    updateSlipstreams(liveCars, dt);
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];

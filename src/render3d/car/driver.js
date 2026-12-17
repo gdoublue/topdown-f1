@@ -1,64 +1,15 @@
 import * as THREE from "three";
-import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { M, PHYS, effectiveLaps } from "../../config.js";
 import { currentTrack } from "../../track/geometry.js";
 import { brakeLoad } from "../../car/handling.js";
 import { formulaGear } from "../../game/formulaEngine.js";
-import { mergeBucket } from "./shared.js";
+import { BUTTONS, LED_COUNT } from "./steeringWheel.js";
 
-// 局部坐标，转轴为 +X，正对车手的背面法线为 -X。手掌与拇指握在侧柄上。
-export function createSteeringWheelGeometry() {
-  const frame = [
-    new RoundedBoxGeometry(0.034, 0.156, 0.235, 3, 0.015),
-    new THREE.CylinderGeometry(0.023, 0.019, 0.215, 12).rotateZ(Math.PI / 2).translate(0.11, 0, 0),
-  ];
-  const gloves = [], trim = [];
-  for (const s of [-1, 1]) {
-    frame.push(new RoundedBoxGeometry(0.032, 0.15, 0.038, 2, 0.015).translate(0, 0, s * 0.14));
-    for (const y of [-0.059, 0.059]) {
-      frame.push(new RoundedBoxGeometry(0.03, 0.034, 0.068, 2, 0.01).translate(0, y, s * 0.119));
-    }
-    gloves.push(
-      new RoundedBoxGeometry(0.077, 0.106, 0.092, 3, 0.034).translate(-0.014, 0, s * 0.151),
-      new THREE.SphereGeometry(1, 16, 10).scale(0.021, 0.018, 0.041)
-        .rotateX(-s * 0.26).translate(-0.038, 0.008, s * 0.128),
-      new RoundedBoxGeometry(0.14, 0.093, 0.074, 3, 0.035)
-        .rotateZ(0.76).translate(-0.066, -0.06, s * 0.155),
-    );
-    trim.push(
-      new RoundedBoxGeometry(0.064, 0.082, 0.046, 3, 0.022).translate(-0.022, 0.003, s * 0.16),
-      // 拇指侧的缝线沿椭球截面弯曲，两端埋入手套。
-      new THREE.SphereGeometry(1, 16, 10, Math.PI * 1.65, Math.PI * 0.7, 1.49, 0.16)
-        .scale(0.0217, 0.0186, 0.042).rotateX(-s * 0.26).translate(-0.038, 0.008, s * 0.128),
-      new THREE.CylinderGeometry(0.039, 0.039, 0.021, 20)
-        .rotateZ(-Math.PI / 2).scale(1, 1.22, 1).rotateZ(0.76).translate(-0.077, -0.069, s * 0.155),
-    );
-  }
-  return {
-    frame: mergeBucket(frame), gloves: mergeBucket(gloves), trim: mergeBucket(trim),
-    face: new THREE.PlaneGeometry(0.224, 0.14).rotateY(-Math.PI / 2).translate(-0.0175, 0.002, 0),
-  };
-}
-
-// 全场仅当前车手可见一块屏。固定面板烘焙一次，仅在读数变化时上传贴图。
-function panel() {
+function panel(w, h) {
   const cv = document.createElement("canvas");
-  cv.width = 512;
-  cv.height = 320;
+  cv.width = w;
+  cv.height = h;
   return cv;
-}
-const base = panel(), display = panel();
-const ctx = display.getContext("2d");
-export const driverDisplay = new THREE.CanvasTexture(display);
-driverDisplay.colorSpace = THREE.SRGBColorSpace;
-driverDisplay.generateMipmaps = false;
-driverDisplay.minFilter = THREE.LinearFilter;
-
-function dot(c, x, y, r, color) {
-  c.fillStyle = color;
-  c.beginPath();
-  c.arc(x, y, r, 0, Math.PI * 2);
-  c.fill();
 }
 
 function text(c, value, x, y, px, color = "#f6faff") {
@@ -68,55 +19,78 @@ function text(c, value, x, y, px, color = "#f6faff") {
   c.fillText(value, x, y);
 }
 
+// 键帽丝印和选择器刻度是固定的，随实体按键一起受光。
+function controlPrint() {
+  const cv = panel(512, 128);
+  const c = cv.getContext("2d");
+  c.fillStyle = "#ffffff";
+  c.fillRect(0, 0, cv.width, cv.height);
+  BUTTONS.forEach(([, , , label], i) => {
+    const size = label.length === 1 ? 39 : label.length === 2 ? 27 : 22;
+    text(c, label, 32 + i * 64, 32 + size * 0.35, size, "#080a0c");
+  });
+  c.fillStyle = "#15181d";
+  c.fillRect(384, 0, 128, 128);
+  c.translate(448, 64);
+  for (let i = 0; i < 12; i++) {
+    text(c, i || 12, 0, -43, 14);
+    c.rotate(Math.PI / 12);
+    c.fillStyle = "#a4a8ae";
+    c.fillRect(-1.5, -58, 3, 8);
+    c.rotate(Math.PI / 12);
+  }
+  const texture = new THREE.CanvasTexture(cv);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+export const controlPrintMap = controlPrint();
+
+// 全场仅当前车手可见一块屏。固定面板烘焙一次，仅在读数变化时上传贴图。
+const base = panel(512, 288), display = panel(512, 288);
+const litStrip = panel(512, 32);
+const ctx = display.getContext("2d");
+export const driverDisplay = new THREE.CanvasTexture(display);
+driverDisplay.colorSpace = THREE.SRGBColorSpace;
+driverDisplay.generateMipmaps = false;
+driverDisplay.minFilter = THREE.LinearFilter;
+
 function paintPanel() {
   const c = base.getContext("2d");
-  c.fillStyle = "#111419";
-  c.fillRect(0, 0, 512, 320);
-  c.fillStyle = "#1c1f23";
-  for (let y = 0; y < 320; y += 4) {
-    for (let x = y % 8; x < 512; x += 8) c.fillRect(x, y, 4, 4);
+  const glass = c.createLinearGradient(0, 32, 0, 288);
+  glass.addColorStop(0, "#18232c");
+  glass.addColorStop(0.46, "#080e13");
+  glass.addColorStop(1, "#050a0e");
+  c.fillStyle = glass;
+  c.fillRect(0, 0, 512, 288);
+  c.fillStyle = "#202d37";
+  c.fillRect(179, 32, 154, 256);
+  c.fillStyle = "#455561";
+  c.fillRect(179, 32, 2, 256);
+  c.fillRect(331, 32, 2, 256);
+  text(c, "KM/H", 90, 81, 25, "#abd6e9");
+  text(c, "LAP", 422, 81, 25, "#abd6e9");
+  text(c, "GEAR", 256, 262, 24, "#abd6e9");
+  text(c, "BRK", 90, 262, 22, "#ff8a79");
+  text(c, "THR", 422, 262, 22, "#64e7a7");
+  c.fillStyle = "#293740";
+  c.fillRect(19, 200, 142, 25);
+  c.fillRect(351, 200, 142, 25);
+  // 熄灭和点亮的透镜各烘焙一次，转速变化时只拷贝对应长度的亮灯条。
+  paintLights(c, false);
+  paintLights(litStrip.getContext("2d"), true);
+}
+
+function paintLights(c, lit) {
+  for (let i = 0; i < LED_COUNT; i++) {
+    const x = 32 + i * 32;
+    const color = i < 5 ? "#29f59b" : i < 10 ? "#ff3128" : "#4dbaff";
+    const lens = c.createRadialGradient(x - 2, 13, 2, x, 16, 15);
+    lens.addColorStop(0, lit ? "#fffefa" : "#627079");
+    lens.addColorStop(0.52, lit ? color : "#283038");
+    lens.addColorStop(1, lit ? color : "#0a0d11");
+    c.fillStyle = lens;
+    c.fillRect(x - 15, 1, 30, 30);
   }
-  for (const x of [32, 480]) {
-    for (const y of [22, 296]) {
-      dot(c, x, y, 9, "#050609");
-      dot(c, x, y, 7, "#898f94");
-      dot(c, x, y, 4, "#15181c");
-    }
-  }
-  for (const [x, y, color, label] of [
-    [36, 64, "#d53023", "N"], [476, 64, "#5ac36b", "P"],
-    [36, 225, "#327cd6", "R"], [476, 225, "#f6c92d", "+"],
-  ]) {
-    dot(c, x, y, 23, "#525861");
-    dot(c, x, y, 21, "#08090a");
-    dot(c, x, y, 17, color);
-    text(c, label, x, y + 7, 20, "#101015");
-  }
-  for (const [x, color] of [[125, "#ffcb36"], [256, "#e4433a"], [387, "#4caff7"]]) {
-    dot(c, x, 284, 34, "#040508");
-    for (let i = 0; i < 16; i++) {
-      const a = i * Math.PI / 8;
-      dot(c, x + 29 * Math.cos(a), 284 + 29 * Math.sin(a), 2, "#cdd3da");
-    }
-    dot(c, x, 284, 24, color);
-    dot(c, x, 284, 19, "#24262b");
-    c.fillStyle = "#f8f7f2";
-    c.fillRect(x - 3, 263, 6, 14);
-  }
-  c.fillStyle = "#363e45";
-  c.fillRect(65, 43, 382, 199);
-  c.fillStyle = "#070c11";
-  c.fillRect(68, 46, 376, 193);
-  c.fillStyle = "#18232b";
-  c.fillRect(197, 53, 118, 179);
-  text(c, "KM/H", 132, 88, 22, "#a9d5ea");
-  text(c, "LAP", 380, 88, 22, "#a9d5ea");
-  text(c, "GEAR", 256, 218, 19, "#a9d5ea");
-  text(c, "BRK", 131, 224, 17, "#fa8579");
-  text(c, "THR", 380, 224, 17, "#66edac");
-  c.fillStyle = "#263039";
-  c.fillRect(79, 180, 105, 19);
-  c.fillRect(328, 180, 105, 19);
 }
 
 let activeCar, previousGear = 1, lastReadout;
@@ -130,26 +104,25 @@ export function updateDriverDisplay(car) {
   const kmh = Math.round(speed / M * 3.6);
   const gearLabel = car.speed < -0.1 ? "R" : gear;
   const lap = Math.min(car.lap || 1, effectiveLaps(currentTrack?.laps));
-  const leds = THREE.MathUtils.clamp(Math.round((inGearRpm - 0.68) * 48), 0, 15);
-  const brake = Math.round(105 * brakeLoad(car));
-  const gas = Math.round(105 * (car.isRemote ? Number(!!car.inUp) : car.throttlePress || 0));
+  const leds = THREE.MathUtils.clamp(Math.round((inGearRpm - 0.68) * 48), 0, LED_COUNT);
+  const brake = Math.round(142 * brakeLoad(car));
+  const gas = Math.round(142 * (car.isRemote ? Number(!!car.inUp) : car.throttlePress || 0));
   const readout = [kmh, gearLabel, lap, leds, brake, gas].join("/");
   if (readout === lastReadout) return;
   lastReadout = readout;
   ctx.drawImage(base, 0, 0);
-  text(ctx, kmh, 131, 152, 55);
-  text(ctx, gearLabel, 256, 175, 136);
-  text(ctx, lap, 380, 152, 55);
+  text(ctx, kmh, 90, 170, 75);
+  text(ctx, gearLabel, 256, 213, 188);
+  text(ctx, lap, 422, 170, 75);
   ctx.fillStyle = "#ff493a";
-  ctx.fillRect(79, 180, brake, 19);
+  ctx.fillRect(19, 200, brake, 25);
   ctx.fillStyle = "#23f584";
-  ctx.fillRect(328, 180, gas, 19);
-  for (let i = 0; i < 15; i++) {
-    const x = 256 + (i - 7) * 24;
-    const color = i < 5 ? "#29f59b" : i < 10 ? "#ff3128" : "#4dbaff";
-    dot(ctx, x, 21, 10, "#030509");
-    dot(ctx, x, 21, 8, i < leds ? color : "#353a3e");
-    if (i < leds) dot(ctx, x, 20, 4, "#fffceb");
+  ctx.fillRect(351, 200, gas, 25);
+  ctx.fillStyle = "#050a0e";
+  for (let i = 1; i < 10; i++) {
+    ctx.fillRect(19 + 14.2 * i, 200, 2, 25);
+    ctx.fillRect(351 + 14.2 * i, 200, 2, 25);
   }
+  if (leds) ctx.drawImage(litStrip, 16, 0, 32 * leds, 32, 16, 0, 32 * leds, 32);
   driverDisplay.needsUpdate = true;
 }

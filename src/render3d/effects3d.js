@@ -637,16 +637,23 @@ function updateContacts(dt) {
 }
 
 export function initEffects3D(scene) {
+  // 第一条起步胎印出现前准备好实际的顶点布局和缓冲，预编译时也使用这份几何。
+  buffer ??= allocateSkidBuffer(4096 * STRIDE);
+  skidMesh.geometry.setDrawRange(0, 0);
   scene.add(skidMesh);
   scene.add(dustPoints);
   scene.add(sparkMesh);
   scene.add(debris);
 }
 
-export function updateEffects3D(cars, dt) {
+export function updateEffects3D(cars, dt, warmup = false) {
   updateContacts(dt);
   stepAndEmitCarEffects(cars, dt);
   updateSkids();
+  if (warmup && !skidMesh.visible) {
+    skidMesh.geometry.setDrawRange(0, 0);
+    skidMesh.visible = true;
+  }
   updateDust();
   updateSparks(dt);
 }

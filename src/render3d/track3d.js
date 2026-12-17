@@ -14,15 +14,22 @@ import {
 } from "./track/shared.js";
 import {
   prepareGroundSampler, buildGround, buildAsphalt, buildEdgeLines, buildKerbs,
-  buildStartLine, buildTrees, buildGrandstands, buildGantry, buildPit,
+  buildStartLine, buildTrees, buildGrandstands, buildGantry, buildPit, gantryLampMats,
   buildBoards, buildBridgePiers, buildClouds, buildGuardrails,
 } from "./track/props.js";
 import { ProceduralSkySystem } from "./sky.js";
+import { createSurfaceCuller } from "./track/surfaceTiles.js";
 
 export { setGantryLights } from "./track/props.js";
 import TRACK_SCENE_MODULES from "./track/tracks/index.js";
 
 export const SKY_HORIZON = 0xbcdcee;
+
+export function prepareGantry(renderer) {
+  // 五组光晕共用一张纹理，不必提前点亮红灯。
+  const glow = gantryLampMats[0]?.userData.halo.map;
+  if (glow) renderer.initTexture(glow);
+}
 
 export function setMaxAnisotropy(v) {
   _setMaxAnisotropy(v);
@@ -107,7 +114,8 @@ export function buildTrackScene(scene) {
   trackGroup.add(asphalt);
   trackGroup.add(buildEdgeLines());
   trackGroup.add(buildBridgePiers());
-  trackGroup.add(buildKerbs());
+  const kerbs = buildKerbs();
+  trackGroup.add(kerbs);
   trackGroup.add(buildStartLine());
   if (!opts.customGrandstands) trackGroup.add(buildGrandstands());
   trackGroup.add(buildGantry());
@@ -148,9 +156,12 @@ export function buildTrackScene(scene) {
       console.error("[track3d] decorate 钩子异常 (" + currentTrackId + ")", e);
     }
   }
+  // 赛道在换场时重建。发车灯和看台 LOD 只改变材质或可见性，位置固定。
+  trackGroup.updateMatrixWorld(true);
+  trackGroup.matrixWorldAutoUpdate = false;
+  scene.onBeforeRender = createSurfaceCuller([ground.children[0], asphalt, kerbs]);
   for (const object of trackGroup.children) {
     if (!object.userData.overhead) continue;
-    object.updateWorldMatrix(true, false);
     overhead.push({ object, bounds: object.userData.overhead.clone().applyMatrix4(object.matrixWorld) });
   }
   return trackGroup;

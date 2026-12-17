@@ -54,11 +54,22 @@ export function updateSingleProgress(ratio, desc = "") {
 export function showMultiLoading(title = "正在加载赛车模型与同步车手…", sub = "等待所有车手加载完毕后发车") {
   ensureElements();
   if (!overlayEl) return;
+  document.getElementById("retryLoadingBtn").hidden = true;
+  document.getElementById("multiLoadingHead").textContent = "正在同步参赛车手…";
+  multiListEl.replaceChildren();
   overlayEl.classList.remove("hidden");
   if (titleEl) titleEl.textContent = title;
   if (subEl) subEl.textContent = sub;
   if (singleWrapEl) singleWrapEl.classList.add("hidden");
   if (multiWrapEl) multiWrapEl.classList.remove("hidden");
+}
+
+export function showLoadError(retry) {
+  titleEl.textContent = "加载未完成";
+  subEl.textContent = "可重新加载，或退出本局让其他车手继续。";
+  const button = document.getElementById("retryLoadingBtn");
+  button.hidden = false;
+  button.onclick = retry;
 }
 
 /**
@@ -70,6 +81,8 @@ export function updateMultiProgress(players, mySessionId) {
   ensureElements();
   if (!multiListEl) return;
   if (!Array.isArray(players) || !players.length) return;
+  const ready = players.filter(p => p.progress === 100).length;
+  document.getElementById("multiLoadingHead").textContent = "已就绪 " + ready + " / " + players.length;
 
   multiListEl.innerHTML = players.map(p => {
     const isMe = p.id === mySessionId;
@@ -99,7 +112,9 @@ export function updateMultiProgress(players, mySessionId) {
  */
 export function hideRaceLoading() {
   ensureElements();
-  if (overlayEl) overlayEl.classList.add("hidden");
+  if (!overlayEl || overlayEl.classList.contains("hidden")) return;
+  overlayEl.classList.add("hidden");
+  document.getElementById("retryLoadingBtn").onclick = null;
 }
 
 function escapeHtml(str) {

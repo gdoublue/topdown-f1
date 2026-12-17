@@ -7,7 +7,10 @@
 //   - 服务器：比赛时钟（倒计时/开赛/结束）、状态广播、成绩收集与排名
 //   - 车辆间不发生实体碰撞（幽灵竞速）——在线竞速没有必须实时对撞的交互
 import { randomUUID } from "node:crypto";
-import { activateContext, createTrackContext } from "../../src/track/geometry.js";
+import { activateContext, createTrackContext, pts, pitLane } from "../../src/track/geometry.js";
+import { surfaceAt } from "../../src/track/surface.js";
+import { pitAt } from "../../src/track/pitLane.js";
+import { updateSlipstreams } from "../../src/car/slipstream.js";
 import { createCar, stepCar, nearestIndex, finishedCarInput, resolveCarCollisions, getCarDistance } from "../../src/car/physics.js";
 import { applyCarConfig, createAIInput, driveAI, AI_CONFIGS, isHeavyModelCar } from "../../src/game/ai.js";
 import { createRaceState, initCarRaceState, updateCarLap, lightsFor } from "../../src/game/race.js";
@@ -51,7 +54,7 @@ export class RaceSim {
       ? (this.humans[0]?.carId || AI_CONFIGS[0].id)
       : null;
     // 大车模（小米 / 仰望，各 ~5MB）按需上场：只有房里有人选了这台车，才排进 AI 补位。
-    // 否则服务端把车塞进名单 → 所有客户端都要下完才能过加载闸门（见 gateway.checkRoomLoadingComplete）。
+    // 否则所有客户端都要下载大车模，拖慢全房间的发车准备。
     const humanCarIds = new Set(this.humans.map(h => h.carId));
     const aiPool = AI_CONFIGS.filter(c => !isHeavyModelCar(c) || humanCarIds.has(c.id));
     let gridPos = this.humans.length;   // 人类占前排发车位，AI 排后
@@ -177,8 +180,12 @@ export class RaceSim {
     c.inBrake = Math.max(0, Math.min(2, Number(s.b) | 0));
     c.inUp = !!s.u;
     c.inSteer = Math.max(-1, Math.min(1, Number(s.s) || 0));
+    // 上报可能夹在其他房间的 tick 之间。车位、路面和维修区必须按本房赛道判定。
+    if (pts !== this.trackCtx.pts) activateContext(this.trackCtx);
     const near = nearestIndex(c.x, c.y, c.nearIdx >= 0 ? c.nearIdx : -1);
     c.nearIdx = near.i; c.trackS = near.s;   // AI 避让感知需要
+    c.surf = surfaceAt(near, c.x, c.y);
+    c.pit = pitAt(pitLane, c.x, c.y);
     g.lastAt = now;
     // 采样时刻由发送端给出（毫秒，客户端自己的单调时钟）：
     // 服务端原样中继，不用"收到时刻"或"快照 tick"给样本打时间戳，
@@ -294,7 +301,12 @@ export class RaceSim {
     const carList = this._carList;
     carList.length = 0;
     for (const e of this.aiEntries) if (!e.car.finished) carList.push(e.car);
-    for (const g of this.ghosts.values()) if (!g.car.finished) carList.push(g.car);
+    for (const g of this.ghosts.values()) {
+      if (g.car.finished) continue;
+      g.car.netAge = now - g.lastAt;
+      carList.push(g.car);
+    }
+    if (this.aiEntries.length) updateSlipstreams(carList, dt);
 
     for (const e of this.aiEntries) {
       // 完赛车也必须继续跑 AI 决策：finishedCarInput 只接管"纵向"（收油到巡航速度），
@@ -394,12 +406,13 @@ export class RaceSim {
       // 发车时刻：用【同一个包里的 wall】把 goWall 换算到 sim 时间轴再下发。
       // 客户端反向换算 goWall = wall + (goAt - ts) 是恒等式，所以无论 tick 相位如何，
       // 各端算出的发车时刻都精确一致（goAt 本身只是载体，不参与任何计时）。
-      goAt: Math.round((ts + ((this.goWallMs || (wall + Math.max(0, this.race.countdown) * 1000)) - (Number(wall) || 0))) * 100) / 100,
+      goAt: this.race.state === "loading" ? 0
+        : Math.round((ts + ((this.goWallMs || (wall + Math.max(0, this.race.countdown) * 1000)) - (Number(wall) || 0))) * 100) / 100,
       state: this.race.state,
       // 发车灯（真实 F1：五组红灯逐组亮 → 随机等待 → 灯灭发车）。
       // countdown 改成浮点：客户端要靠它算"还剩多少"做灯架动画，整数秒会一格一格跳；
       // lights 直接给灯组数，客户端不用再自己推时间轴（同一套规则见 src/game/race.js）。
-      countdown: Math.max(0, Math.round((this.race.countdown || 0) * 100) / 100),
+      countdown: this.race.state === "loading" ? 0 : Math.max(0, Math.round((this.race.countdown || 0) * 100) / 100),
       lights: this.race.state === "countdown"
         ? lightsFor(this.race.countdown, this.race.countdownTotal)
         : 0,

@@ -11,7 +11,7 @@ const MAX_LINES = 16;     // 聊天记录保留最近 16 条
 
 let root = null, logEl = null, inputEl = null, scopeSel = null, scopeTagEl = null;
 let scopePillsEl = null, miniBarEl = null, miniScopeEl = null, miniPreviewEl = null, unreadEl = null;
-let toggleEl = null, sendBtn = null;
+let toggleEl = null, sendBtn = null, lobbyChatBtn = null;
 let inRoom = false;
 let bound = false;
 let wantVisible = false;      // 主流程是否处于在线流程（真正显示还要 conn 已连上）
@@ -68,6 +68,7 @@ function syncToggleLabel() {
 function setCollapsed(collapsed) {
   if (!root) return;
   root.classList.toggle("collapsed", !!collapsed);
+  lobbyChatBtn?.setAttribute("aria-expanded", String(!collapsed));
   if (!collapsed) {
     unreadCount = 0;
     syncUnreadUi();
@@ -83,6 +84,11 @@ function syncUnreadUi() {
   if (!unreadEl) return;
   unreadEl.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
   unreadEl.classList.toggle("hidden", unreadCount <= 0);
+  const badge = lobbyChatBtn?.querySelector("b");
+  if (badge) {
+    badge.textContent = unreadEl.textContent;
+    badge.hidden = !unreadCount;
+  }
 }
 
 function syncMiniPreview() {
@@ -111,8 +117,9 @@ function syncVisible() {
   const show = wantVisible && conn.isOpen();
   const wasHidden = root.classList.contains("hidden");
   root.classList.toggle("hidden", !show);
-  // 手机端首次展示聊天面板时，默认保持收起为轻量单行胶囊，避免盖住大厅/房间操作区
-  if (show && wasHidden && isMobileChatViewport()) {
+  lobbyChatBtn?.classList.toggle("hidden", !show);
+  // 在房间内从顶栏展开聊天，避免左下角的窗口盖住赛车和操作区。
+  if (show && wasHidden && (isMobileChatViewport() || $("startModal")?.classList.contains("open"))) {
     setCollapsed(true);
   } else {
     syncToggleLabel();
@@ -268,6 +275,7 @@ export function initChatPanel() {
   miniPreviewEl = $("chatMiniPreview");
   unreadEl = $("chatUnreadBadge");
   toggleEl = $("chatToggle");
+  lobbyChatBtn = $("lobbyChatBtn");
   sendBtn = $("chatSend");
 
   // 初始若为手机视口，直接设为收起胶囊态
@@ -297,11 +305,13 @@ export function initChatPanel() {
     e.stopPropagation();
     setCollapsed(!root.classList.contains("collapsed"));
   });
+  lobbyChatBtn?.addEventListener("click", () => setCollapsed(!root.classList.contains("collapsed")));
 
   // 手机端：聊天抽屉展开时点击面板外部任意区域，自动收起回单行胶囊，绝不阻碍点房间按钮或开车
   document.addEventListener("pointerdown", (e) => {
     if (!root || root.classList.contains("hidden") || root.classList.contains("collapsed")) return;
-    if (!isMobileChatViewport()) return;
+    if (lobbyChatBtn?.contains(e.target)) return;
+    if (!isMobileChatViewport() && !$("startModal")?.classList.contains("open")) return;
     if (!root.contains(e.target)) {
       setCollapsed(true);
     }

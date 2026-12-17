@@ -3,11 +3,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { resetCamera, updateCamera, setZoomScale } from "../src/game/camera.js";
+import { updateRoadProfile } from "../src/car/physics.js";
+import * as track from "../src/track/geometry.js";
+import { prepareGroundSampler, sampleGroundMeshY } from "../src/render3d/track/props.js";
 import {
   CAMERA_MODES, init3DCamera, update3DCamera, setCameraModeById, cycleCameraMode,
   getCamera3DId, getFirstPersonBlend, setLookRight, setLookLeft, resetLookDirection,
 } from "../src/render3d/camera3d.js";
 import { aimMirror, mirrorMounts, createRearMirrors } from "../src/render3d/mirrors.js";
+import { F1_EYE, HALO_FRONT, HALO_REAR, haloSections } from "../src/render3d/car/formulaCockpit.js";
 
 const dt = 1 / 60;
 
@@ -114,6 +118,42 @@ test("五机位顺序与 VIEW 一致，第一人称与四个车外机位往返�
   }
 });
 
+test("斯帕整圈的近景与车手视角跟随修整后的路面，不被原始山坡抬高", t => {
+  const previous = track.currentTrackId;
+  t.after(() => {
+    track.switchTrack(previous);
+    prepareGroundSampler();
+    setZoomScale(1);
+  });
+  track.switchTrack("spa");
+  prepareGroundSampler();
+  const { height, dist } = CAMERA_MODES.find(mode => mode.id === "close");
+  const eye = new THREE.Vector3(), body = new THREE.Group();
+  for (const [mode, zoom, back] of [["close", 1, dist], ["close", 0.4, dist * 1.25], ["first", 1, 0]]) {
+    const { camera, car } = drive(mode);
+    setZoomScale(zoom);
+    for (let i = 0; i < track.N; i++) {
+      const tangent = track.tan[i];
+      Object.assign(car, track.pts[i], {
+        angle: Math.atan2(tangent.y, tangent.x), trackS: track.cumDist[i],
+      });
+      updateRoadProfile(car);
+      body.position.set(car.x, car.roadY, car.y);
+      body.rotation.set(-Math.atan(car.roadRoll), -car.angle, Math.atan(car.roadPitch), "YXZ");
+      update3DCamera(car, dt, dt, body);
+      const pos = camera.position;
+      const label = mode + " @" + car.trackS.toFixed(1) + "m";
+      if (mode === "first") {
+        eye.set(...F1_EYE).applyMatrix4(body.matrixWorld);
+        assert.ok(pos.distanceTo(eye) < 1e-5, label);
+      } else {
+        assert.ok(Math.abs(pos.y - (car.roadY + height - back * car.roadPitch)) < 1e-5, label);
+        assert.ok(pos.y >= sampleGroundMeshY(pos.x, pos.z) + 1.2 - 1e-5, label);
+      }
+    }
+  }
+});
+
 test("横坡上眼点锁在悬挂车身，左右侧看只转头，松开回正不滞后", () => {
   const { car, camera } = drive("first");
   const root = new THREE.Group(), body = new THREE.Group();
@@ -132,7 +172,7 @@ test("横坡上眼点锁在悬挂车身，左右侧看只转头，松开回正�
     update3DCamera(car, dt, dt, body);
     const inverse = body.matrixWorld.clone().invert();
     eye.copy(camera.position).applyMatrix4(inverse);
-    assert.ok(eye.distanceTo(new THREE.Vector3(0.36, 0.812, 0)) < 1e-5);
+    assert.ok(eye.distanceTo(new THREE.Vector3(...F1_EYE)) < 1e-5);
     camera.getWorldDirection(forward).transformDirection(inverse);
     if (i === 59) assert.ok(forward.z < -0.96);
     if (i === 119) assert.ok(forward.z > 0.96);
@@ -140,11 +180,28 @@ test("横坡上眼点锁在悬挂车身，左右侧看只转头，松开回正�
   assert.ok(forward.x > 0.99 && Math.abs(forward.z) < 1e-5);
 });
 
+test("Halo 后安装面高出前销轴 35 mm，驾驶位保留完整 Y 形支柱和前方视野", () => {
+  const { camera, car } = drive("first");
+  const { arch, stay } = haloSections();
+  assert.ok(Math.abs(HALO_REAR[1] - HALO_FRONT[1] - 0.035) < 1e-6);
+  const bounds = new THREE.Box3().setFromPoints(arch.flat().map(p => new THREE.Vector3(...p)));
+  assert.ok(bounds.max.y < 0.95 && bounds.max.y > 0.89);
+  assert.ok(bounds.max.z - bounds.min.z < 0.59);
+  const project = ([x, y, z]) => new THREE.Vector3(car.x + x, car.roadY + y, car.y + z).project(camera);
+  // 16:9 默认视野下，上环前缘在画面上方 1/6 内，地平线附近支柱宽度小于画面 2.2%。
+  const crown = arch[arch.length >> 1].map(project);
+  const low = Math.min(...crown.map(p => p.y));
+  assert.ok(low > 2 / 3 && low < 1);
+  const center = stay.filter(r => Math.abs(r[0][1] - F1_EYE[1]) < 0.04).flat().map(project);
+  const halfWidth = Math.max(...center.map(p => Math.abs(p.x)));
+  assert.ok(halfWidth > 0.01 && halfWidth < 0.022);
+});
+
 test("后视镜按眼点反射到同侧后方，车头偏航和横坡不改变相对视野", () => {
   const body = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.15, 2.6, 0.04, "YXZ"));
   body.setPosition(305, 40, 619);
   const camera = new THREE.PerspectiveCamera();
-  const eye = new THREE.Vector3(0.36, 0.812, 0).applyMatrix4(body);
+  const eye = new THREE.Vector3(...F1_EYE).applyMatrix4(body);
   for (const { side, pose } of mirrorMounts) {
     aimMirror(camera, body.clone().multiply(pose), eye);
     const axis = camera.getWorldDirection(new THREE.Vector3()).transformDirection(body.clone().invert());
@@ -152,14 +209,19 @@ test("后视镜按眼点反射到同侧后方，车头偏航和横坡不改变�
   }
 });
 
-test("双镜只给当前焦点车生成画面，切车后解绑，渲染失败也会恢复主画面和阴影状态", () => {
+test("双镜首次分帧刷新，保留焦点车点光源，切车或渲染异常时还原可见性和阴影", () => {
   const { camera } = drive("first");
   const scene = new THREE.Scene();
   const cars = [new THREE.Group(), new THREE.Group()];
   for (const car of cars) {
     car.userData.chassis = new THREE.Group();
     car.add(car.userData.chassis);
-    car.position.copy(camera.position).sub(new THREE.Vector3(0.36, 0.812, 0));
+    const body = new THREE.Mesh();
+    const lamp = new THREE.PointLight();
+    const hidden = new THREE.Mesh();
+    hidden.visible = false;
+    car.userData.chassis.add(body, lamp, hidden);
+    car.position.copy(camera.position).sub(new THREE.Vector3(...F1_EYE));
     scene.add(car);
   }
   const mirrors = createRearMirrors();
@@ -167,6 +229,7 @@ test("双镜只给当前焦点车生成画面，切车后解绑，渲染失败�
   const scissor = new THREE.Vector4(10, 5, 640, 360);
   let crop = false;
   const maps = new Set();
+  let focus = cars[0], passes = 0;
   const renderer = {
     shadowMap: { enabled: true, autoUpdate: true, needsUpdate: false },
     getViewport: v => v.copy(viewport),
@@ -176,21 +239,46 @@ test("双镜只给当前焦点车生成画面，切车后解绑，渲染失败�
     getScissorTest: () => crop,
     setScissorTest: v => { crop = v; },
     render() {
-      assert.equal(cars.filter(car => car.visible).length, 1);
+      passes++;
+      for (const car of cars) {
+        const [body, lamp, hidden] = car.userData.chassis.children;
+        assert.equal(body.visible, car !== focus);
+        assert.ok(car.visible && car.userData.chassis.visible && lamp.visible);
+        assert.equal(hidden.visible, false);
+      }
       assert.ok(crop && !this.shadowMap.autoUpdate);
     },
     copyFramebufferToTexture: map => maps.add(map),
   };
   mirrors.render(renderer, scene, camera, cars[0]);
+  assert.equal(passes, 1);
+  assert.equal(maps.size, 1);
+  mirrors.render(renderer, scene, camera, cars[0]);
+  assert.equal(passes, 2);
   assert.equal(maps.size, 2);
+  focus = cars[1];
   mirrors.render(renderer, scene, camera, cars[1]);
-  assert.equal(cars[0].userData.chassis.children.length, 0);
+  assert.equal(passes, 3);
+  assert.equal(cars[0].userData.chassis.children.length, 3);
+  const pair = cars[1].userData.chassis.children.at(-1);
+  for (const face of pair.children) {
+    const size = new THREE.Box3().setFromObject(face, true).getSize(new THREE.Vector3());
+    assert.ok(size.z >= 0.2 - 1e-6 && size.z <= 0.202);
+    assert.ok(size.y >= 0.05 - 1e-6 && size.y <= 0.052);
+  }
+  assert.equal(pair.children.filter(face => face.visible).length, 1);
+  mirrors.render(renderer, scene, camera, cars[1]);
+  assert.equal(pair.children.filter(face => face.visible).length, 2);
   assert.equal(maps.size, 2);
   mirrors.hide();
-  assert.equal(cars[1].userData.chassis.children.length, 0);
+  assert.equal(pair.parent, null);
   renderer.render = () => { throw new Error("test"); };
   assert.throws(() => mirrors.render(renderer, scene, camera, cars[0]), /test/);
-  assert.ok(cars.every(car => car.visible) && !crop && renderer.shadowMap.autoUpdate);
+  for (const car of cars) {
+    const [body, lamp, hidden] = car.userData.chassis.children;
+    assert.ok(car.visible && body.visible && lamp.visible && !hidden.visible);
+  }
+  assert.ok(!crop && renderer.shadowMap.autoUpdate);
   assert.deepEqual(viewport.toArray(), [0, 0, 1280, 720]);
   assert.deepEqual(scissor.toArray(), [10, 5, 640, 360]);
 });

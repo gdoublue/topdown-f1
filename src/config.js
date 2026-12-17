@@ -30,6 +30,7 @@ export const PHYS = {
   maxSpeed: [100, 90, 33.6],         // 沥青 / 路肩 / 草地（360 / 324 / 121 km/h）
   // 满油门加速度曲线（m/s²，随速度衰减）：0→100km/h ≈ 2.4s，极速 360km/h
   accelCurve: [[0, 11.6], [28, 11.0], [56, 8.5], [78.4, 5.5], [100, 1.5]],
+  formulaDrag: 0.0008,               // 方程式净加速曲线内含的估算风阻 k·v²，100 m/s 时约 8 m/s²
   accelKerbFactor: 0.85,
   accelGrassFactor: 0.6,
   grassDrag: 0.4,

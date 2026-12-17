@@ -156,4 +156,46 @@ const side = contact(1, false, 1.8);
 assert.equal(side[0], free[0]);
 assert.ok(side[2] < free[2]);
 assert.equal(contact(-3)[1], free[1], "被追尾的前车不应扣速");
+
+// 同样的远端车，跟在正后方比相邻车道加速快。重复旧时间戳不能延续尾流。
+function follow(lateral) {
+  const [me, lead] = startNetRace(roster, "a");
+  now = 3000;
+  me.speed = 70;
+  const input = { up: true, brake: 0, steer: 0 };
+  const fx = { addSkid() {}, addDust() {} };
+  let front;
+  for (let k = 1; k <= 30; k++) {
+    now += 1000 / 60;
+    front = { ...row("b", now), x: me.x + 24, y: me.y + lateral, v: 70, rd: me.trackS + 24 };
+    snapshot(k, [front]);
+    updateNetRace(1 / 60, input, now, fx);
+  }
+  assert.equal(me.slipstream > 0, lateral === 0);
+  assert.equal(lead.speed, 70);
+  const speed = me.speed;
+  now += 150;
+  snapshot(31, [front]);
+  updateNetRace(1 / 60, input, now, fx);
+  assert.equal(me.slipstream, 0);
+  stopNetRace();
+  return speed;
+}
+assert.ok(follow(0) > follow(3));
+
+// 服务端补位车使用真人上报的位置，掉线后即使最后一帧的速度很高也不再减阻。
+{
+  const sim = new RaceSim({ ...roster, maxPlayers: 2, fillAI: true }, [
+    { sid: "a", nickname: "A", carId: "apex-hunter" },
+  ]);
+  sim.race.state = "racing";
+  const ai = sim.aiEntries[0].car;
+  ai.speed = 70;
+  sim.setPlayerState("a", { st: now, x: ai.x + 20, y: ai.y, speed: 70 }, now);
+  sim.tick(1 / 30, now + 33);
+  assert.ok(ai.slipstream > 0);
+  assert.equal(sim.ghosts.get("a").car.speed, 70);
+  sim.tick(1 / 30, now + 150);
+  assert.equal(ai.slipstream, 0);
+}
 console.log("net race sync OK");

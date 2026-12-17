@@ -91,6 +91,7 @@ export function createCar(gridPos = 0) {
     slipAngle: 0,       // 车身侧偏角 β（rad，速度方向 = angle - slipAngle）
     brakePress: 0,      // 液压制动压力（0~1，渐进建压与释放）
     throttlePress: 0,   // 油门开度（0~1，平滑响应）
+    slipstream: 0,      // 当前尾流减阻比例，由全场车辆积分前的相对位置决定
     lockShake: 0,       // 锁胎/搓胎高频微震反馈
     idx: slot.idx, nearIdx: slot.idx,
     prevSpeed: 0, accel: 0,
@@ -209,13 +210,13 @@ function accelAt(v, surf, mult = 1.0, highBoost = 1.0) {
 // 纵向物理（油门/刹车/滑行），支持每辆赛车专属性能配置
 // 电动车功率限制加速模型：a = min(起步抓地极限, P/(m·v) − 风阻)
 // 风阻系数由标称极速反推（极速处 a = 0），功率差距在高速段自然指数级拉开（3000Ps vs 1500Ps）
-function evAccelAt(perf, v, surf) {
+function evAccelAt(perf, v, surf, dragReduction = 0) {
   const P = perf.powerKW * 1000;
   const m = perf.massKg ?? 2200;
   // 风阻标定用自然极速（无电子限速时空气阻力与功率平衡的速度）；电子限速只作硬封顶
   const vmax = perf.naturalVmax ?? (perf.maxSpeed ? perf.maxSpeed[0] : PHYS.maxSpeed[0]);
   const k = P / (m * vmax * vmax * vmax);            // 风阻/质量系数（a=0 at 自然极速）
-  let a = P / (m * Math.max(v, 2)) - k * v * v;      // v≥2 防低速发散（起步由抓地极限接管）
+  let a = P / (m * Math.max(v, 2)) - k * v * v * (1 - dragReduction);
   a = Math.min(a, perf.launchAccel ?? 14.0);         // 四四驱弹射的起步抓地极限
   if (surf === 1) a *= PHYS.accelKerbFactor;
   else if (surf === 2) a *= PHYS.accelGrassFactor;
@@ -295,6 +296,9 @@ export function stepLongitudinal(car, dt, input, surf) {
   const up = input.up;
   const brake = input.brake;      // 0 无 / 1 轻刹 / 2 重刹（优先级高于油门）
   const isEV = perf.powerKW != null;
+  // 手动驾驶的子步也可能驶出主路或进入维修区。
+  if (surf !== 0 || car.pit || car.finished || car.speed <= 0) car.slipstream = 0;
+  const dragReduction = car.slipstream || 0;
 
   // 渐进油门与液压制动建压：支持模拟量输入（手机线性踏板 0~1）与键盘 0/1 渐进平滑
   const hasBrakeAnalog = typeof input.brakeAnalog === "number" && input.brakeAnalog > 0;
@@ -333,15 +337,16 @@ export function stepLongitudinal(car, dt, input, surf) {
       car.speed = Math.min(0, car.speed + strength * dt);
     }
   } else if (up || car.throttlePress > 0.04) {
-    // 电车（配置 powerKW）走功率限制模型；F1 走经验衰减曲线
+    // 功率模型直接减小风阻项。方程式查表已含风阻，只补回尾流省下的部分。
+    const v = Math.max(0, car.speed);
     const a = isEV
-      ? evAccelAt(perf, Math.max(0, car.speed), surf)
-      : accelAt(Math.max(0, car.speed), surf, accelMult, perf.highSpeedAccel ?? 1.0);
+      ? evAccelAt(perf, v, surf, dragReduction)
+      : accelAt(v, surf, accelMult, perf.highSpeedAccel ?? 1.0) + PHYS.formulaDrag * v * v * dragReduction;
     car.speed += a * car.throttlePress * dt;
     if (surf === 2) car.speed -= car.speed * PHYS.grassDrag * dt;
   } else {
     // 松油门滑行：引擎制动 + 速度阻尼（草地额外阻力）
-    const dec = PHYS.coastDecel + Math.abs(car.speed) * PHYS.coastDrag
+    const dec = PHYS.coastDecel + Math.abs(car.speed) * PHYS.coastDrag * (1 - dragReduction)
       + (surf === 2 ? PHYS.grassCoastExtra : 0);
     const dv = dec * dt;
     if (Math.abs(car.speed) <= dv) car.speed = 0;

@@ -18,7 +18,7 @@ export function initHud(aiMode = false, onSelectCar = null) {
   const ids = [
     "lap", "time", "best", "last", "speed", "msg", "msgMain", "msgSub",
     "standingsList", "standingsHint", "carColorDot", "carBadgeName", "carBadgeModel",
-    "speedVal", "gVal", "gLatVal", "gLonVal", "statusPos", "statusLap", "statusTime",
+    "speedVal", "slipstream", "gVal", "gLatVal", "gLonVal", "statusPos", "statusLap", "statusTime",
     "statusBest", "statusLast", "soloDriver", "soloCar", "pitNotice"
   ];
   for (const id of ids) {
@@ -317,6 +317,9 @@ export function updateAIHUD(cars, focusIndex, onSelectCar) {
   if (el.carColorDot) el.carColorDot.style.backgroundColor = activeCar.color || "#ff3b3b";
   setText(el.statusPos, focusRank >= 0 ? `P${focusRank + 1}` : "P—");
   updateSpeedHUD(activeCar);
+  const reduction = race.state === "racing" && !activeCar.finished && !activeCar.braking && !activeCar.inBrake
+    ? Math.round((activeCar.slipstream || 0) * 100) : 0;
+  setText(el.slipstream, reduction ? `尾流减阻 ${reduction}%` : "");
 
   const gTotal = activeCar.gTotal || 0;
   setText(el.gVal, gTotal.toFixed(1));

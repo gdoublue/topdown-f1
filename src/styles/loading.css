@@ -19,6 +19,8 @@
 .race-loading-card {
   width: 92%;
   max-width: 520px;
+  max-height: 92%;
+  overflow-y: auto;
   background: rgba(15, 20, 28, 0.95);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px;
@@ -98,6 +100,25 @@
 .multi-loading-wrap {
   margin-top: 10px;
 }
+
+.race-loading-card .hidden { display: none; }
+.loading-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 18px;
+}
+.loading-actions button {
+  padding: 8px 16px;
+  background: #ffffff0d;
+  color: #e3edf9;
+  border: 1px solid #ffffff40;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.loading-actions button:hover { background: #ffffff24; }
+#retryLoadingBtn { background: #bf120f; }
 
 .multi-loading-head {
   font-size: 0.85rem;

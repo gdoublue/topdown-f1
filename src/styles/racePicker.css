@@ -1,0 +1,220 @@
+/* 选车和选赛道的临时预览层。列表独立滚动，详情和确认键在视口内固定。 */
+.race-picker {
+  --space: clamp(16px, 2.5dvh, 32px);
+  --gap: clamp(10px, 1.5dvh, 20px);
+  width: min(92vw, 1240px, 146dvh);
+  max-width: calc(100% - var(--safe-l) - var(--safe-r));
+  max-height: none;
+  padding: 0;
+  border: var(--rim);
+  border-top: 3px solid var(--aqua);
+  border-radius: 14px;
+  background: linear-gradient(125deg, #113d67fa, #061731 65%);
+  color: #fff;
+  box-shadow: 0 28px 90px #0008;
+  overflow: hidden;
+}
+.race-picker::backdrop {
+  background: #000e28aa;
+  backdrop-filter: blur(5px);
+}
+.picker-body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: min(90dvh, 100dvh - var(--safe-t) - var(--safe-b) - 5px);
+  padding: 0 var(--space);
+}
+.picker-body header, .picker-body footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space);
+  padding: calc(.7 * var(--space)) 0;
+}
+.picker-body h2 {
+  margin: 0;
+  font-size: clamp(22px, 1.95vw, 32px);
+  font-weight: 950;
+  font-style: italic;
+  letter-spacing: .04em;
+}
+.picker-body h2::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -.06em;
+  height: .88em;
+  width: .22em;
+  background: var(--aqua);
+  transform: skewX(-12deg);
+  margin-right: .5em;
+}
+.picker-body header span { font-size: 14px; color: #a8cee7; }
+.race-picker .picker-close {
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  height: 40px;
+  width: 40px;
+  font-size: 17px;
+  background: #ffffff12;
+  border: var(--rim);
+  border-radius: 6px;
+}
+.race-picker .picker-close:hover { background: #ffffff36; }
+.pick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(120px, 1fr);
+  gap: var(--gap);
+  padding: 5px;
+  margin: 0 -5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #78c2ed66 transparent;
+  touch-action: pan-y;
+}
+.race-picker .pick-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 2px solid #94cfff42;
+  border-radius: 8px;
+  padding: var(--gap) 5px;
+  background: radial-gradient(ellipse 100% 90% at 50% 0, #3877ab88, transparent), #0c2443;
+  overflow: hidden;
+  font-size: clamp(14px, 1.21vw, 20px);
+  font-weight: 750;
+  line-height: 1.3;
+}
+.race-picker .car-card {
+  background: radial-gradient(ellipse 90% 70% at 50% 38%, color-mix(in srgb, var(--paint) 26%, transparent), transparent),
+    linear-gradient(166deg, #2b4665, #122b49 62%, #0a1b35);
+}
+.pick-tile img {
+  object-fit: contain;
+  width: 98%;
+  height: clamp(76px, 15.5dvh, 148px);
+  min-height: 0;
+  transition: transform .22s ease;
+}
+.pick-tile .car-grade { position: absolute; left: 6%; top: 8%; font-size: .85em; }
+.pick-tile small { font-size: .8em; color: #b3d1ea; font-weight: 500; }
+.pick-tile i {
+  display: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 2em;
+  width: 2.35em;
+  color: var(--ink);
+  background: var(--aqua);
+  clip-path: polygon(22% 0,100% 0,100% 100%,0 100%);
+}
+.pick-tile i .race-icon { margin: .3em 0 0 .7em; }
+.race-picker .pick-tile:hover { border-color: #a7edffb3; }
+.race-picker .pick-tile:hover img { transform: scale(1.045); }
+.race-picker .pick-tile.selected {
+  border-color: var(--aqua);
+  box-shadow: inset 0 0 28px #24cfff55;
+}
+.pick-tile.selected i { display: block; }
+.pick-tile.selected strong { color: var(--aqua); }
+.picker-body footer {
+  justify-content: space-between;
+  margin-top: var(--gap);
+  border-top: 1px solid #bddbff40;
+  padding-block: var(--space);
+}
+.pick-details { flex: 1; font-size: clamp(13px, 1vw, 17px); }
+.pick-details strong { font-size: 1.3em; }
+.pick-details small { color: var(--aqua); margin-left: .6em; font-weight: 550; font-size: .8em; }
+.pick-details p {
+  margin: .45em 0 0;
+  color: #bed8f0;
+  line-height: 1.65;
+  min-height: 3.3em;
+}
+.pick-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2.4vw;
+  color: #cee6ff;
+  margin-top: .75em;
+}
+.pick-stats b { color: white; float: right; }
+.pick-stats i {
+  display: block;
+  height: 5px;
+  margin-top: .5em;
+  background: linear-gradient(90deg, #00aaff, var(--aqua) var(--value), #7794be45 var(--value));
+  transform: skew(-15deg);
+}
+.race-picker .picker-confirm {
+  height: clamp(52px, 7dvh, 76px);
+  padding: 0 1.6em;
+  font-size: clamp(18px, 1.53vw, 26px);
+  margin: 0 8px 0 1vw;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px), (max-height: 630px) {
+  .race-picker { width: min(96vw, 1100px); --gap: 8px; --space: 13px; }
+  .pick-stats { gap: 1.2vw; }
+  .pick-details { font-size: 12px; }
+  .race-picker .pick-tile { font-size: clamp(12px, 1.6vw, 15px); }
+  .race-picker .picker-confirm { font-size: 17px; padding: 0 1em; }
+  .pick-details p { line-height: 1.4; min-height: 2.8em; }
+}
+@media (max-height: 550px) and (orientation: landscape) {
+  .race-picker { --space: 10px; --gap: 6px; }
+  .picker-body { max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 5px); }
+  .picker-body header { padding: 5px 0; }
+  .picker-body h2 { font-size: 18px; }
+  .picker-body header span { font-size: 12px; }
+  .race-picker .picker-close { width: 34px; height: 32px; font-size: 14px; }
+  .race-picker .pick-tile { gap: 2px; font-size: clamp(11px, 1.55vw, 14px); padding: 5px 2px; }
+  .pick-grid { grid-auto-rows: minmax(76px, 1fr); }
+  .pick-tile img { height: 16dvh; }
+  .pick-tile .car-grade { left: 4%; top: 5%; }
+  .pick-tile i { font-size: 10px; }
+  .pick-details { font-size: 11px; }
+  .picker-body footer { padding: 7px 0 10px; }
+  .pick-details strong { font-size: 1.2em; }
+  .pick-details p, .pick-stats { margin-top: 4px; }
+  .pick-details p { max-height: 3em; overflow: auto; }
+  .pick-stats i { margin-top: 4px; height: 4px; }
+  .race-picker .picker-confirm { height: 40px; font-size: 15px; }
+}
+@media (max-width: 735px) {
+  .pick-stats > div { display: grid; }
+  .pick-stats b { white-space: nowrap; }
+  .pick-details small { font-size: 11px; }
+}
+@media (max-width: 690px) and (orientation: landscape) {
+  .race-picker .picker-confirm { font-size: 14px; padding: 0 .75em; }
+  .pick-tile small, .pick-tile .car-grade { display: none; }
+}
+@media (max-height: 360px) {
+  .pick-grid { grid-auto-rows: minmax(68px, 1fr); }
+  .pick-tile small { display: none; }
+}
+@media (max-width: 690px) and (orientation: portrait) {
+  .race-picker { --gap: 8px; --space: 12px; max-width: 95vw; }
+  .picker-body { max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 6px); }
+  .picker-body header { padding-block: 7px; }
+  .picker-body h2 { font-size: 20px; }
+  .pick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(110px, 1fr); }
+  .race-picker .pick-tile { gap: 3px; font-size: clamp(12px, 3.45vw, 16px); padding: 5px 3px; }
+  .pick-tile img { height: clamp(58px, 10dvh, 124px); }
+  .pick-tile .car-grade { font-size: 10px; }
+  .pick-tile i { font-size: 11px; }
+  .picker-body footer { flex-direction: column; align-items: stretch; padding: 10px 0 14px; }
+  .pick-details { font-size: 11.5px; }
+  .pick-details strong { display: flex; align-items: center; font-size: 13px; }
+  .pick-details small { margin-left: auto; text-align: right; }
+  .pick-details p { font-size: 12px; max-height: 4.2em; overflow: auto; }
+  .pick-stats { gap: 10px; margin-top: 6px; }
+  .race-picker .picker-confirm { margin: 0 5px; height: 44px; }
+}

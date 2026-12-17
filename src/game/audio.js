@@ -17,6 +17,7 @@ const OFFROAD_FILE = "./music/offroad_engine_loop.mp3";
 let actx = null, master = null;
 let impactAudio;
 let electricMotor = null, offroadLayer = null;
+let loadingTruck = false;
 let ready = false, started = false, muted = false;
 let audibleCar = null;
 let rpm = 0;
@@ -306,33 +307,33 @@ export function prepareAudio() {
     windGain.gain.value = 0;
     windSource.connect(windFilter).connect(windGain).connect(master);
     windSource.start();
-
-    // ==========================================
-    // 纯电 / 越野 车型专属加载（含容错）
-    // ==========================================
-    const load = async (url) => {
-      const r = await fetch(url);
-      const a = await r.arrayBuffer();
-      return await actx.decodeAudioData(a);
-    };
-
-    const loopLayer = async (url) => {
-      const buf = await load(url);
-      const src = actx.createBufferSource();
-      src.buffer = buf;
-      src.loop = true;
-      const g = actx.createGain();
-      g.gain.value = 0;
-      src.connect(g).connect(master);
-      src.start();
-      return { src, gain: g };
-    };
-
-    loopLayer(OFFROAD_FILE).then(layer => { offroadLayer = layer; }).catch(() => {});
   } catch (e) {
     // 某些浏览器要求在用户手势中创建上下文，允许首次交互时重试。
     actx?.close().catch(() => {});
     actx = master = null;
+  }
+}
+
+// 只有参赛阵容中有卡车时才下载、解码这段循环音频，切车时可直接使用。
+export async function prepareCarAudio(cars) {
+  if (!actx || offroadLayer || loadingTruck || !cars.some(car => chassisFor(car) === TRUCK)) return;
+  loadingTruck = true;
+  try {
+    const response = await fetch(OFFROAD_FILE);
+    if (!response.ok) return;
+    const buffer = await actx.decodeAudioData(await response.arrayBuffer());
+    const src = actx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const gain = actx.createGain();
+    gain.gain.value = 0;
+    src.connect(gain).connect(master);
+    src.start();
+    offroadLayer = { src, gain };
+  } catch {
+    // 可选录音不可用时保留风噪、轮胎和碰撞声。
+  } finally {
+    loadingTruck = false;
   }
 }
 

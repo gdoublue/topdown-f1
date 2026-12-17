@@ -33,6 +33,7 @@ ws.on("message", (raw) => {
     setTimeout(() => ws.send(JSON.stringify({ t: "room_start", laps: LAPS || undefined })), 300);
   } else if (msg.t === "race_start") {
     gotRaceStart = true;
+    ws.send(JSON.stringify({ t: "load_progress", raceId: msg.raceId, progress: 100 }));
     console.log("[race_start] 赛道 =", msg.trackId, "| 圈数 =", msg.laps, "| 参赛 =", msg.cars.map(c => c.shortName).join(", "));
     // 幽灵模型：本地模拟，12Hz 上报状态（直线赛道全油门直线跑）
     let x = 90, rd = 12;

@@ -1,6 +1,7 @@
 import { surfaceAt } from "../track/surface.js";
 import { chassisFor, wheelContacts } from "../car/handling.js";
 import { carContact, applyCarContact } from "../car/contact.js";
+import { updateSlipstreams } from "../car/slipstream.js";
 // 自车在本地模拟；远端用服务器时钟驱动插值，每车独立吸收抖动。
 // 画面与短时预测同时确认接触才处理本地碰撞，视觉推开不写回网络样本。
 import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance } from "../track/geometry.js";
@@ -176,6 +177,7 @@ export const netrace = {
     };
   },
   get active() { return active; },
+  get raceId() { return raceId; },
   get allowAutopilot() { return allowAutopilot; },
   get cars() { return cars; },
   get results() { return finishResults; },
@@ -236,9 +238,10 @@ export function startNetRace(msg, mySessionId) {
   lastSendSt = 0;
   lastSrvOff = null;
   jumps.length = 0;
-  serverState = "countdown";
+  // race_start 只下发阵容。先等所有车手完成加载，收到服务端倒计时快照才点灯。
+  serverState = "loading";
   startSync.goAtLocal = 0;
-  globalRace.state = "countdown";
+  globalRace.state = "loading";
   // 发车灯先清空：灯数/倒计时随后由服务端快照下发（与单机同一套 F1 灯灭规则）
   globalRace.countdown = 0;
   globalRace.countdownTotal = 0;
@@ -466,7 +469,7 @@ function onSnapshot(msg) {
   }
 
   // 开赛瞬间：本地圈速/总时计时起点对齐绿灯（与单机同源，统一用模拟时钟）
-  if (prev === "countdown" && msg.state === "racing") {
+  if ((prev === "loading" || prev === "countdown") && msg.state === "racing") {
     for (const e of entries) {
       if (e.isMe) { e.car.raceStart = simClock; e.car.lapStart = simClock; }
     }
@@ -678,15 +681,7 @@ function emitRemoteSkid(e, dt, fx) {
   sk.wheels = wheels;
 }
 
-// 在统一时钟上按车调节采样点，使用 Hermite 插值、断流外推和微平滑重建位姿。
-function interpolateRemoteCars(dt, fx) {
-  const nowMs = performance.now();
-  // 只有多辆车同时缺包，才视为本端公共链路问题。
-  let eligible = 0, starving = 0;
-  const playMs = clock.playMs;
-  const appliedMs = REMOTE_DELAY_MS + clock.offsetMs;
-  netStarved = false;
-
+function updateRemotePresence(nowMs) {
   // ---- 失联分档：正常 → 半透明（且退出碰撞）→ 隐藏 ----
   // 判据是"样本时间戳停止前进"的时长（e.lastFreshAt），不是收到包的时刻：
   // 服务端会把停更的旧状态按 30Hz 重复下发，用到达时刻判断永远掉不了档。
@@ -704,6 +699,16 @@ function interpolateRemoteCars(dt, fx) {
         : Math.max(0.35, 1 - ((age - STALE_GHOST_MS) / (STALE_REMOVE_MS - STALE_GHOST_MS)) * 0.65);
     }
   }
+}
+
+// 在统一时钟上按车调节采样点，使用 Hermite 插值、断流外推和微平滑重建位姿。
+function interpolateRemoteCars(dt, fx) {
+  const nowMs = performance.now();
+  // 只有多辆车同时缺包，才视为本端公共链路问题。
+  let eligible = 0, starving = 0;
+  const playMs = clock.playMs;
+  const appliedMs = REMOTE_DELAY_MS + clock.offsetMs;
+  netStarved = false;
 
   for (const e of entries) {
     if (e.isMe || e.buf.length === 0 || e.car.retired) continue;
@@ -928,6 +933,10 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
   }
 
   const me = entries.find(e => e.isMe);
+
+  // 与自车同一子步起点的插值车位。远端只推算仪表读数，绝不改写速度或快照。
+  updateRemotePresence(performance.now());
+  if (serverState === "racing") updateSlipstreams(cars, dt);
 
   // ---- 1. 自车：本地完整模拟（与单机同路径，0 延迟） ----
   if (me) {

@@ -151,7 +151,10 @@ export function geminiDriver(car, out, dt, otherCars)
   // ★ 计算理想战术基准线 (idealLatFar)：
   // 静态 lineX/Y 仅用到 hw - 3.4m，非连续弯道出弯时主动向外侧（-cSign）外抛吃满剩余的 1.25m 沥青路面！
   let idealLatFar = baseLatFar;
-  if (isIsolatedExit && cSign !== 0) {
+  if (isLinear && otherCars?.length > 1) {
+    // 直线赛并排发车，默认保持各自的行车线。前方受阻仍由下面的走廊扫描选侧超越。
+    idealLatFar = clamp(carLatNow, minLatFar, maxLatFar);
+  } else if (isIsolatedExit && cSign !== 0) {
     const outerAsphaltLimit = -cSign * maxLatFar; // 弯道外侧极限沥青位置
     const trackOutShift = (outerAsphaltLimit - baseLatFar) * (0.55 * exitProgress);
     idealLatFar = clamp(baseLatFar + trackOutShift, minLatFar, maxLatFar);

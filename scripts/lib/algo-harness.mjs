@@ -11,6 +11,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 import { createCar, stepCar, resolveCarCollisions, finishedCarInput } from "../../src/car/physics.js";
+import { updateSlipstreams } from "../../src/car/slipstream.js";
 import {
   AI_CONFIGS, applyCarConfig, createAIInput, buildGridSlots, driveAI,
 } from "../../src/game/ai.js";
@@ -214,6 +215,7 @@ export function runRace(o) {
 
     live.length = 0;
     for (const c of cars) if (!c.finished) live.push(c);
+    updateSlipstreams(live, stepDt);
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];

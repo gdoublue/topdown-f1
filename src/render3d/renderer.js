@@ -3,10 +3,13 @@
 import * as THREE from "three";
 import { onTrackChange } from "../track/geometry.js";
 import { race } from "../game/race.js";
-import { buildTrackScene, createSky, setGantryLights, setMaxAnisotropy, updateSkyDome, updateTrackVisibility, SKY_HORIZON, skySystem } from "./track3d.js";
+import { buildTrackScene, createSky, prepareGantry, setGantryLights, setMaxAnisotropy, updateSkyDome, updateTrackVisibility, SKY_HORIZON, skySystem } from "./track3d.js";
 import { createCarMesh, syncCarMesh, setDriverView, disposeCarMesh } from "./car/index.js";
+import { updateDriverDisplay } from "./car/driver.js";
 import { initEffects3D, updateEffects3D } from "./effects3d.js";
 import { createRearMirrors } from "./mirrors.js";
+import { createShadowController } from "./shadows.js";
+export { preloadCars } from "./car/index.js";
 import {
   init3DCamera, update3DCamera, cycleCameraMode, getCamera3DId, getCamera3DLabel, CAMERA_MODES,
   setTopPitchDeg, setTopYawDeg, useTopCameraMode, setCameraModeById, setLookLeft, setLookRight,
@@ -21,8 +24,13 @@ let carGroup = null;
 let aiLine = null;
 let aiTargetRing = null;
 let mirrors = null;
+let cockpitShadows;
+let mirrorCalls = 0, mirrorTriangles = 0;
+let trackDirty = false, shadowUpdated = false;
+const shadows = createShadowController();
 
 const carVisuals = new Map();   // car 对象 → THREE.Group
+const seen = new Set();
 
 // 按阴影纹素对齐光源的平移，避免跟车时轮廓在路面上抖动。
 const sunOffset = new THREE.Vector3(), across = new THREE.Vector3(), vertical = new THREE.Vector3();
@@ -40,7 +48,6 @@ function followSun(x, y, z) {
     center.addScaledVector(vertical, Math.round(v / dy) * dy - v);
   }
   sun.position.copy(center).add(sunOffset);
-  sun.target.updateMatrixWorld();
 }
 
 export function init3D(canvas) {
@@ -50,9 +57,11 @@ export function init3D(canvas) {
     powerPreference: "high-performance",
   });
   renderer.setPixelRatio(1);   // 分辨率由 renderQuality 动态机制经 resize3D 控制
+  renderer.info.autoReset = false; // 以整帧统计，避免主画面把后视镜的绘制量清空。
   // 兜底：任何被远平面裁剪的像素（如天穹缝隙）露出的应是雾色而非默认黑色
   renderer.setClearColor(SKY_HORIZON);
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
   // PCFSoftShadowMap 在新版 three 已移除（会被强制降级并打印警告）；
   // 用 PCF + light.shadow.radius 做柔边，效果一致且可控
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -61,6 +70,8 @@ export function init3D(canvas) {
   renderer.toneMappingExposure = 1.15;
 
   scene = new THREE.Scene();
+  // 每帧在主相机和镜面相机绘制前统一更新动态物体。
+  scene.matrixWorldAutoUpdate = false;
   camera = new THREE.PerspectiveCamera(60, 1, 0.3, 8000);
   init3DCamera(camera);
 
@@ -85,11 +96,9 @@ export function init3D(canvas) {
   aiTargetRing.visible = false;
   scene.add(aiTargetRing);
 
-  // 赛道上下文任何切换（选赛道 / 在线下发 / 练习房）都自动重建 3D 场景
-  onTrackChange(() => {
-    const track = buildTrackScene(scene);
-    track.traverse(updateSeatDetail);
-  });
+  renderer.info.reset();
+  // 选择赛道的点击事件只标记失效，让加载画面先显示。
+  onTrackChange(() => { trackDirty = true; });
 
   // 调试句柄（控制台：__r3d.scene / __r3d.camera）
   window.__r3d = {
@@ -103,7 +112,9 @@ export function init3D(canvas) {
 
 export function resize3D(backingW, backingH) {
   if (!renderer) return;
-  renderer.setSize(backingW, backingH, false);
+  if (renderer.domElement.width !== backingW || renderer.domElement.height !== backingH) {
+    renderer.setSize(backingW, backingH, false);
+  }
   camera.aspect = backingW / Math.max(1, backingH);
   camera.updateProjectionMatrix();
 }
@@ -117,10 +128,15 @@ function updateSeatDetail(o) {
 
 export function applyQuality3D(mode) {
   if (!renderer) return;
+  if (renderer.shadowMap.enabled === (mode !== "low")) return;
   renderer.shadowMap.enabled = mode !== "low";
+  shadows.invalidate();
   scene.traverse(o => {
     updateSeatDetail(o);
-    if (o.isMesh || o.isInstancedMesh) o.material && (o.material.needsUpdate = true);
+    if (!o.isMesh || !o.material) return;
+    if (Array.isArray(o.material)) {
+      for (const mat of o.material) mat.needsUpdate = true;
+    } else o.material.needsUpdate = true;
   });
 }
 
@@ -156,13 +172,23 @@ export function resetLookDirection3D() {
 
 export { getCamera3DLabel, getCamera3DId, getTopPitchDeg, getTopYawDeg, CAMERA_MODES } from "./camera3d.js";
 
-/* 主渲染：每帧由 main.js 的 draw() 调用 */
-export function render3D(cars, focusIndex, dt, opts = {}) {
-  if (!renderer) return;
-  const focusCar = cars[focusIndex] || cars[0];
+export function getRenderStats3D() {
+  if (!renderer) return null;
+  const { calls, triangles } = renderer.info.render;
+  return { calls, triangles, mirrorCalls, mirrorTriangles, shadowUpdated };
+}
 
+function ensureTrack() {
+  if (!trackDirty) return;
+  const track = buildTrackScene(scene);
+  track.traverse(updateSeatDetail);
+  trackDirty = false;
+  shadows.invalidate();
+}
+
+function syncVehicles(cars, focusCar, dt) {
   // ---- 车辆视觉体同步（创建 / 更新 / 清理退场的车） ----
-  const seen = new Set();
+  seen.clear();
   for (const car of cars) {
     if (!car) continue;
     seen.add(car);
@@ -186,6 +212,48 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
       }
     }
   }
+}
+
+// 首次绘制还包括深度材质、顶点上传和驱动端工作。轮询栅栏，不用 gl.finish 阻塞主线程。
+async function waitForGrid(isCurrent) {
+  const gl = renderer.getContext();
+  const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!fence) throw new Error("无法确认首帧绘制状态");
+  gl.flush();
+  try {
+    while (isCurrent()) {
+      const status = gl.clientWaitSync(fence, 0, 0);
+      if (status === gl.WAIT_FAILED || gl.isContextLost()) throw new Error("首帧绘制中断");
+      if (status !== gl.TIMEOUT_EXPIRED) break;
+      await new Promise(resolve => setTimeout(resolve, 8));
+    }
+  } finally {
+    gl.deleteSync(fence);
+  }
+}
+
+export async function prepareGrid3D(cars, focusIndex, isCurrent) {
+  ensureTrack();
+  const focus = cars[focusIndex] || cars[0];
+  syncVehicles(cars, focus, 0);
+  // 已下载的 GLTF 仍在 Promise 回调中组装实例，等替换占位车后再采集材质、点光源。
+  await Promise.resolve();
+  if (!isCurrent()) return;
+  syncVehicles(cars, focus, 0);
+  prepareGantry(renderer);
+  // 包括当前隐藏的胎印、碎片、发车灯光晕和座舱材质。
+  await renderer.compileAsync(scene, camera);
+  if (!isCurrent()) return;
+  render3D(cars, focusIndex, 0, { warmup: true });
+  await waitForGrid(isCurrent);
+}
+
+/* 主渲染：每帧由 main.js 的 draw() 调用 */
+export function render3D(cars, focusIndex, dt, opts = {}) {
+  if (!renderer) return;
+  ensureTrack();
+  const focusCar = cars[focusIndex] || cars[0];
+  syncVehicles(cars, focusCar, dt);
 
   // ---- AI 探测线 ----
   const inp = opts.aiTarget;
@@ -208,10 +276,28 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   // 车辆跟随使用比赛步长，机位过渡使用实际帧间隔。
   if (focusCar) {
     const focus = carVisuals.get(focusCar);
+    // 在首辆 F1 初始化或阴影档位改变时准备对应的着色器。此时车灯的数量已经确定。
+    if (focus.userData.modelId === "f1" && cockpitShadows !== renderer.shadowMap.enabled) {
+      mirrors ??= createRearMirrors();
+      mirrors.prepare(renderer, scene, camera);
+      const screen = focus.userData.screen;
+      updateDriverDisplay(focusCar);
+      renderer.initTexture(screen.material.map);
+      renderer.compile(screen, camera, scene);
+      cockpitShadows = renderer.shadowMap.enabled;
+    }
     update3DCamera(focusCar, dt, opts.viewDt, focus.userData.chassis || focus);
     // 眼点和车内可见性使用同一帧的车身姿态、同一个切换进度。
     const blend = getFirstPersonBlend();
-    for (const [car, v] of carVisuals) setDriverView(v, car, v === focus ? blend : 0);
+    // 2 米车宽的屏幕投影。近车、焦点车保持全细节，进出阈值错开避免临界处反复切换。
+    const projection = renderer.domElement.height * camera.projectionMatrix.elements[5];
+    const hideDistance = Math.max(30, projection / 48);
+    const showDistance = Math.max(26, projection / 56);
+    for (const [car, v] of carVisuals) {
+      const limit = v.userData.distant ? showDistance : hideDistance;
+      const distant = v !== focus && camera.position.distanceToSquared(v.position) > limit * limit;
+      setDriverView(v, car, v === focus ? blend : 0, distant);
+    }
     updateTrackVisibility(camera, focusCar);
     const ry = focusCar.roadY || 0;
     // 阴影光源严格沿太阳真实矢量方向入射，与天空中物理太阳圆盘位置 100% 同步
@@ -223,14 +309,23 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   // 发车龙门架灯组与 race.lights 联动（倒计时逐组点亮，灯灭发车）
   setGantryLights(race.state === "countdown" ? (race.lights | 0) : 0);
 
-  updateEffects3D(cars, dt);
+  updateEffects3D(cars, dt, opts.warmup);
+  // 静态赛道只在建场时计算一次世界矩阵，两台相机共用同一帧的车辆、光源和特效变换。
+  for (const child of scene.children) {
+    if (child.matrixWorldAutoUpdate) child.updateMatrixWorld();
+  }
   // 离开车手视角当帧停止反射。首次启动时先由主相机生成可复用的阴影贴图。
+  renderer.info.reset();
   const driver = getCamera3DId() === "first" && getFirstPersonBlend() > 0.9 && carVisuals.get(focusCar);
+  const grid = race.state === "loading" || race.state === "countdown";
+  shadowUpdated = renderer.shadowMap.enabled && shadows.update(camera, sun, carVisuals, grid, !!driver);
+  renderer.shadowMap.needsUpdate = shadowUpdated;
   if (driver?.visible && driver.userData.modelId === "f1" && (!renderer.shadowMap.enabled || sun.shadow.map)) {
-    mirrors ??= createRearMirrors();
     mirrors.render(renderer, scene, camera, driver);
   } else {
     mirrors?.hide();
   }
+  mirrorCalls = renderer.info.render.calls;
+  mirrorTriangles = renderer.info.render.triangles;
   renderer.render(scene, camera);
 }

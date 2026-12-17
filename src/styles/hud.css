@@ -340,7 +340,7 @@ body.ai-mode #speedo {
   background: rgba(255, 255, 255, 0.11);
 }
 
-.speed-box { display: flex; align-items: baseline; gap: 5px; min-width: 106px; padding: 8px 16px; }
+.speed-box { position: relative; display: flex; align-items: baseline; gap: 5px; min-width: 106px; padding: 8px 16px; }
 .speed-box b {
   font-family: var(--font-num);
   font-size: 34px;
@@ -353,6 +353,22 @@ body.ai-mode #speedo {
   letter-spacing: -0.04em;
 }
 .speed-box .unit { font-size: 9px; color: #8d9bad; font-weight: 800; letter-spacing: .12em; }
+#slipstream {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 7px);
+  transform: translateX(-50%);
+  padding: 3px 9px;
+  background: rgba(6, 20, 30, .92);
+  border-bottom: 2px solid var(--cyan);
+  color: var(--cyan);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+#slipstream:empty { display: none; }
+body.mobile-spectate-dock #slipstream { bottom: calc(100% + 44px); }
 
 .g-box {
   display: flex; flex-direction: column; align-items: center; justify-content: center;

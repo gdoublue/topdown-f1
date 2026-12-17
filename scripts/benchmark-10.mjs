@@ -1,4 +1,5 @@
 import { createCar, stepCar, resolveCarCollisions, nearestIndex } from "../src/car/physics.js";
+import { updateSlipstreams } from "../src/car/slipstream.js";
 import { AI_CONFIGS, buildGridSlots, applyCarConfig, createAIInput, driveAI } from "../src/game/ai.js";
 import { race, resetRace, initCarRaceState, updateCarLap } from "../src/game/race.js";
 import { switchTrack, hw } from "../src/track/geometry.js";
@@ -43,6 +44,7 @@ function runSingleRace(trackObj, targetLaps = 3) {
   for (let f = 0; f < MAX_FRAMES; f++) {
     const dt = 1 / fps;
     simTime += dt;
+    updateSlipstreams(cars, dt);
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];

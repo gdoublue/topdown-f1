@@ -5,8 +5,11 @@ import { FORMULA } from "../../car/handling.js";
 // 刹车印才能精确压在轮胎正下方。
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { createSteeringWheelGeometry, driverDisplay, updateDriverDisplay } from "./driver.js";
-import { mirrorMounts } from "../mirrors.js";
+import { controlPrintMap, driverDisplay, updateDriverDisplay } from "./driver.js";
+import { createSteeringWheelGeometry } from "./steeringWheel.js";
+import { createGloves, createSleeve, createGloveMaterial, poseSleeves } from "./driverGloves.js";
+import { mirrorMounts, mirrorHeight, mirrorWidth } from "../mirrors.js";
+import { HALO_FRONT, HALO_REAR, HELMET, haloSections } from "./formulaCockpit.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { CAR_LIVERIES } from "../../car/render.js";
 import {
@@ -16,7 +19,7 @@ import {
 
 export const id = "f1";
 
-const WHEEL_R_F = 0.357, WHEEL_R_R = 0.36;
+const WHEEL_R = 0.36;
 const EXHAUST_Y = 0.386;
 const { frontX: WHEEL_FRONT_X, rearX: WHEEL_REAR_X, frontZ: WHEEL_FRONT_Z, rearZ: WHEEL_REAR_Z,
   frontW: WHEEL_FRONT_W, rearW: WHEEL_REAR_W } = FORMULA;
@@ -24,8 +27,8 @@ const { frontX: WHEEL_FRONT_X, rearX: WHEEL_REAR_X, frontZ: WHEEL_FRONT_Z, rearZ
 /* ================= 车轮与轮胎专用高精细几何 ================= */
 
 // 18 寸圆弧胎肩轮胎，两个侧壁共用一个材质组。
-function createProfiledTireGeometry(R, W, radialSegs = 56) {
-  const hw = W * 0.5;
+function createProfiledTireGeometry(R, W, treadWidth, radialSegs = 56) {
+  const hw = treadWidth * 0.5;
   const rRim = R * 0.63;
   const shW = W * 0.135;
   const rShoulder = R * 0.93;
@@ -46,7 +49,7 @@ function createProfiledTireGeometry(R, W, radialSegs = 56) {
   const treadGeo = new THREE.LatheGeometry(lathePts, radialSegs);
   // U 沿滚动方向，V 按真实胎宽分配，避免在密集的胎肩截面上压缩磨痕。
   const { position, uv } = treadGeo.attributes;
-  for (let i = 0; i < position.count; i++) uv.setY(i, 0.5 + position.getY(i) / W);
+  for (let i = 0; i < position.count; i++) uv.setY(i, 0.5 + position.getY(i) / treadWidth);
 
   // 2) 左右胎壁（从 rRim 到 rShoulder，带微鼓弧度与平面 UV 供倍耐力彩色胎壁贴图映射）
   const makeSidewall = (sideSign) => {
@@ -57,8 +60,8 @@ function createProfiledTireGeometry(R, W, radialSegs = 56) {
       const px = pos.getX(i), py = pos.getY(i);
       const rad = Math.hypot(px, py);
       const u = Math.max(0, Math.min(1, (rad - rRim) / (rShoulder - rRim)));
-      const bulge = Math.sin(u * Math.PI) * 0.007;
-      const yPos = sideSign * (hw - shW * 0.18 * (1 - u) + bulge);
+      const bulge = Math.sin(u * Math.PI) * (W / 2 - hw);
+      const yPos = sideSign * (hw + bulge);
       pos.setXYZ(i, px, yPos, -py * sideSign);
       uv.setXY(i, 0.5 + (px / (R * 2.02)), 0.5 + (py / (R * 2.02)));
     }
@@ -86,32 +89,21 @@ function tireContactShading(shader) {
   );
 }
 
-// 18 寸 F1 空气动力学轮毂导流罩（凹盘 + 导流肋条，法线朝 +z）
+// 18 寸封闭轮毂盖。凹入的中心锁孔和两道环形折线用同一条回转截面生成。
 function createAeroWheelCoverGeometry(R, W) {
-  const rOuter = R * 0.637;
-  const hw = W * 0.5;
-  const parts = [];
-  const pts = [
-    new THREE.Vector2(0.015, hw - 0.025),
-    new THREE.Vector2(rOuter * 0.24, hw - 0.028),
-    new THREE.Vector2(rOuter * 0.52, hw - 0.042),
-    new THREE.Vector2(rOuter * 0.82, hw - 0.015),
-    new THREE.Vector2(rOuter, hw + 0.005),
-    new THREE.Vector2(rOuter * 0.94, hw + 0.008),
-    new THREE.Vector2(rOuter * 0.80, hw - 0.022),
-  ].reverse();
-  const dish = new THREE.LatheGeometry(pts, 40);
-  dish.rotateX(Math.PI / 2);
-  parts.push(dish);
-
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    const rib = new THREE.BoxGeometry(rOuter * 0.56, 0.020, 0.018);
-    rib.translate(rOuter * 0.50, 0, hw - 0.018);
-    rib.rotateZ(a);
-    parts.push(rib);
-  }
-  return mergeBucket(parts);
+  const rim = R * 0.637;
+  const recess = [
+    [0.006, -0.038], [0.034, -0.038], [0.04, -0.036],
+    [0.045, -0.019], [0.05, -0.016], [0.057, -0.016],
+    [0.063, -0.019], [0.082, -0.022], [rim * 0.72, -0.013],
+    [rim * 0.88, -0.004], [rim * 0.905, -0.008], [rim * 0.93, -0.005],
+    [rim * 0.975, 0.002], [rim, 0.001], [rim, -0.016],
+    // 翻过内侧轮缘，接到刹车鼓后方，驾驶位不能从胎壁和刹车鼓之间看穿车轮。
+    [rim, -W + 0.006], [rim - 0.008, -W + 0.001], [rim - 0.016, -W + 0.003],
+    [rim - 0.027, -W + 0.017], [rim - 0.034, -W + 0.05],
+    [rim - 0.034, -0.026], [rim - 0.052, -0.023],
+  ].reverse().map(([r, offset]) => new THREE.Vector2(r, W * 0.5 + offset));
+  return new THREE.LatheGeometry(recess, 48).rotateX(Math.PI / 2);
 }
 
 // 刹车通风盘 + 卡钳 + 碳纤维刹车鼓 + 前轮眉导流翼（挂在转向节 steer 组上，随前轮转向但不随轮胎自转）
@@ -173,66 +165,81 @@ function createUprightBrakeGeometry(R, W, isFront, zSgn = 1) {
   };
 }
 
-// 车手流线型 F1 头盔（带尾部气动扰流鸭尾 + 下巴护弓 + 顶通风口）
-function createF1HelmetGeometry() {
-  const parts = [];
-  const dome = new THREE.SphereGeometry(0.145, 22, 16);
-  const pos = dome.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    if (x < 0) {
-      x *= 1.24;
-      if (y > 0) y += (-x) * 0.08;
-    }
-    if (y < -0.03) {
-      x *= 1.08;
-      z *= 0.92;
-    }
-    pos.setXYZ(i, x, y, z);
+// 头盔、面罩和胶边采用同一组水平截面。下巴前伸，后脑收进头枕，避免球壳穿出面罩。
+function createHelmet() {
+  // 相对头部中心的高度、后缘 X、前缘 X、横向半宽
+  const profile = [
+    [-0.119, -0.082, 0.13, 0.085], [-0.11, -0.119, 0.158, 0.11],
+    [-0.076, -0.15, 0.17, 0.125], [-0.032, -0.165, 0.158, 0.131],
+    [-0.005, -0.168, 0.148, 0.132], [0.003, -0.168, 0.146, 0.132],
+    [0.035, -0.161, 0.14, 0.13], [0.052, -0.153, 0.134, 0.127],
+    [0.061, -0.148, 0.131, 0.124], [0.078, -0.136, 0.119, 0.115],
+    [0.101, -0.11, 0.095, 0.093], [0.12, -0.077, 0.059, 0.065],
+    [0.13, -0.044, 0.021, 0.033], [0.133, -0.018, -0.004, 0.007],
+  ];
+  function section([y, back, front, half], gap = 0, arc = Math.PI) {
+    const closed = arc === Math.PI;
+    return Array.from({ length: closed ? 40 : 25 }, (_, i) => {
+      const a = arc * (2 * i / (closed ? 40 : 24) - 1);
+      return [(front + back) / 2 + ((front - back) / 2 + gap) * Math.cos(a),
+        y, (half + gap) * Math.sin(a)];
+    });
   }
-  dome.computeVertexNormals();
-  parts.push(dome);
-
-  const chin = new THREE.BoxGeometry(0.11, 0.065, 0.17);
-  chin.translate(0.095, -0.055, 0);
-  parts.push(chin);
-
-  const scoop = new THREE.BoxGeometry(0.08, 0.025, 0.07);
-  scoop.rotateZ(-0.25);
-  scoop.translate(0.05, 0.135, 0);
-  parts.push(scoop);
-
-  return mergeBucket(parts);
-}
-
-// 头盔曲面镀膜护目镜（Visor）
-function createHelmetVisorGeometry() {
-  const g = new THREE.CylinderGeometry(0.149, 0.146, 0.068, 20, 1, true, -Math.PI * 0.38, Math.PI * 0.76);
-  g.rotateY(Math.PI / 2);
-  g.translate(0.012, 0.012, 0);
-  return g;
+  const shell = loftRings(profile.map(p => section(p)), true, true, true);
+  const visor = loftRings(profile.slice(5, 8).map(p => section(p, 0.005, 1.46)), false);
+  // 沿盔壳插值，避免下巴通风口和侧面饰带在转头时露缝。
+  function shellBand(row, t, arc) {
+    const p = profile[row].map((n, i) => THREE.MathUtils.lerp(n, profile[row + 1][i], t));
+    return section(p, 0.002, arc);
+  }
+  const trim = [
+    loftRings(profile.slice(4, 9).map(p => section(p, 0.0025, 1.55)), false),
+    loftRings([shellBand(1, 0.48, Math.PI), shellBand(1, 0.78, Math.PI)]),
+    loftRings([shellBand(2, 0.1, 0.36), shellBand(2, 0.32, 0.31)], false),
+    loftRings([shellBand(2, 0.42, 0.26), shellBand(2, 0.55, 0.24)], false),
+  ];
+  // 侧面饰带从下颌向后脑上扬，避开面罩铰链。
+  const stripe = [0.28, 0.48].map(t => {
+    const upper = shellBand(3, t, 2.61);
+    return shellBand(2, t, 2.61).map((point, i) => {
+      const rise = THREE.MathUtils.smoothstep(-point[0], -0.115, 0.14);
+      return point.map((v, k) => THREE.MathUtils.lerp(v, upper[i][k], rise));
+    });
+  });
+  for (const start of [0, 15]) trim.push(loftRings(stripe.map(r => r.slice(start, start + 10)), false));
+  for (const s of [-1, 1]) {
+    trim.push(new THREE.CylinderGeometry(0.012, 0.012, 0.006, 14)
+      .rotateX(Math.PI / 2).translate(-0.005, 0.022, s * 0.134));
+    trim.push(new RoundedBoxGeometry(0.046, 0.009, 0.016, 2, 0.004)
+      .rotateZ(-0.39).translate(0.052, 0.118, s * 0.033));
+  }
+  return { helmet: shell, visor, helmetTrim: mergeBucket(trim) };
 }
 
 const G = {
-  tireF: createProfiledTireGeometry(WHEEL_R_F, WHEEL_FRONT_W),
-  tireR: createProfiledTireGeometry(WHEEL_R_R, WHEEL_REAR_W),
-  coverF: createAeroWheelCoverGeometry(WHEEL_R_F, WHEEL_FRONT_W),
-  coverR: createAeroWheelCoverGeometry(WHEEL_R_R, WHEEL_REAR_W),
-  rimRingF: new THREE.RingGeometry(WHEEL_R_F * 0.608, WHEEL_R_F * 0.630, 48),
-  rimRingR: new THREE.RingGeometry(WHEEL_R_R * 0.608, WHEEL_R_R * 0.630, 48),
-  wheelNut: (() => {
-    const g = new THREE.CylinderGeometry(0.036, 0.044, 0.032, 8);
-    g.rotateX(Math.PI / 2);
-    return g;
-  })(),
-  uprightFP: createUprightBrakeGeometry(WHEEL_R_F, WHEEL_FRONT_W, true, 1),
-  uprightFN: createUprightBrakeGeometry(WHEEL_R_F, WHEEL_FRONT_W, true, -1),
-  uprightRP: createUprightBrakeGeometry(WHEEL_R_R, WHEEL_REAR_W, false, 1),
-  uprightRN: createUprightBrakeGeometry(WHEEL_R_R, WHEEL_REAR_W, false, -1),
-  helmet: createF1HelmetGeometry(),
-  visor: createHelmetVisorGeometry(),
+  tireF: createProfiledTireGeometry(WHEEL_R, WHEEL_FRONT_W, 0.305),
+  tireR: createProfiledTireGeometry(WHEEL_R, WHEEL_REAR_W, 0.405),
+  coverF: createAeroWheelCoverGeometry(WHEEL_R, WHEEL_FRONT_W),
+  coverR: createAeroWheelCoverGeometry(WHEEL_R, WHEEL_REAR_W),
+  // 远车的轮胎仍按原有胎宽、胎面贴图与转向节运动，封闭轮毂盖只保留外形。
+  distantTireF: createProfiledTireGeometry(WHEEL_R, WHEEL_FRONT_W, 0.305, 20),
+  distantTireR: createProfiledTireGeometry(WHEEL_R, WHEEL_REAR_W, 0.405, 20),
+  distantCoverF: new THREE.CylinderGeometry(0.228, 0.228, WHEEL_FRONT_W, 20).rotateX(Math.PI / 2),
+  distantCoverR: new THREE.CylinderGeometry(0.228, 0.228, WHEEL_REAR_W, 20).rotateX(Math.PI / 2),
+  rimRing: new THREE.RingGeometry(WHEEL_R * 0.608, WHEEL_R * 0.630, 48),
+  wheelNut: new THREE.LatheGeometry([
+    new THREE.Vector2(0.033, -0.014), new THREE.Vector2(0.033, 0.007),
+    new THREE.Vector2(0.029, 0.012), new THREE.Vector2(0.019, 0.012),
+    new THREE.Vector2(0.016, 0.009), new THREE.Vector2(0.016, -0.014),
+  ], 12).rotateX(Math.PI / 2),
+  uprightFP: createUprightBrakeGeometry(WHEEL_R, WHEEL_FRONT_W, true, 1),
+  uprightFN: createUprightBrakeGeometry(WHEEL_R, WHEEL_FRONT_W, true, -1),
+  uprightRP: createUprightBrakeGeometry(WHEEL_R, WHEEL_REAR_W, false, 1),
+  uprightRN: createUprightBrakeGeometry(WHEEL_R, WHEEL_REAR_W, false, -1),
+  ...createHelmet(),
   steerWheel: createSteeringWheelGeometry(),
-  brow: new THREE.TorusGeometry(0.142, 0.009, 6, 36),
+  gloves: createGloves(),
+  sleeve: createSleeve(),
   finNumber: new THREE.PlaneGeometry(0.23, 0.26),
   flame: new THREE.ConeGeometry(0.042, 0.34, 12, 1, true).rotateZ(Math.PI / 2).translate(-0.17, 0, 0),
 };
@@ -248,9 +255,14 @@ const NOSE_STATIONS = [
   [2.52, 0.185, 0.275, 0.078, 0.068, 0.48, 1.04], // 前翼吊柱挂载区
   [2.20, 0.185, 0.355, 0.125, 0.112, 0.48, 1.05], // 鼻锥中段
   [1.82, 0.180, 0.445, 0.172, 0.155, 0.50, 1.06], // 前轮轴线隔舱（前悬挂挂载点）
-  [1.42, 0.165, 0.515, 0.215, 0.195, 0.52, 1.06], // 驾驶舱前风挡前沿
-  [1.02, 0.150, 0.550, 0.255, 0.235, 0.52, 1.08], // 方向盘隔舱
-  [0.90, 0.150, 0.550, 0.267, 0.245, 0.52, 1.08],
+  [1.42, 0.165, 0.550, 0.215, 0.195, 0.52, 1.06], // 驾驶舱前风挡前沿
+  // 前围和鼻锥同一张曲面，环绕 Halo 前脚后向座舱内收。
+  [1.16, 0.155, 0.625, 0.241, 0.222, 0.52, 1.07],
+  [1.07, 0.152, 0.654, 0.25, 0.231, 0.52, 1.08],
+  [1.035, 0.151, 0.657, 0.254, 0.234, 0.52, 1.08],
+  [1.008, 0.150, 0.646, 0.256, 0.236, 0.52, 1.08],
+  [0.986, 0.150, 0.619, 0.258, 0.238, 0.52, 1.08],
+  [0.90, 0.150, 0.610, 0.267, 0.245, 0.52, 1.08],
   [0.52, 0.145, 0.555, 0.305, 0.275, 0.50, 1.08], // 座舱中部
   [0.05, 0.145, 0.575, 0.310, 0.265, 0.50, 1.07], // 座舱后沿/头枕区
   [-0.35, 0.145, 0.560, 0.280, 0.210, 0.48, 1.06], // 油箱段
@@ -405,9 +417,9 @@ function f1PartGeometry() {
   /* ---- 2. 引擎盖高耸背脊 + 进气空箱（Airbox / Roll Hoop）+ T-Cam + 鲨鱼鳍 + 排气系统 ---- */
   {
     const airboxStations = [
-      [0.26, 0.50, 0.915, 0.145, 0.115, 0.55, 1.08],
-      [0.02, 0.51, 0.925, 0.160, 0.105, 0.52, 1.08],
-      [-0.45, 0.48, 0.755, 0.140, 0.068, 0.48, 1.05],
+      [0.145, 0.50, 0.988, 0.145, 0.115, 0.55, 1.08],
+      [0.025, 0.51, 1.005, 0.160, 0.105, 0.52, 1.08],
+      [-0.45, 0.48, 0.79, 0.140, 0.068, 0.48, 1.05],
       [-1.05, 0.43, 0.555, 0.115, 0.042, 0.45, 1.04],
       [-1.70, 0.37, 0.455, 0.085, 0.028, 0.45, 1.02],
       [-2.25, 0.33, 0.395, 0.062, 0.022, 0.45, 1.00],
@@ -425,12 +437,17 @@ function f1PartGeometry() {
       for (const edge of [0, 4]) rod("accent", ...spine[i - 1][edge], ...spine[i][edge], 0.0035);
     }
 
-    // 空箱进气口深色内腔 + 中央防滚架竖直分流肋片
-    push("carbon", loftRings([
-      makeSuperSection(0.242, 0.712, 0.899, 0.122, 0.085),
-      makeSuperSection(0.292, 0.721, 0.896, 0.114, 0.082),
-    ], true, true, true));
-    box("livery", 0.036, 0.173, 0.012, 0.278, 0.808, 0);
+    // 防滚架进气口外缘向前卷起，再翻回内腔，形成有厚度的唇口。
+    const inlet = [
+      makeSuperSection(0.135, 0.806, 0.979, 0.118, 0.063),
+      makeSuperSection(0.17, 0.814, 0.968, 0.108, 0.058),
+      makeSuperSection(0.177, 0.82, 0.962, 0.101, 0.053),
+      makeSuperSection(0.174, 0.828, 0.954, 0.093, 0.048),
+      makeSuperSection(0.15, 0.833, 0.95, 0.089, 0.045),
+    ];
+    push("livery", loftRings(inlet));
+    push("carbon", loftRings([makeSuperSection(0.14, 0.822, 0.958, 0.1, 0.055), inlet.at(-1)], true, false, true));
+    box("livery", 0.026, 0.148, 0.009, 0.162, 0.888, 0);
 
     // 鲨鱼鳍导流板（Shark Fin）+ 顶缘车队拉花饰边
     const finShape = new THREE.Shape();
@@ -450,14 +467,12 @@ function f1PartGeometry() {
     push("accent", new THREE.TubeGeometry(finTrim, 12, 0.006, 6));
     rod("accent", -1.65, 0.685, 0, -1.96, 0.645, 0, 0.006);
 
-    // F1 标志性 T 字车载摄像机（T-Cam）
-    box("carbon", 0.09, 0.055, 0.022, 0.14, 0.955, 0, 0, 0, -0.15);
-    box("carbon", 0.075, 0.024, 0.28, 0.15, 0.988, 0);
-    for (const sgn of [-1, 1]) {
-      const camPod = new THREE.CylinderGeometry(0.016, 0.016, 0.095, 10);
-      camPod.rotateZ(Math.PI / 2);
-      push("susp", camPod, 0.16, 0.988, sgn * 0.13);
-      rod("accent", 0.13, 0.988, sgn * 0.13, 0.145, 0.988, sgn * 0.13, 0.0165);
+    // T-Cam 的立柱嵌入防滚架顶面。
+    push("carbon", new RoundedBoxGeometry(0.086, 0.07, 0.026, 2, 0.009), 0.045, 1.02, 0, 0, 0, -0.15);
+    push("carbon", new RoundedBoxGeometry(0.075, 0.024, 0.28, 2, 0.01), 0.05, 1.052, 0);
+    for (const s of [-1, 1]) {
+      rod("susp", 0.01, 1.052, s * 0.13, 0.105, 1.052, s * 0.13, 0.016);
+      rod("accent", 0.076, 1.052, s * 0.13, 0.092, 1.052, s * 0.13, 0.0165);
     }
 
     // 变速箱外壳连接后悬挂、尾翼吊柱和排气隔热罩。
@@ -575,9 +590,17 @@ function f1PartGeometry() {
     for (let k = 1; k < undercut.length; k++) {
       rod("metal", ...undercut[k - 1][0], ...undercut[k][0], 0.005);
     }
-    // 侧箱进气口深色内腔 + 内部倾斜铝制散热器芯
-    box("carbon", 0.09, 0.19, 0.31, 1.055, 0.375, sgn * 0.43);
-    box("metal", 0.04, 0.16, 0.26, 0.99, 0.37, sgn * 0.43, 0, sgn * 0.18, -0.25);
+    // 侧箱进气口的下缘向外侧抬起，过渡到下切的腰线。
+    const intake = (x, scale) => [
+      [0.272, 0.472], [0.313, 0.481], [0.536, 0.483], [0.564, 0.476],
+      [0.574, 0.459], [0.569, 0.424], [0.549, 0.404], [0.334, 0.348],
+      [0.289, 0.351], [0.27, 0.377],
+    ].map(([z, y]) => [x, 0.422 + scale * (y - 0.422), sgn * (0.423 + scale * (z - 0.423))]);
+    push("livery", loftRings([
+      intake(1.067, 1.15), intake(1.117, 1.06), intake(1.125, 1),
+      intake(1.121, 0.94), intake(1.084, 0.9),
+    ]));
+    push("carbon", loftRings([intake(1.074, 1), intake(1.086, 1.03)], true, false, true));
 
     // 侧箱前上唇延伸风刀（Overbite Inlet Lip）
     push("carbon", loftRings([
@@ -587,8 +610,14 @@ function f1PartGeometry() {
     ], true, true, true), 0, 0, sgn * 0.42);
 
     // 侧箱前外侧竖直涡流发生器（SIS 侧面防撞翼/迎风刀）
-    box("carbon", 0.26, 0.22, 0.016, 1.02, 0.28, sgn * 0.625, 0, -sgn * 0.14, 0);
-    box("accent", 0.22, 0.022, 0.08, 1.02, 0.39, sgn * 0.60, 0, -sgn * 0.14, 0);
+    const vane = new THREE.Shape();
+    vane.moveTo(0.929, 0.135);
+    vane.lineTo(1.154, 0.135);
+    vane.quadraticCurveTo(1.138, 0.314, 1.065, 0.354);
+    vane.lineTo(0.991, 0.353);
+    vane.closePath();
+    side("carbon", vane, 0.009, 0.002, sgn * 0.618);
+    box("accent", 0.116, 0.009, 0.05, 1.031, 0.353, sgn * 0.608, 0, -sgn * 0.14, 0);
 
     // 顺侧箱的坡度和收腰布置散热片，后缘略高，开口朝向车尾。
     const ventSection = (x, lift) => {
@@ -667,77 +696,93 @@ function f1PartGeometry() {
 
   /* ---- 5. 座舱内构（下沉式座舱浴盆 + 防撞头枕护颈 + 车手肩部与双手 + 流线型 Halo + 双臂后视镜） ---- */
   {
-    box("carbon", 0.78, 0.08, 0.44, 0.52, 0.39, 0);
-    const collarShape = new THREE.Shape();
-    collarShape.moveTo(0.88, -0.24);
-    collarShape.lineTo(0.10, -0.25);
-    collarShape.quadraticCurveTo(-0.06, -0.25, -0.06, 0);
-    collarShape.quadraticCurveTo(-0.06, 0.25, 0.10, 0.25);
-    collarShape.lineTo(0.88, 0.24);
-    collarShape.lineTo(0.88, 0.17);
-    collarShape.lineTo(0.20, 0.16);
-    collarShape.quadraticCurveTo(0.08, 0.16, 0.08, 0);
-    collarShape.quadraticCurveTo(0.08, -0.16, 0.20, -0.16);
-    collarShape.lineTo(0.88, -0.17);
-    collarShape.closePath();
-    plan("carbon", collarShape, 0.065, 0.014, 0.595);
-
-    // 前围和座舱口的卷边，给转向的手套留出活动空间。
-    push("carbon", new RoundedBoxGeometry(0.085, 0.18, 0.42, 2, 0.026), 0.947, 0.478, 0);
-    const rim = new THREE.CatmullRomCurve3([
-      [0.27, 0.588, -0.192], [0.81, 0.588, -0.196], [0.922, 0.584, -0.152],
-      [0.955, 0.58, 0], [0.922, 0.584, 0.152], [0.81, 0.588, 0.196], [0.27, 0.588, 0.192],
-    ].map(p => new THREE.Vector3(...p)));
-    push("carbon", new THREE.TubeGeometry(rim, 48, 0.018, 10));
-    push("livery", new THREE.TubeGeometry(rim, 48, 0.004, 6), 0, 0.017, 0);
-    box("dark", 0.26, 0.14, 0.34, 0.44, 0.47, 0, 0, 0, 0.20);
-
-    // Halo 两侧固定在座舱肩部，前缘位于眼点上方。
-    const halfHoop = [
-      [0.03, 0.586, -0.224], [0.16, 0.84, -0.29], [0.37, 0.957, -0.28],
-      [0.56, 0.966, -0.247], [0.706, 0.965, -0.15],
+    box("carbon", 0.93, 0.08, 0.46, 0.53, 0.39, 0);
+    // 座舱肩线从防滚架脚向前收窄。彩色外壳和深色护颈共用上缘，后端托住 Halo。
+    const shoulders = [
+      // X、上沿高度、内宽的一半、外宽的一半
+      [-0.41, 0.519, 0.072, 0.139], [-0.19, 0.613, 0.104, 0.218],
+      [-0.05, 0.687, 0.118, 0.258],
+      [0.07, 0.726, 0.148, 0.272], [0.17, 0.726, 0.15, 0.274],
+      [0.265, 0.71, 0.152, 0.269], [0.415, 0.682, 0.158, 0.265],
+      [0.55, 0.657, 0.17, 0.26], [0.74, 0.637, 0.18, 0.252],
+      [0.89, 0.626, 0.184, 0.24], [1.015, 0.616, 0.139, 0.217],
+      [1.12, 0.569, 0.103, 0.19], [1.265, 0.488, 0.093, 0.153],
     ];
-    const hoop = new THREE.CatmullRomCurve3([
-      ...halfHoop, [0.775, 0.96, 0], ...halfHoop.slice().reverse().map(([x, y, z]) => [x, y, -z]),
+    for (const s of [-1, 1]) {
+      const shell = [], cushion = [];
+      for (const [x, y, inner, outer] of shoulders) {
+        const seam = outer - 0.029;
+        shell.push([
+          [x, 0.43, s * inner], [x, 0.426, s * (outer + 0.018)],
+          [x, y - 0.061, s * outer], [x, y - 0.022, s * (outer - 0.007)],
+          [x, y - 0.009, s * (outer - 0.015)], [x, y, s * seam],
+          [x, y - 0.022, s * (inner + 0.01)],
+        ]);
+        cushion.push([
+          [x, y - 0.035, s * seam], [x, y, s * seam], [x, y + 0.004, s * (seam - 0.008)],
+          [x, y + 0.004, s * (inner + 0.012)], [x, y - 0.004, s * inner],
+          [x, y - 0.095, s * inner], [x, y - 0.105, s * (inner + 0.012)],
+        ]);
+      }
+      push("livery", loftRings(shell, true, true, true));
+      push("carbon", loftRings(cushion, true, true, true));
+    }
+    push("susp", new RoundedBoxGeometry(0.146, 0.31, 0.346, 3, 0.048), 0.129, 0.63, 0, 0, 0, 0.08);
+    // 肩部、颈托和上臂沉入围垫下方，前臂单独跟随手腕。
+    push("susp", loftRings([
+      makeSuperSection(0.26, 0.398, 0.56, 0.14, 0.14),
+      makeSuperSection(0.365, 0.38, 0.61, 0.156, 0.161),
+      makeSuperSection(0.475, 0.366, 0.574, 0.16, 0.148),
+      makeSuperSection(0.594, 0.355, 0.518, 0.136, 0.115),
+      makeSuperSection(0.77, 0.353, 0.449, 0.119, 0.092),
+    ], true, true, true));
+    push("susp", new THREE.CylinderGeometry(0.085, 0.104, 0.109, 18), 0.373, 0.589, 0);
+    for (const s of [-1, 1]) {
+      rod("dark", 0.45, 0.509, s * 0.115, 0.68, 0.462, s * 0.133, 0.054);
+      // 安全带顺肩颈和胸口下垂。
+      const strap = new THREE.CatmullRomCurve3([
+        [0.315, 0.549, 0.114], [0.364, 0.596, 0.099], [0.48, 0.566, 0.07],
+        [0.59, 0.51, 0.055], [0.702, 0.435, 0.034],
+      ].map(([x, y, z]) => new THREE.Vector3(x, y, s * z)));
+      push("dark", loftRings(strap.getPoints(9).map(({ x, y, z }) => [
+        [x, y - 0.017, z - 0.024], [x, y, z - 0.024], [x, y, z + 0.024], [x, y - 0.017, z + 0.024],
+      ]), true, true, true));
+    }
+    // 方向盘背后的仪表隔板。
+    push("carbon", new RoundedBoxGeometry(0.081, 0.223, 0.35, 3, 0.035), 1.032, 0.501, 0);
+    const rim = new THREE.CatmullRomCurve3([
+      [0.764, 0.621, -0.204], [0.896, 0.62, -0.182], [0.965, 0.625, -0.14],
+      [0.991, 0.632, 0], [0.965, 0.625, 0.14], [0.896, 0.62, 0.182], [0.764, 0.621, 0.204],
     ].map(p => new THREE.Vector3(...p)));
-    push("carbon", new THREE.TubeGeometry(hoop, 72, 0.028, 14));
-    push("livery", new THREE.TubeGeometry(hoop, 72, 0.005, 8), -0.008, -0.025, 0);
+    push("carbon", new THREE.TubeGeometry(rim, 40, 0.012, 10));
+    push("livery", new THREE.TubeGeometry(rim, 40, 0.0025, 6), 0, 0.011, 0);
 
-    // Halo 前支柱和上环合入同一个碳纤维网格，所有机位都保留。翼形窄边朝向
-    // 车手，顶端逐渐展宽形成 Y 形接头，下端收进座舱前围的安装座。
-    const frontStay = [
-      // 中心 X、高度、纵向半长、横向半宽
-      [0.975, 0.548, 0.058, 0.049], [0.97, 0.58, 0.051, 0.041],
-      [0.962, 0.601, 0.041, 0.026], [0.953, 0.62, 0.034, 0.015],
-      [0.935, 0.657, 0.029, 0.010], [0.87, 0.795, 0.026, 0.009],
-      [0.835, 0.855, 0.025, 0.0095], [0.818, 0.88, 0.025, 0.012],
-      [0.804, 0.90, 0.025, 0.018], [0.792, 0.915, 0.025, 0.029],
-      [0.78, 0.928, 0.026, 0.047], [0.77, 0.94, 0.025, 0.076],
-      [0.766, 0.958, 0.021, 0.078],
-    ].map(([x, y, depth, width]) => Array.from({ length: 20 }, (_, i) => {
-      const a = i * Math.PI / 10;
-      return [x + depth * Math.cos(a), y, width * Math.sin(a)];
-    }));
-    push("carbon", loftRings(frontStay, true, true, true));
-    push("carbon", new RoundedBoxGeometry(0.12, 0.035, 0.114, 3, 0.016), 0.974, 0.572, 0);
-    for (const side of [-1, 1]) {
-      push("metal", new THREE.CylinderGeometry(0.005, 0.006, 0.003, 8), 0.947, 0.59, side * 0.042);
+    // 各机位共用同一套实体 Halo，无需切换时隐藏支柱或重建材质。
+    const { arch, trim, stay } = haloSections();
+    push("carbon", loftRings(arch, true, true, true));
+    push("livery", new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trim), 88, 0.0028, 6));
+    push("carbon", loftRings(stay, true, true, true));
+    const [fx, fy] = HALO_FRONT, [rx, ry, rz] = HALO_REAR;
+    for (const s of [-1, 1]) {
+      push("carbon", new RoundedBoxGeometry(0.11, 0.028, 0.078, 2, 0.012), rx, ry - 0.004, s * rz);
+      for (const dx of [-0.036, 0.036]) {
+        push("metal", new THREE.CylinderGeometry(0.005, 0.006, 0.003, 8), rx + dx, ry + 0.01, s * (rz - 0.013));
+      }
+      rod("metal", fx, fy, s * 0.011, fx, fy, s * 0.016, 0.005);
     }
 
-    // 后视镜支座延伸到单体壳外沿，镜面朝向座舱。
+    // 镜面、镜框和镜壳使用同一个局部坐标系，支架在镜框内侧与底部承托。
     for (const { side: s, pose } of mirrorMounts) {
-      const shell = new RoundedBoxGeometry(0.092, 0.068, 0.194, 2, 0.029);
-      const frame = new RoundedBoxGeometry(0.038, 0.062, 0.188, 2, 0.015);
-      const glass = new RoundedBoxGeometry(0.008, 0.047, 0.166, 2, 0.004);
+      const shell = new RoundedBoxGeometry(0.092, mirrorHeight + 0.023, mirrorWidth + 0.03, 2, 0.029);
+      const frame = new RoundedBoxGeometry(0.038, mirrorHeight + 0.016, mirrorWidth + 0.018, 2, 0.012);
+      const glass = new RoundedBoxGeometry(0.008, mirrorHeight + 0.002, mirrorWidth + 0.002, 2, 0.004);
       push("livery", shell.translate(0.06, 0.002, 0).applyMatrix4(pose));
       push("carbon", frame.translate(0.025, 0, 0).applyMatrix4(pose));
       push("glass", glass.translate(0.005, 0, 0).applyMatrix4(pose));
-      rod("carbon", 0.86, 0.53, s * 0.235, 1.013, 0.599, s * 0.375, 0.01, 1.4, 0.6);
-      rod("carbon", 0.72, 0.421, s * 0.44, 1.0, 0.597, s * 0.46, 0.01, 1.6, 0.6);
-      for (const x of [0.68, 0.855]) {
-        push("metal", new THREE.CylinderGeometry(0.009, 0.01, 0.004, 10), x, 0.596, s * 0.232);
-        push("susp", new THREE.CylinderGeometry(0.004, 0.004, 0.004, 6), x, 0.597, s * 0.232);
-      }
+      const inside = new THREE.Vector3(0.046, -0.027, -0.079 * s).applyMatrix4(pose);
+      const base = new THREE.Vector3(0.059, -0.023, 0.04 * s).applyMatrix4(pose);
+      rod("carbon", 0.987, 0.513, s * 0.214, ...inside.toArray(), 0.009, 1.55, 0.58);
+      rod("carbon", 0.768, 0.443, s * 0.49, ...base.toArray(), 0.01, 1.52, 0.55);
     }
   }
 
@@ -767,7 +812,7 @@ function f1PartGeometry() {
       return {
         x: 2.47 + sweep,
         y: 0.152 + gull,
-        z: v * 0.895,
+        z: v * 0.90,
         chord: 0.20 * (1 - 0.15 * av),
         thick: 0.10,
         angle: -0.14,
@@ -779,11 +824,11 @@ function f1PartGeometry() {
     push("livery", buildSweptAirfoil(v => {
       const av = Math.abs(v);
       const gull = 0.022 * Math.sin(av * Math.PI * 0.85);
-      const sweep = -0.16 * Math.pow(av, 1.45);
+      const sweep = -0.12 * Math.pow(av, 1.45);
       return {
         x: 2.36 + sweep,
         y: 0.198 + gull,
-        z: v * 0.89,
+        z: v * 0.90,
         chord: 0.17 * (1 - 0.15 * av),
         thick: 0.10,
         angle: -0.23,
@@ -794,13 +839,13 @@ function f1PartGeometry() {
     // 4) 第四层可调主翼片（Upper Flap，中央留出鼻锥通道）
     for (const sgn of [-1, 1]) {
       push("carbon", buildSweptAirfoil(u => {
-        const av = 0.16 + (u + 1) * 0.5 * 0.725;
+        const av = 0.16 + (u + 1) * 0.5 * 0.74;
         const gull = 0.018 * Math.sin(av * Math.PI * 0.85);
-        const sweep = -0.17 * Math.pow(av, 1.45);
+        const sweep = -0.062 * Math.pow(av, 1.45);
         return {
           x: 2.26 + sweep,
           y: 0.246 + gull,
-          z: sgn * av * 0.99,
+          z: sgn * av,
           chord: 0.145 * (1 - 0.18 * av),
           thick: 0.095,
           angle: -0.32,
@@ -817,17 +862,20 @@ function f1PartGeometry() {
       box("livery", 0.16, 0.12, 0.022, 2.48, 0.185, sgn * 0.085, 0, 0, 0.18);
 
       const epShape = new THREE.Shape();
-      epShape.moveTo(2.12, 0.105);
-      epShape.lineTo(2.62, 0.105);
-      epShape.quadraticCurveTo(2.74, 0.105, 2.74, 0.19);
-      epShape.quadraticCurveTo(2.72, 0.34, 2.52, 0.365);
-      epShape.lineTo(2.18, 0.345);
-      epShape.quadraticCurveTo(2.08, 0.32, 2.08, 0.22);
+      epShape.moveTo(2.153, 0.105);
+      epShape.lineTo(2.546, 0.105);
+      epShape.quadraticCurveTo(2.624, 0.107, 2.592, 0.161);
+      epShape.bezierCurveTo(2.532, 0.259, 2.438, 0.301, 2.268, 0.324);
+      epShape.lineTo(2.158, 0.333);
+      epShape.quadraticCurveTo(2.127, 0.332, 2.132, 0.296);
       epShape.closePath();
-      side("carbon", epShape, 0.018, 0.005, sgn * 0.905);
+      side("carbon", epShape, 0.012, 0.003, sgn * 0.905);
 
-      box("accent", 0.26, 0.016, 0.055, 2.42, 0.255, sgn * 0.935, sgn * 0.12, -sgn * 0.08, -0.22);
-      box("carbon", 0.48, 0.016, 0.065, 2.38, 0.104, sgn * 0.915);
+      push("accent", buildSweptAirfoil(v => ({
+        x: 2.365 - 0.022 * v, y: 0.228 + 0.005 * v, z: sgn * (0.932 + 0.03 * v),
+        chord: 0.202 - 0.023 * v, thick: 0.049, angle: -0.31, camber: 0.028,
+      }), 4, 8));
+      box("carbon", 0.415, 0.012, 0.068, 2.362, 0.104, sgn * 0.923);
     }
   }
 
@@ -924,7 +972,7 @@ function f1PartGeometry() {
 
   /* ---- 8. 翼型截面双叉臂悬挂（Aero Wishbones）+ 推拉杆 + 转向横拉杆 + 后传动半轴 ---- */
   const buildCornerSuspension = (zSgn, front) => {
-    const r = front ? WHEEL_R_F : WHEEL_R_R;
+    const r = WHEEL_R;
     const hubZ = (front ? WHEEL_FRONT_Z : WHEEL_REAR_Z) - (front ? 0.13 : 0.16);
     const ax = front ? WHEEL_FRONT_X : WHEEL_REAR_X;
     // 前叉臂内端嵌入鼻锥两侧，前端截面比前轴处更低、更窄。
@@ -1316,12 +1364,10 @@ export function create(car) {
     metalness: 0.95, roughness: 0.06, clearcoat: 1.0,
   });
   const headGroup = new THREE.Group();
-  headGroup.position.set(0.46, 0.722, 0);
+  headGroup.position.set(...HELMET);
   bodyMesh(G.helmet, helmetMat, headGroup);
   bodyMesh(G.visor, visorMat, headGroup);
-  const brow = bodyMesh(G.brow, carbon, headGroup);
-  brow.rotation.x = Math.PI / 2;
-  brow.position.y = 0.049;
+  const helmetTrim = bodyMesh(G.helmetTrim, suspMat, headGroup);
   chassis.add(headGroup);
 
   const glassMat = new THREE.MeshStandardMaterial({
@@ -1330,16 +1376,21 @@ export function create(car) {
   bodyMesh(geo.glass, glassMat);
 
   const steerWheelGroup = new THREE.Group();
-  steerWheelGroup.position.set(0.79, 0.588, 0);
+  steerWheelGroup.position.set(0.897, 0.545, 0);
   steerWheelGroup.rotation.order = "ZXY";
   steerWheelGroup.rotation.z = -0.42;
-  bodyMesh(G.steerWheel.frame, suspMat, steerWheelGroup);
-  const gloveMat = new THREE.MeshStandardMaterial({ color: 0x25272b, roughness: 0.89 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: livery.color, roughness: 0.82 });
-  bodyMesh(G.steerWheel.gloves, gloveMat, steerWheelGroup);
-  bodyMesh(G.steerWheel.trim, trimMat, steerWheelGroup);
+  bodyMesh(G.steerWheel.frame, carbon, steerWheelGroup);
+  const gloveMat = createGloveMaterial(livery.color);
+  bodyMesh(G.gloves, gloveMat, steerWheelGroup);
+  const sleeves = [bodyMesh(G.sleeve, gloveMat), bodyMesh(G.sleeve, gloveMat)];
+  poseSleeves(sleeves, steerWheelGroup);
   const steerScreenMat = new THREE.MeshBasicMaterial({ map: driverDisplay, toneMapped: false });
   const screen = new THREE.Mesh(G.steerWheel.face, steerScreenMat);
+  // 细小硬件仅在车手视角渲染，随屏幕一起预编译、切换和隐藏。
+  const controlMat = new THREE.MeshStandardMaterial({
+    map: controlPrintMap, vertexColors: true, roughness: 0.48, metalness: 0.2,
+  });
+  screen.add(new THREE.Mesh(G.steerWheel.controls, controlMat));
   screen.visible = false;
   steerWheelGroup.add(screen);
   chassis.add(steerWheelGroup);
@@ -1415,31 +1466,31 @@ export function create(car) {
   // 四轮总成：steer 组（前轮转向 + 刹车鼓/发光刹车盘/前轮眉翼）→ spin 组（圆肩轮胎 + 18寸轮毂导流罩 + 锁止螺母）
   const tread = F1_TEX.tread, sidewall = F1_TEX.sidewall;
   const wheels = { steer: [], spin: [] };
+  const fineParts = [helmetTrim, steerWheelGroup, ...sleeves];
+  const wheelDetails = [];
   const tireMat = new THREE.MeshStandardMaterial(tread);
   const wallMat = new THREE.MeshStandardMaterial({ map: sidewall, roughness: 0.66 });
   tireMat.onBeforeCompile = wallMat.onBeforeCompile = tireContactShading;
   const coverMat = new THREE.MeshStandardMaterial({ color: 0x222328, metalness: 0.65, roughness: 0.37 });
-  const nutMat = new THREE.MeshStandardMaterial({ color: 0xaaa191, metalness: 0.85, roughness: 0.28 });
+  const nutMat = new THREE.MeshStandardMaterial({ color: 0x928675, metalness: 0.85, roughness: 0.28 });
 
   const allMats = [
     livery, liveryDark, accentMat, carbon, suspMat, metalMat, flapMat,
     brakeMat, brakeCoreMat, discMat, helmetMat, visorMat, steerScreenMat, numMat,
-    tireMat, wallMat, coverMat, nutMat, aoMat, glassMat, gloveMat, trimMat,
+    tireMat, wallMat, coverMat, nutMat, aoMat, glassMat, gloveMat, controlMat,
   ];
   if (finMat !== numMat) allMats.push(finMat);
 
   const mkWheel = (x, z, front) => {
-    const r = front ? WHEEL_R_F : WHEEL_R_R;
     const w = front ? WHEEL_FRONT_W : WHEEL_REAR_W;
     const tireGeo = front ? G.tireF : G.tireR;
     const coverGeo = front ? G.coverF : G.coverR;
-    const ringGeo = front ? G.rimRingF : G.rimRingR;
     const uprightGeo = front
       ? (z >= 0 ? G.uprightFP : G.uprightFN)
       : (z >= 0 ? G.uprightRP : G.uprightRN);
 
     const steer = new THREE.Group();
-    steer.position.set(x, r, z);
+    steer.position.set(x, WHEEL_R, z);
 
     // 转向节静态组件（刹车鼓、发光刹车盘、卡钳、前轮眉导流翼）：无负向缩放，确保法线全部朝外
     const upright = new THREE.Group();
@@ -1462,14 +1513,20 @@ export function create(car) {
     const coverOut = new THREE.Mesh(coverGeo, coverMat);
     if (outSign < 0) coverOut.rotation.y = Math.PI;
 
-    const ringOut = new THREE.Mesh(ringGeo, accentMat);
-    ringOut.position.z = outSign * (w * 0.5 + 0.009);
+    const ringOut = new THREE.Mesh(G.rimRing, accentMat);
+    ringOut.position.z = outSign * (w * 0.5 + 0.003);
     if (outSign < 0) ringOut.rotation.y = Math.PI;
 
     const nutOut = new THREE.Mesh(G.wheelNut, nutMat);
-    nutOut.position.z = outSign * (w * 0.5 - 0.012);
+    nutOut.position.z = outSign * (w * 0.5 - 0.019);
+    if (outSign < 0) nutOut.rotation.y = Math.PI;
 
     spin.add(tire, coverOut, ringOut, nutOut);
+    fineParts.push(ringOut, nutOut, uDisc, uCal);
+    wheelDetails.push(
+      { mesh: tire, near: tireGeo, far: front ? G.distantTireF : G.distantTireR },
+      { mesh: coverOut, near: coverGeo, far: front ? G.distantCoverF : G.distantCoverR },
+    );
     steer.add(spin);
     root.add(steer);
 
@@ -1483,7 +1540,8 @@ export function create(car) {
 
   root.userData = {
     wheels,
-    wheelR: WHEEL_R_R,
+    fineParts, wheelDetails, distant: false,
+    wheelR: WHEEL_R,
     brakeMat,
     brakeCoreMat,
     brakeGlowObj,
@@ -1498,6 +1556,7 @@ export function create(car) {
     headGroup,
     screen,
     steerWheelGroup,
+    sleeves,
     f1Roll: 0,
     f1Pitch: 0,
     allMats,
@@ -1508,8 +1567,13 @@ export function create(car) {
 }
 
 // 只隐藏会穿过眼点的头盔。对手和车外视角不需要刷新方向盘仪表。
-export function setDriverView(root, car, blend) {
+export function setDriverView(root, car, blend, distant = false) {
   const u = root.userData;
+  if (distant !== u.distant) {
+    u.distant = distant;
+    for (const part of u.fineParts) part.visible = !distant;
+    for (const { mesh, near, far } of u.wheelDetails) mesh.geometry = distant ? far : near;
+  }
   u.headGroup.visible = blend < 0.62;
   u.screen.visible = blend > 0.55 && root.visible;
   if (u.screen.visible) updateDriverDisplay(car);
@@ -1568,6 +1632,7 @@ export function sync(root, car, ctx) {
 
     const steerKick = kerbKick * 0.045;
     u.steerWheelGroup.rotation.x = THREE.MathUtils.clamp(u.steerVis * 9, -1.35, 1.35) + steerKick;
+    poseSleeves(u.sleeves, u.steerWheelGroup);
     if (u.headGroup) {
       u.headGroup.rotation.y = -(car.steer || 0) * 0.42;
       u.headGroup.rotation.x = (car.steer || 0) * 0.12 + kerbRollJolt * 1.8;

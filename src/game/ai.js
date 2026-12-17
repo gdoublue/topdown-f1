@@ -11,7 +11,7 @@ import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
 // Super Driver Pro（原 geminiDriver）已拆分到独立模块
-import { geminiDriver, resetApexCapCache } from "./geminiDriver.js";
+import { geminiDriver, getApexReleaseCap, resetApexCapCache } from "./geminiDriver.js";
 // 算法沙箱：driveAI 统一给 driver 传只读视图（玩家改不到游戏数值）
 import { driverCarView, driverCarsView, perfAliasOf, DRIVER_THIS } from "./driverSandbox.js";
 
@@ -1298,7 +1298,10 @@ export function superDriver(car, out, dt, otherCars) {
   let idealLatM = f1.f1Lat[iMid];
   let idealLatF = f1.f1Lat[iFar];
 
-  if (hasPackCornerDefense) {
+  if (isLinear && otherCars?.length > 1) {
+    // 并排冲刺时沿本车所在车道前瞻，避免多台车同时切进中线。
+    idealLatN = idealLatM = idealLatF = clamp(carLatNow, -maxLatF, maxLatF);
+  } else if (hasPackCornerDefense) {
     // ★ F1 混战内线防守与抢位意识：当身后或身旁有对手跟进且前方即将入弯时，
     // 绝不拉向外侧路肩开门揖盗，而是主动切向弯道内侧 (+upcomingSign) 提前封死内线走廊！
     // 注意：仅修正弯心之前的入弯前瞻点（lookDist <= distToCorner + 12），绝不篡改已越过弯心的出弯/反打前瞻点！
@@ -2084,6 +2087,13 @@ export function applyCarConfig(car, cfg) {
   if (cfg.perf.maxSpeed) car.perf.maxSpeed = [...cfg.perf.maxSpeed];
   car.vTarget = buildCarVTarget(car.perf);
   return car;
+}
+
+// 发车准备期间只建内置算法需要的速度表，不执行驾驶决策或推进物理。
+export function prepareDriverPlan(car) {
+  if (car.driver === geminiDriver) getApexReleaseCap(car.perf);
+  else if (car.driver === superDriver) getSuperCornerCap(car.perf);
+  else if (car.driver === driveSmoothCruiser) getCruiseCornerCap(car.perf);
 }
 
 // 控制量对象跨帧复用，切换到只写 up/brake 的算法时不能沿用上个算法的模拟踏板。

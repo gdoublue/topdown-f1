@@ -1,13 +1,16 @@
 import * as THREE from "three";
 
 // 镜壳、玻璃与反射相机共用安装位姿。局部 -X 是镜面朝向，+Z 是车手右手侧。
+const yaw = 0.19, tilt = 0.074;
+// FIA 2024 §14.2.2 沿车身纵轴投影的反射面为 200 × 50 mm。
+export const mirrorWidth = 0.2 / Math.cos(yaw), mirrorHeight = 0.05 / Math.cos(tilt);
 export const mirrorMounts = [-1, 1].map(side => {
-  const pose = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, -side * 0.19, -0.115, "YXZ"));
-  pose.setPosition(0.967, 0.624, side * 0.435);
+  const pose = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, -side * yaw, -tilt, "YXZ"));
+  pose.setPosition(1.21, 0.58, side * 0.525);
   return { side, pose };
 });
 
-const width = 224, height = 64;
+const width = 224, height = 56;
 const normal = new THREE.Vector3(), ray = new THREE.Vector3();
 const viewport = new THREE.Vector4(), scissor = new THREE.Vector4();
 
@@ -24,7 +27,7 @@ function createFace({ pose }) {
   map.minFilter = map.magFilter = THREE.LinearFilter;
   // 主帧缓冲已经过色调映射并编码为 sRGB。按 RGBA8 原样拷贝，采样时只做水平镜像。
   const surface = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.162, 0.045).rotateY(-Math.PI / 2),
+    new THREE.PlaneGeometry(mirrorWidth, mirrorHeight).rotateY(-Math.PI / 2),
     new THREE.ShaderMaterial({
       uniforms: { rear: { value: map } },
       vertexShader: `
@@ -48,23 +51,38 @@ function createFace({ pose }) {
 // 全场共用一对镜面，仅在车手视角将它们挂到当前车身。借用主画布一小块区域，
 // GPU 直接拷贝到纹理，沿用主画面的抗锯齿和色调映射，不做像素回读。
 export function createRearMirrors() {
-  const camera = new THREE.PerspectiveCamera(14.5, width / height, 0.12, 200);
+  const camera = new THREE.PerspectiveCamera(12.7, width / height, 0.12, 200);
   const frustum = new THREE.Frustum();
   const projection = new THREE.Matrix4();
   const pair = new THREE.Group();
   pair.add(...mirrorMounts.map(createFace));
+  const hidden = [];
   let next = 0, last = -Infinity;
+
+  // 只准备着色器和空纹理。实际的后方场景仍只在进入座舱后绘制。
+  function prepare(renderer, scene, eye) {
+    renderer.compile(pair, eye, scene);
+    for (const face of pair.children) renderer.initTexture(face.material.uniforms.rear.value);
+  }
+
+  function hideSurface(object) {
+    if (object.isMesh || object.isSprite || object.isLine || object.isPoints) {
+      hidden.push(object);
+      object.visible = false;
+    }
+  }
 
   function render(renderer, scene, eye, car) {
     const body = car.userData.chassis;
     const changed = pair.parent !== body;
     const now = performance.now();
-    // 切换焦点时同时填满可见的镜子，之后双镜交替刷新，通常每侧 30 Hz，低画质 15 Hz。
+    // 初次进入和换车也每帧只刷新一侧。第二帧优先补齐空镜，再按画质限频。
     if (!changed && now - last < 1000 / (renderer.shadowMap.enabled ? 60 : 30) - 1) return;
     renderer.getViewport(viewport);
     if (viewport.z < width || viewport.w < height) return;
     if (changed) {
       body.add(pair);
+      next = 0;
       for (const face of pair.children) face.visible = false;
     }
     pair.updateWorldMatrix(true, true);
@@ -80,31 +98,31 @@ export function createRearMirrors() {
     renderer.getScissor(scissor);
     const crop = renderer.getScissorTest();
     const { autoUpdate, needsUpdate } = renderer.shadowMap;
-    const visible = car.visible;
+    const face = pair.children[next];
     try {
-      car.visible = false;
+      // 整车隐藏会连同刹车点光源一起剔除，导致赛道和车漆重新编译一套无点光源着色器。
+      // 只屏蔽当前可见的表面，保留与主画面相同的灯光和阴影配置。
+      car.traverseVisible(hideSurface);
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
       renderer.setViewport(0, 0, width, height);
       renderer.setScissor(0, 0, width, height);
       renderer.setScissorTest(true);
-      for (let i = 0; i < (changed && left && right ? 2 : 1); i++) {
-        const face = pair.children[next];
-        aimMirror(camera, face.matrixWorld, eye.position);
-        renderer.render(scene, camera);
-        renderer.copyFramebufferToTexture(face.material.uniforms.rear.value);
-        face.visible = true;
-        next = 1 - next;
-      }
-      last = now;
+      aimMirror(camera, face.matrixWorld, eye.position);
+      renderer.render(scene, camera);
+      renderer.copyFramebufferToTexture(face.material.uniforms.rear.value);
     } finally {
-      car.visible = visible;
+      for (const surface of hidden) surface.visible = true;
+      hidden.length = 0;
       renderer.shadowMap.autoUpdate = autoUpdate;
       renderer.shadowMap.needsUpdate = needsUpdate;
       renderer.setViewport(viewport);
       renderer.setScissor(scissor);
       renderer.setScissorTest(crop);
     }
+    face.visible = true;
+    next = 1 - next;
+    last = left && right && !pair.children[next].visible ? -Infinity : now;
   }
 
-  return { render, hide: () => pair.removeFromParent() };
+  return { prepare, render, hide: () => pair.removeFromParent() };
 }

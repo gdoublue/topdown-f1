@@ -5,7 +5,7 @@ import { brakeLoad, chassisFor, estimatedWheelAngle, wheelYaw } from "../../car/
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { roadAt, pts, nor, tan } from "../../track/geometry.js";
-import { sampleGroundMeshY, kerbLiftAt } from "../track/props.js";
+import { contactFloor, sampleGroundMeshY, kerbLiftAt } from "../track/props.js";
 import { nearestIndex } from "../../car/physics.js";
 import { impactMotion } from "../../game/impacts.js";
 
@@ -169,7 +169,7 @@ export function numberTexture(num, fillColor = "#f5f6f8") {
 /* 车底地面效应接触暗影贴图（Contact AO Shadow）：
    绘制文丘里底板暗区 + 前后翼投影 + 四个轮胎接地斑（Contact Patch）深色核心，
    紧贴沥青表面渲染，彻底消除侧向阳光下底盘与轮胎的"悬浮感"。 */
-export function contactShadowTexture() {
+export function contactShadowTexture(draw = drawFormulaShadow) {
   const W = 256, H = 128;
   const cv = document.createElement("canvas");
   cv.width = W; cv.height = H;
@@ -191,6 +191,39 @@ export function contactShadowTexture() {
     c.restore();
   };
 
+  draw(blob, W, H);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// 同款车共用遮蔽贴图。不同车模的轮距和接地斑位置各自独立。
+const roadCarShadows = new WeakMap();
+export function createRoadCarShadow(template, hubs) {
+  const length = 5.9, width = 3.2;
+  const shadowMap = roadCarShadows.get(template) ?? contactShadowTexture((blob, w, h) => {
+    const sx = w / length, sz = h / width;
+    // 封闭底盘的柔和遮蔽与四个实测胎印。即便关掉动态投影也保留轮下暗部。
+    blob(w / 2, h / 2, 2.85 * sx, 1.20 * sz, 0.73);
+    for (const end of [-1, 1]) blob(w / 2 + end * 1.54 * sx, h / 2, 1.26 * sx, 1.10 * sz, 0.55);
+    for (const { position: p } of hubs) {
+      const x = w / 2 + p.x * sx, y = h / 2 + p.z * sz;
+      blob(x, y, 0.47 * sx, 0.34 * sz, 0.68);
+      blob(x, y, 0.20 * sx, 0.21 * sz, 0.91);
+    }
+  });
+  roadCarShadows.set(template, shadowMap);
+  const geo = new THREE.PlaneGeometry(length, width, 4, 4).rotateX(-Math.PI / 2);
+  geo.attributes.position.setUsage(THREE.DynamicDrawUsage);
+  const shadow = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    map: shadowMap, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  }));
+  shadow.renderOrder = 1;
+  return shadow;
+}
+
+function drawFormulaShadow(blob, W, H) {
   // 主底板与侧箱文丘里通道核心暗影（x: -2.0..+1.3m）
   blob(W * 0.45, H * 0.5, W * 0.36, H * 0.35, 0.78);
   // 鼻锥与前翼下方柔和暗影（x: +1.5..+2.6m）
@@ -205,10 +238,6 @@ export function contactShadowTexture() {
   blob(fx, H * 0.5 + fz, W * 0.085, H * 0.13, 0.88);
   blob(rx, H * 0.5 - rz, W * 0.095, H * 0.15, 0.90);
   blob(rx, H * 0.5 + rz, W * 0.095, H * 0.15, 0.90);
-
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
 // 车底接触暗影贴图与平面（F1 与越野卡车共用）
@@ -229,14 +258,16 @@ export function syncCarPose(root, car, dt) {
   const spd = Math.abs(car.speed || 0);
   const surf = car.surf ?? 0;
 
-  const { frontX, rearX, wheelbase, frontZ, rearZ } = chassisFor(car);
+  const u = root.userData;
+  const support = u.wheelSupport;
+  const { frontX, rearX, wheelbase, frontZ, rearZ } = support ?? chassisFor(car);
   const halfTrack = (frontZ + rearZ) * 0.5;
-  // 车身支撑面与物理胎印使用同一底盘尺寸。
+  // 有独立轮组时按车模轮距取样，其他车辆沿用物理底盘尺寸。
   let roadY = car.roadY || 0;
   let roadPitch = car.roadPitch || 0;
   let roadRoll = car.roadRoll || 0;
   let kerbLift = 0, frontLift = 0;
-  if (car.trackS != null && surf !== 2) {
+  if (car.trackS != null && (support || surf !== 2)) {
     const nearI = car.nearIdx || 0;
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
     const lx = -sa, lz = ca;
@@ -244,6 +275,11 @@ export function syncCarPose(root, car, dt) {
     const sampleWheelSurf = (ax, lat) => {
       const wx = car.x + ca * ax + lx * lat;
       const wz = car.y + sa * ax + lz * lat;
+      // 独立悬挂按每个车轮实际踩到的表面拟合车身。立交下方仍用本层道路剖面。
+      if (support) {
+        const y = contactFloor(wx, wz) - 0.05;
+        if (y < roadY + 1.5) return y;
+      }
       const near = nearestIndex(wx, wz, nearI);
       const pNear = roadAt(near.s);
       const idx = near.i;
@@ -271,43 +307,45 @@ export function syncCarPose(root, car, dt) {
     roadRoll = (leftY - rightY) / (2 * halfTrack);
     const midY = frontY - frontX * roadPitch;
 
-    // 四轮硬防下陷支撑：凹谷/马鞍形扭曲路面上抬高底盘，确保四轮任一轮都不低于沥青面
-    const pFL = midY + frontX * roadPitch + frontZ * roadRoll;
-    const pFR = midY + frontX * roadPitch - frontZ * roadRoll;
-    const pRL = midY + rearX * roadPitch + rearZ * roadRoll;
-    const pRR = midY + rearX * roadPitch - rearZ * roadRoll;
-    const maxPen = Math.max(0, yFL - pFL, yFR - pFR, yRL - pRL, yRR - pRR);
-    roadY = midY + maxPen;
+    roadY = midY;
+    if (!support) {
+      // 固定轮组必须把整车抬到最高支点。独立悬挂由各轮单独补偿高差。
+      const pFL = midY + frontX * roadPitch + frontZ * roadRoll;
+      const pFR = midY + frontX * roadPitch - frontZ * roadRoll;
+      const pRL = midY + rearX * roadPitch + rearZ * roadRoll;
+      const pRR = midY + rearX * roadPitch - rearZ * roadRoll;
+      const maxPen = Math.max(0, yFL - pFL, yFR - pFR, yRL - pRL, yRR - pRR);
+      roadY += maxPen;
+    }
   }
 
   // 四个接地点已包含独立的路缘高差，不再按车身中心的地表类型整体抬升。
-  const u = root.userData;
   const stepDt = Math.min(dt || 0.016, 0.05);
   u.kerbLift = kerbLift;
 
-  // 冲出赛道进入草坪 (surf === 2) 时：直接采样 3D 草地三角形网格的精确高度与法向坡度，
-  // 既可平滑贴合草坪起伏，又通过 Math.max 硬下限保证车身与四轮 100% 绝不陷入草地网格以下
-  const gCenter = sampleGroundMeshY(car.x, car.y);
-  const targetOffTrack = surf === 2 ? 1 : 0;
-  u.offTrackBlend = (u.offTrackBlend || 0)
-    + (targetOffTrack - (u.offTrackBlend || 0)) * Math.min(1, stepDt * (surf === 2 ? 6.5 : 14));
-
   let baseY = roadY + 0.054;
-  if (u.offTrackBlend > 0.001) {
-    const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
-    const gFront = sampleGroundMeshY(car.x + ca * frontX, car.y + sa * frontX);
-    const gRear = sampleGroundMeshY(car.x + ca * rearX, car.y + sa * rearX);
-    const gLeft = sampleGroundMeshY(car.x - sa * halfTrack, car.y + ca * halfTrack);
-    const gRight = sampleGroundMeshY(car.x + sa * halfTrack, car.y - ca * halfTrack);
-    const grassTop = Math.max(gCenter, 0.5 * (gFront + gRear), 0.5 * (gLeft + gRight));
-    const grassPitch = (gFront - gRear) / wheelbase;
-    const grassRoll = (gLeft - gRight) / (2 * halfTrack);
-    const b = u.offTrackBlend;
-    baseY = Math.max(grassTop + 0.024, baseY * (1 - b) + (grassTop + 0.028) * b);
-    roadPitch = roadPitch * (1 - b) + grassPitch * b;
-    roadRoll = roadRoll * (1 - b) + grassRoll * b;
-  } else {
-    baseY = Math.max(baseY, gCenter + 0.020);
+  // 独立悬挂已逐轮采样草肩和铺装层，避免车身中心越过白线时整车切换高度。
+  if (!support) {
+    const gCenter = sampleGroundMeshY(car.x, car.y);
+    const targetOffTrack = surf === 2 ? 1 : 0;
+    u.offTrackBlend = (u.offTrackBlend || 0)
+      + (targetOffTrack - (u.offTrackBlend || 0)) * Math.min(1, stepDt * (surf === 2 ? 6.5 : 14));
+    if (u.offTrackBlend > 0.001) {
+      const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
+      const gFront = sampleGroundMeshY(car.x + ca * frontX, car.y + sa * frontX);
+      const gRear = sampleGroundMeshY(car.x + ca * rearX, car.y + sa * rearX);
+      const gLeft = sampleGroundMeshY(car.x - sa * halfTrack, car.y + ca * halfTrack);
+      const gRight = sampleGroundMeshY(car.x + sa * halfTrack, car.y - ca * halfTrack);
+      const grassTop = Math.max(gCenter, 0.5 * (gFront + gRear), 0.5 * (gLeft + gRight));
+      const grassPitch = (gFront - gRear) / wheelbase;
+      const grassRoll = (gLeft - gRight) / (2 * halfTrack);
+      const b = u.offTrackBlend;
+      baseY = Math.max(grassTop + 0.024, baseY * (1 - b) + (grassTop + 0.028) * b);
+      roadPitch = roadPitch * (1 - b) + grassPitch * b;
+      roadRoll = roadRoll * (1 - b) + grassRoll * b;
+    } else {
+      baseY = Math.max(baseY, gCenter + 0.020);
+    }
   }
 
   // 由前轮左右高差的瞬时变化反馈方向盘；轮胎已经贴合肋面，车身无需再叠加正弦跳动。

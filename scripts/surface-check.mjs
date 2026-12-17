@@ -10,11 +10,56 @@ import { addSkid, clearEffects, skids } from "../src/game/effects.js";
 import { projectSkid } from "../src/render3d/skidProjection.js";
 import { asphaltGeometry, buildKerbs, kerbLiftAt, prepareGroundSampler } from "../src/render3d/track/props.js";
 import { kerbGeometry } from "../src/render3d/track/kerbs.js";
+import { createSurfaceCuller } from "../src/render3d/track/surfaceTiles.js";
 import { asphaltTextures, ASPHALT_TILE, WEAR_SPAN } from "../src/render3d/track/shared.js";
 import { astraPlan, sample } from "../src/game/astraLine.js";
 
 const circuits = ["shanghai", "spa", "silverstone", "monza", "redbullring"];
 const close = (a, b, tolerance = 1e-6) => assert.ok(Math.abs(a - b) < tolerance, a + " ≠ " + b);
+
+test("地面分区不丢面、不重复，镜面裁剪后主视角仍能绘制完整路面", () => {
+  const source = new THREE.PlaneGeometry(160, 160, 128, 128).rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(source, new THREE.MeshBasicMaterial());
+  mesh.position.set(200, 0, 300);
+  mesh.updateMatrixWorld();
+  const cull = createSurfaceCuller([mesh, new THREE.Group()]);
+  const { groups, index, attributes } = mesh.geometry;
+  assert.equal(attributes.position, source.attributes.position);
+  assert.equal(attributes.uv, source.attributes.uv);
+  const faces = (array, start, count, dest) => {
+    for (let i = start; i < start + count; i += 3) dest.add(array[i] + "," + array[i + 1] + "," + array[i + 2]);
+  };
+  const expected = new Set();
+  faces(source.index.array, 0, source.index.count, expected);
+  const camera = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 200);
+  camera.rotation.x = -Math.PI / 2;
+  function view(x, zoom) {
+    camera.position.set(x, 100, 300);
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    cull(null, null, camera);
+    const visible = new Set();
+    for (const group of groups) faces(index.array, group.start, group.count, visible);
+    assert.equal(visible.size * 3, groups.reduce((n, g) => n + g.count, 0));
+    return visible;
+  }
+  assert.deepEqual(view(200, 1), expected);
+  assert.equal(groups.length, 1);
+  const partial = view(200, 4);
+  assert.ok(partial.size > 0 && partial.size < expected.size);
+  // 视野内所有顶点所在的三角形都必须保留，包括跨分区边界的面。
+  const pos = attributes.position, ids = source.index.array;
+  for (let i = 0; i < ids.length; i++) {
+    if (Math.abs(pos.getX(ids[i])) > 25 || Math.abs(pos.getZ(ids[i])) > 25) continue;
+    const a = i - i % 3;
+    assert.ok(partial.has(ids[a] + "," + ids[a + 1] + "," + ids[a + 2]));
+  }
+  assert.equal(view(500, 1).size, 0);
+  assert.deepEqual(view(200, 1), expected);
+  assert.equal(groups.length, 1);
+});
+
 function edge(i, side, beyond, along = 0) {
   const off = (G.hw[i] + beyond) * side;
   return {

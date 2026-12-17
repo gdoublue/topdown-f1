@@ -35,9 +35,9 @@ export function syncCarMesh(root, car, dt) {
   applyGhost(root, ctx.ghostA);
 }
 
-export function setDriverView(root, car, blend) {
+export function setDriverView(root, car, blend, distant = false) {
   const u = root.userData;
-  if (u.modelId === "f1") return f1.setDriverView(root, car, blend);
+  if (u.modelId === "f1") return f1.setDriverView(root, car, blend, distant);
   // 封闭车顶会挡住视线。退出时仍须尊重幽灵车和退赛状态。
   if (!u.isGlb || u.glbReady) root.visible = blend <= 0.6 && u.lastAlpha > 0.02;
 }
@@ -51,7 +51,7 @@ export { isSu7Car } from "./su7.js";
 export { isOffroadCar } from "./offroad.js";
 export { isYangwangCar } from "./yangwang.js";
 
-export async function preloadCars(cars, onProgress) {
+export async function preloadCars(cars, onProgress, { requireModels = false } = {}) {
   const needed = new Set();
   for (const car of (cars || [])) {
     if (!car) continue;
@@ -86,6 +86,7 @@ export async function preloadCars(cars, onProgress) {
       progressMap.set(m, 1);
       update();
     }).catch(err => {
+      if (requireModels) throw err;
       console.warn("[render3d] preloadCars model load err:", err);
       progressMap.set(m, 1);
       update();

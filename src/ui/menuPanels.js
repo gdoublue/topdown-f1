@@ -1,4 +1,4 @@
-// 开局菜单门面层：委托给统一控制器 LobbyMenu（内含 PC / 手机双套独立视图与三步开局导航栈）
+// 开局菜单门面层：大厅、备赛房间与联机流程
 import { LobbyMenu } from "./LobbyMenu.js";
 
 let lobby = null;
@@ -20,12 +20,8 @@ export function showModeStep() {
   lobby?.showModeStep();
 }
 
-export function showCarStep(m, carId = null) {
-  lobby?.showCarStep(m, carId);
-}
-
-export function showTrackStep(trackId = null) {
-  lobby?.showTrackStep(trackId);
+export function showRaceRoom(mode, setup) {
+  lobby?.showRaceRoom(mode, setup);
 }
 
 export function showOnlineStep() {
@@ -42,8 +38,4 @@ export function openStartModal() {
 
 export function closeStartModal() {
   lobby?.close();
-}
-
-export function renderCarCards() {
-  lobby?.renderCarCards();
 }

@@ -32,6 +32,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 import { createCar, stepCar, resolveCarCollisions, finishedCarInput, getCarDistance, CAR_LENGTH } from "../src/car/physics.js";
+import { updateSlipstreams } from "../src/car/slipstream.js";
 import {
   AI_CONFIGS, buildGridSlots, rosterForPlayer, secondSeatConfig, applyCarConfig, createAIInput, lineX, lineY,
 } from "../src/game/ai.js";
@@ -242,9 +243,9 @@ function compileForRun(algo, opt) {
 const CAR_FIELDS = [
   "x", "y", "angle", "speed", "steer", "nearIdx", "trackS", "raceDist", "lap",
   "finished", "half", "inUp", "inBrake", "inSteer", "accel", "braking", "surf",
-  "gLat", "gLon", "gTotal", "idx", "best", "last", "total", "prevSpeed", "shake",
+  "gLat", "gLon", "gTotal", "idx", "best", "last", "total", "prevSpeed", "shake", "slipstream",
 ];
-const OPP_FIELDS = ["x", "y", "angle", "speed", "nearIdx", "trackS", "raceDist", "lap", "finished"];
+const OPP_FIELDS = ["x", "y", "angle", "speed", "nearIdx", "trackS", "raceDist", "lap", "finished", "slipstream"];
 // 内置算法用来存记忆的字段：篡改对手这些字段等于干扰别人的 AI
 const OPP_STATE = [
   "_latOffset", "_cruiseStuck", "_cruiseRev", "_cruiseMoved", "_cruiseOTSide",
@@ -418,6 +419,7 @@ function runRace(job) {
 
     live.length = 0;
     for (const c of cars) if (!c.finished) live.push(c);
+    updateSlipstreams(live, stepDt);
 
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];

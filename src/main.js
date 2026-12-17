@@ -4,21 +4,22 @@ import { TOTAL_LAPS, effectiveLaps, setRaceLaps, RACE_LAPS } from "./config.js";
 import { TRACKS, getTrack } from "./track/tracks.js";
 import { pts, tan, N, switchTrack, currentTrack, currentTrackId } from "./track/geometry.js";
 import { createCar, stepCar, resolveCarCollisions, finishedCarInput, nearestIndex, updateRoadProfile } from "./car/physics.js";
+import { updateSlipstreams } from "./car/slipstream.js";
 import { getRandomPartLivery } from "./car/render.js";
 import { resetCamera, updateCamera, setZoomScale, cam } from "./game/camera.js";
 import { initInput, input, NO_INPUT } from "./game/input.js";
 import { initScreenWakeLock } from "./game/screenWakeLock.js";
 import * as fx from "./game/effects.js";
 import { race, resetRace, startRaceCountdown, tickCountdown, initCarRaceState, updateCarLap, simClock, advanceSimClock, resetSimClock } from "./game/race.js";
-import { preloadCars } from "./render3d/car/index.js";
-import { showSingleLoading, updateSingleProgress, showMultiLoading, updateMultiProgress, hideRaceLoading } from "./ui/loadingUI.js";
+import { showSingleLoading, updateSingleProgress, showMultiLoading, updateMultiProgress, showLoadError, hideRaceLoading } from "./ui/loadingUI.js";
 import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, updateSpeedHUD, updatePitNotice, setOnSelectCar, showStartLights, hideStartLights } from "./game/hud.js";
 import { initTuner, syncTuner, setTunerEnabled } from "./game/tuner.js";
 import {
-  initMenuPanels, currentStep, showModeStep, showCarStep, showTrackStep, showOnlineStep,
-  setOnlineSubView, openStartModal, closeStartModal, renderCarCards
+  initMenuPanels, currentStep, showModeStep, showRaceRoom, showOnlineStep,
+  setOnlineSubView, openStartModal, closeStartModal
 } from "./ui/menuPanels.js";
 import { trackThumbUrl } from "./ui/trackThumb.js";
+import { LAP_CHOICES } from "./ui/menu/menuData.js";
 import { initTouchControls, syncTouchControlsVisibility } from "./ui/TouchControls.js";
 import { MobileRaceControls, stepCarByRank, isMobileRaceUI } from "./ui/MobileRaceControls.js";
 import {
@@ -26,7 +27,7 @@ import {
 } from "./ui/autopilot.js";
 import { initMinimap, drawMinimap } from "./game/minimap.js";
 import * as audio from "./game/audio.js";
-import { AI_CONFIGS, rosterForPlayer, secondSeatConfig, applyCarConfig, buildGridSlots, createAIInput, driveAI, AI_RESTART_DELAY, rebuildAITrack } from "./game/ai.js";
+import { AI_CONFIGS, rosterForPlayer, secondSeatConfig, applyCarConfig, buildGridSlots, createAIInput, driveAI, AI_RESTART_DELAY, prepareDriverPlan } from "./game/ai.js";
 import { conn } from "./net/connection.js";
 import { rtc } from "./net/rtc.js";
 import {
@@ -44,9 +45,9 @@ import {
   computeBackingSize, noteViewport, sampleFrameQuality, getQualityStats, getQualityInfo
 } from "./game/renderQuality.js";
 import {
-  init3D, resize3D, applyQuality3D, render3D, cycleCamera3D, getCamera3DLabel, getCamera3DId,
-  setCameraMode3D, CAMERA_MODES, setLookLeft3D, setLookRight3D
-} from "./render3d/renderer.js";
+  cycleCameraMode as cycleCamera3D, getCamera3DLabel, getCamera3DId,
+  setCameraModeById as setCameraMode3D, CAMERA_MODES,
+} from "./render3d/cameraModes.js";
 
 function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, c =>
@@ -98,8 +99,9 @@ function updateNetworkDisplay() {
 }
 let fpsFrames = 0;
 let fpsWindowStart = 0;
-// 【3D】画布交给 WebGL；分辨率仍由 renderQuality 动态机制控制（后备像素 ≠ CSS 尺寸）
-init3D(canvas);
+// 大厅只依赖机位列表，进入比赛才为选中的赛道建立 WebGL 场景。
+let graphics = null;
+const loadGraphics = () => import("./render3d/renderer.js");
 let qualityInfoEl = null;
 
 initMinimap();
@@ -307,26 +309,83 @@ function releaseFocusAutopilot(silent = false) {
 setOnSelectCar(switchFocusCar);
 
 
-let currentLoadSeq = 0;
-function loadModelsAndStartRace(targetCars) {
-  const seq = ++currentLoadSeq;
-  showSingleLoading("正在加载比赛赛车模型…", "下载并解析真实 3D 车模，完毕后开始发车");
-  preloadCars(targetCars, (progress) => {
-    if (seq !== currentLoadSeq) return;
-    updateSingleProgress(progress, progress >= 1 ? "所有模型加载完毕，准备发车！" : ("模型加载中 " + Math.round(progress * 100) + "%"));
-  }).then(() => {
-    if (seq !== currentLoadSeq) return;
-    setTimeout(() => {
-      if (seq !== currentLoadSeq) return;
-      hideRaceLoading();
-      startRaceCountdown();
-    }, 200);
-  }).catch(err => {
-    console.error("[main] loadModels err:", err);
-    if (seq !== currentLoadSeq) return;
-    hideRaceLoading();
-    startRaceCountdown();
+let preparingGrid = false;
+function afterPaint() {
+  return new Promise(resolve => {
+    if (document.hidden) setTimeout(resolve, 0);
+    else requestAnimationFrame(() => setTimeout(resolve, 0));
   });
+}
+
+async function loadRaceScene(targetCars, online = false, spectator = false) {
+  const raceId = online ? netrace.raceId : null;
+  const current = () => started && cars === targetCars && (!online || (netrace.active && netrace.raceId === raceId));
+  preparingGrid = true;
+  hideStartLights();
+  startLitShown = -1;
+  goFxShown = false;
+  audio.silenceAudio();
+  audio.prepareCarAudio(targetCars);
+  let lastPct = -1;
+  let ready = false;
+  function progress(pct, label) {
+    if (!current() || spectator || pct === lastPct) return;
+    lastPct = pct;
+    if (!online) updateSingleProgress(pct / 100, label);
+    else if (conn.isOpen()) conn.send({ t: "load_progress", raceId, progress: pct });
+  }
+  if (spectator) hideRaceLoading();
+  else if (online) showMultiLoading("正在准备比赛", "所有车手就绪后统一发车");
+  else showSingleLoading("正在准备比赛", currentTrack.name);
+  progress(5, "准备赛车和赛道…");
+  try {
+    const [backend] = await Promise.all([loadGraphics(), afterPaint()]);
+    if (!current()) return;
+    const models = backend.preloadCars(targetCars, p => progress(10 + Math.round(p * 55), "加载赛车模型…"),
+      { requireModels: online && !spectator });
+    if (!graphics) {
+      backend.init3D(canvas);
+      graphics = backend;
+      graphics.applyQuality3D(getQualityMode());
+      resize();
+    }
+    // 中途观赛直接跟随服务器。大车模在后台替换占位车，不阻塞在线模拟。
+    if (spectator) {
+      models.catch(err => console.warn("[main] spectate preload:", err));
+      return;
+    }
+    await models;
+    if (!current()) return;
+    progress(75, "准备赛道光影和赛车材质…");
+    if (!online) targetCars.forEach((car, i) => {
+      if (isAIDriven(i)) prepareDriverPlan(car);
+    });
+    await afterPaint();
+    if (!current()) return;
+    await graphics.prepareGrid3D(targetCars, focusIndex, current);
+    ready = true;
+  } catch (err) {
+    console.error("[main] 比赛场景准备失败", err);
+    if (current() && online && !spectator) {
+      showLoadError(() => loadRaceScene(targetCars, true));
+    } else if (!graphics && current()) {
+      hideRaceLoading();
+      backToMainMenu();
+      showMsg("无法加载 3D 场景", "请刷新后重试", 4000);
+    }
+  } finally {
+    if (cars === targetCars) {
+      preparingGrid = online && !spectator && current() && !ready;
+      if (!current()) hideRaceLoading();
+      else if (!spectator && (ready || !online)) {
+        progress(100, "准备就绪");
+        if (!online) {
+          hideRaceLoading();
+          startRaceCountdown();
+        }
+      }
+    }
+  }
 }
 
 function reset() {
@@ -336,7 +395,7 @@ function reset() {
   setupCars();
   resetRace();
   switchFocusCar(playerIndex);
-  loadModelsAndStartRace(cars);
+  loadRaceScene(cars);
   fx.clearEffects();
   hideMsg(true);
   finishAt = 0;
@@ -355,13 +414,13 @@ function resize() {
   const r = canvas.getBoundingClientRect();
   noteViewport(r.width, r.height);
   const { w, h } = computeBackingSize(r.width, r.height, window.devicePixelRatio || 1);
-  resize3D(w, h);
+  graphics?.resize3D(w, h);
   updateQualityInfo();
 }
 window.addEventListener("resize", resize);
 
 onQualityChange(() => {
-  applyQuality3D(getQualityMode());
+  graphics?.applyQuality3D(getQualityMode());
   resize();
   updateQualityInfo();
   const qs = document.getElementById("qualitySelect");
@@ -404,13 +463,11 @@ function updateTrackUI() {
   document.title = "SPEED 3D · 极速飞车";
 }
 
-const LAP_OPTIONS = [0, 1, 2, 3, 5, 8, 10, 15, 20];   // 0 = 赛道默认
-
 // 圈数选择 chips（0 = 跟随各赛道推荐圈数）
 function renderLapChips() {
   const wrap = document.getElementById("lapChips");
   if (!wrap) return;
-  wrap.innerHTML = LAP_OPTIONS.map(n => `
+  wrap.innerHTML = LAP_CHOICES.map(n => `
     <button class="online-chip ${RACE_LAPS === n ? "active" : ""}" data-laps="${n}">
       ${n === 0 ? "赛道默认" : n + " 圈"}
     </button>`).join("");
@@ -440,8 +497,7 @@ function onLapChipClick(e) {
   if (!chip) return;
   setRaceLaps(chip.getAttribute("data-laps"));
   renderLapChips();
-  // 比赛中改圈数立即重开生效；开局流程（第 3 步选赛道）里只记录，等点「开始比赛」再发车
-  if (started && mode !== "onlinerace" && !trackModalFromStart) reset();
+  if (started && mode !== "onlinerace") reset();
 }
 
 let pendingTrackId = null;
@@ -470,39 +526,12 @@ function renderTrackCards() {
   renderLapChips();
 }
 
-// fromStart：开局流程（选完车 → 选赛道）打开的，取消时要退回"选赛车"而不是直接开赛
-let trackModalFromStart = false;
-
-// 面板文案随入口切换：
-//  · 开局第 3 步（已选好赛车）→ 选赛道 + 圈数，确认后才发车
-//  · 比赛中点顶部胶囊 → 换赛道，关闭即继续比赛
-function syncTrackModalChrome() {
-  const title = document.getElementById("trackModalTitle");
-  const desc = document.getElementById("trackModalDesc");
-  const closeBtn = document.getElementById("closeTrackModal");
-  if (trackModalFromStart) {
-    const cfg = AI_CONFIGS.find(c => c.id === playerCarId);
-    if (title) title.textContent = "选择赛道与圈数 (CIRCUIT & LAPS)";
-    if (desc) {
-      desc.textContent = cfg
-        ? `第 3 步 · 你的赛车：${cfg.team} ${cfg.model} · 选好赛道与圈数后点击「开始比赛」发车，按 ← 可返回重选赛车`
-        : "选好赛道与圈数后点击「开始比赛」发车";
-    }
-    if (closeBtn) { closeBtn.innerHTML = "‹ 返回车库"; closeBtn.title = "返回上一步（重新选择赛车）"; }
-  } else {
-    if (title) title.textContent = "切换赛道与圈数";
-    if (desc) desc.textContent = "切换赛道或圈数后点击「立即发车」重开比赛，点击左上角返回继续当前比赛";
-    if (closeBtn) { closeBtn.innerHTML = "‹ 返回比赛"; closeBtn.title = "关闭并继续当前比赛"; }
-  }
-}
-
-export function openTrackModal(fromStart = false) {
+// 仅用于比赛中途切换赛道，赛前选择由备赛房间处理。
+export function openTrackModal() {
   const modal = document.getElementById("trackModal");
   if (!modal) return;
-  trackModalFromStart = !!fromStart;
   pendingTrackId = currentTrackId;
   renderTrackCards();
-  syncTrackModalChrome();
   modal.classList.add("open");
   isModalOpen = true;
 }
@@ -513,21 +542,6 @@ export function closeTrackModal() {
     modal.classList.remove("open");
     syncModalOpen();
   }
-}
-
-// 取消（✕ / 点击遮罩 / Esc）：开局流程中退回选车步骤，比赛中则直接关闭继续比赛
-export function cancelTrackModal() {
-  if (trackModalFromStart) {
-    trackModalFromStart = false;
-    closeTrackModal();
-    started = false;            // 还没真正发车：比赛不保留
-    resetSimClock(0);
-    showCarStep(mode);
-    openStartModal();
-    isModalOpen = true;
-    return;
-  }
-  closeTrackModal();
 }
 
 // 赛道贴图与小地图都是按"当前赛道上下文"预渲染的快照：
@@ -543,7 +557,6 @@ function rebuildTrackVisuals() {
 }
 
 export function applyTrack(trackId) {
-  trackModalFromStart = false;
   switchTrack(trackId || currentTrackId);
   pendingTrackId = currentTrackId;
 
@@ -558,18 +571,17 @@ export function applyTrack(trackId) {
 function initTrackSelector() {
   pendingTrackId = currentTrackId;
   updateTrackUI();
-  renderTrackCards();
 
   const pill = document.getElementById("trackSwitcherPill");
-  if (pill) pill.addEventListener("click", () => openTrackModal(false));
+  if (pill) pill.addEventListener("click", () => openTrackModal());
 
   const closeBtn = document.getElementById("closeTrackModal");
-  if (closeBtn) closeBtn.addEventListener("click", cancelTrackModal);
+  if (closeBtn) closeBtn.addEventListener("click", closeTrackModal);
 
   const modal = document.getElementById("trackModal");
   if (modal) {
     modal.addEventListener("click", (e) => {
-      if (e.target === modal) cancelTrackModal();
+      if (e.target === modal) closeTrackModal();
     });
   }
 
@@ -606,7 +618,8 @@ window.addEventListener("keydown", (e) => {
   if (resultsShown) return;   // 结算大屏展示中屏蔽比赛快捷键
   // 正在输入（聊天 / 昵称 / 分享链接 / 算法代码）：一个快捷键都不要响应
   const typingTag = (e.target && e.target.tagName) || "";
-  if (typingTag === "INPUT" || typingTag === "TEXTAREA" || typingTag === "SELECT" || e.target?.isContentEditable) return;
+  if (typingTag === "INPUT" || typingTag === "TEXTAREA" || e.target?.isContentEditable) return;
+  if (typingTag === "SELECT" && !(e.key === "Escape" && e.target.closest("#startModal"))) return;
   // 昵称 / 分享弹窗：Esc 关闭，其他键屏蔽
   if (document.getElementById("nickModal")?.classList.contains("open")) {
     if (e.key === "Escape") { e.preventDefault(); closeNickModal(); }
@@ -618,10 +631,12 @@ window.addEventListener("keydown", (e) => {
   }
   const startModalOpen = document.getElementById("startModal")?.classList.contains("open");
   if (startModalOpen) {
+    if (document.querySelector(".race-picker[open], #autopilotModal.open")) return;
     if (e.key === "Escape" && currentStep() !== "mode") {
       e.preventDefault();
       handleMenuBack(currentStep());
-    } else if (e.key === "Enter" && currentStep() === "track") {
+    } else if (e.key === "Enter" && !e.repeat && currentStep() === "room"
+      && (e.target === document.body || e.target.id === "startModal")) {
       e.preventDefault();
       document.getElementById("lobbyRaceStartBtn")?.click();
     }
@@ -651,8 +666,8 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     // 在线对战：赛道由房间统一决定，客户端不提供切换入口（否则本地赛道会和服务端错位）
     if (mode === "onlinerace") return;
-    if (isModalOpen) cancelTrackModal();
-    else openTrackModal(false);
+    if (isModalOpen) closeTrackModal();
+    else openTrackModal();
     return;
   }
   if (e.key === "Escape") {
@@ -663,7 +678,7 @@ window.addEventListener("keydown", (e) => {
     }
     if (isModalOpen) {
       e.preventDefault();
-      cancelTrackModal();
+      closeTrackModal();
       return;
     }
     if (mode === "onlinerace") {
@@ -730,6 +745,7 @@ function simulateRemainingToEnd(maxSimMs = 300000) {
     for (const c of cars) if (!c.finished) activeCars.push(c);
     if (activeCars.length === 0) break;
     advanceSimClock(dt * 1000);
+    updateSlipstreams(activeCars, dt);
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
       if (car.finished) continue;        // 自己的车已冲线，成绩锁定不再推进
@@ -750,6 +766,7 @@ function simulateRemainingToEnd(maxSimMs = 300000) {
 let startLitShown = -1;
 let goFxShown = false;
 function updateStartLights() {
+  if (race.state === "loading") return;
   if (race.state === "countdown") {
     goFxShown = false;
     const lit = race.lights | 0;
@@ -788,7 +805,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
     const wasCountdown = race.state === "countdown";
     const netCtrl = (isModalOpen && !onlineQuitConfirmOpen) ? NO_INPUT : input;
     const ev = updateNetRace(dt, netCtrl, simNowMs || performance.now(), fx, finalStep);
-    if (netSpectating || race.state === "countdown" || race.state === "racing") hideRaceLoading();
+    if (!preparingGrid && race.state !== "loading") hideRaceLoading();
     updateStartLights();
     if (wasCountdown && race.state !== "countdown") {
       audio.beep(1200, 0.35, 0.2);
@@ -829,6 +846,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
   // 未完赛车辆（AI 感知用）：完赛车已经幽灵化，不再作为避让/跟车目标
   activeCars.length = 0;
   for (const c of cars) if (!c.finished) activeCars.push(c);
+  if (race.state === "racing") updateSlipstreams(cars, dt);
 
   // 更新所有赛车的物理与 AI 决策
   for (let i = 0; i < cars.length; i++) {
@@ -903,16 +921,17 @@ function update(dt, finalStep = true, simNowMs = 0) {
 }
 
 // 分段耗时统计（__gp.perf.sections）：指数平滑的每帧平均毫秒。
-// 【3D】track/effects/cars 三段并入 render3D 单次调用，不再单独计时（恒为 0）。
-const secAvg = { track: 0, effects: 0, cars: 0, minimap: 0, update: 0, hud: 0 };
+const secAvg = { render3D: 0, minimap: 0, update: 0, hud: 0 };
 function markSection(key, ms) {
   // alpha 0.08 ≈ 最近 12 帧的滑动平均，既稳又能跟上场景变化
   secAvg[key] = secAvg[key] ? secAvg[key] * 0.92 + ms * 0.08 : ms;
 }
 
 function draw(viewDt) {
+  if (!graphics || preparingGrid) return;
   // 【3D】车辆网格同步 + 追尾镜头 + 刹车痕/尘土 + 场景渲染，一次调用完成
-  render3D(cars, focusIndex, lastVisualDt > 0 ? lastVisualDt : 1 / 60, {
+  const start = performance.now();
+  graphics.render3D(cars, focusIndex, lastVisualDt > 0 ? lastVisualDt : 1 / 60, {
     viewDt,
     showAILine,
     aiTarget: aiInputs[focusIndex],
@@ -920,11 +939,12 @@ function draw(viewDt) {
 
   // 小地图仍是 2D DOM 画布（左上角仪表）
   const tMini0 = performance.now();
+  markSection("render3D", tMini0 - start);
   drawMinimap(cars, focusIndex);
   markSection("minimap", performance.now() - tMini0);
 }
 
-// ================= 开局流程：玩法模式 → 赛车 → 赛道 =================
+// ================= 开局流程：竞速大厅 → 备赛房间 =================
 // 面板显隐 / 卡片渲染已抽到 src/ui/menuPanels.js，这里只保留游戏状态与跳转规则
 
 // 第一步：选择玩法模式（单人 / 与 AI 对战 / 在线）
@@ -954,7 +974,9 @@ function selectMode(m) {
   mode = m;
   try { setHashRoute("#/" + m); } catch (e) {}
   showChat(false);               // 单机 / 对战 AI：不显示在线聊天
-  showCarStep(m);
+  showRaceRoom(m);
+  // 进房后仅预取渲染代码，按发车时选定的车型加载资源。
+  loadGraphics().catch(err => console.warn("[main] renderer preload:", err));
   openStartModal();
   isModalOpen = true;
 }
@@ -982,35 +1004,21 @@ function backToModeStep() {
   isModalOpen = true;
 }
 
-// 第二步：选择赛车 → 平滑进入同一菜单内的第三步「选择赛道与圈数」（不再跳旧弹窗或提前空跑开局）
-function selectCar(carId) {
+// 只在发车时一次提交房间配置。浏览车库和赛道不会切换物理场景。
+function startRoomRace({ carId, trackId, laps }) {
   playerCarId = carId;
-  showTrackStep(currentTrackId);
-  openStartModal();
-  isModalOpen = true;
-}
-
-// 第三步：确认赛道与圈数并正式发车
-function confirmLobbyTrack(trackId) {
+  setRaceLaps(laps);
   if (trackId && trackId !== currentTrackId) {
     switchTrack(trackId);
-    updateTrackUI();
     rebuildTrackVisuals();
-    renderTrackCards();
   }
   closeStartModal();
   isModalOpen = false;
-  startGame({ skipTrackModal: true });
+  startGame();
 }
 
 // 统一左上角逐级返回状态机：所有界面点击「‹ 返回」或按 Esc 都走同一套逐级回退规则
 function handleMenuBack(fromStep) {
-  if (fromStep === "track") {
-    showCarStep(mode, playerCarId);
-    openStartModal();
-    isModalOpen = true;
-    return;
-  }
   if (fromStep === "online") {
     // 若当前在联机房间或单人练习房，先退回联机大厅；已在联机大厅/连接页才退回主菜单
     if (handleOnlineBack()) return;
@@ -1020,7 +1028,7 @@ function handleMenuBack(fromStep) {
   backToMainMenu();
 }
 
-function startGame({ skipTrackModal = false } = {}) {
+function startGame() {
   audio.prepareAudio();
   started = true;
   resultsShown = false;
@@ -1041,12 +1049,7 @@ function startGame({ skipTrackModal = false } = {}) {
   updateTrackUI();
   updateHelpText();
   updateTopControls();   // 从在线对局切回单机/对战时，把联机里隐藏的控件恢复回来
-  // 单人 / 对战 AI：每次开局都先停在「赛道与圈数」这一步（练习房已选好赛道时直接发车）
-  if (!skipTrackModal && mode !== "spectate") {
-    openTrackModal(true);
-  } else {
-    loadModelsAndStartRace(cars);
-  }
+  loadRaceScene(cars);
 }
 
 
@@ -1113,6 +1116,10 @@ function openConfirmModal(title, desc, onConfirm) {
 // 在线对战退出确认：不冻结比赛，先把自车交给自动驾驶。
 // 玩家取消则收回自动驾驶，确认则带着算法继续跑完退出前的最后一小段（服务端判负）。
 function openOnlineQuitConfirm() {
+  if (race.state === "loading") {
+    openConfirmModal("退出本局", "退出会判定为退赛，其他车手就绪后即可发车。确认返回房间吗？", quitOnlineRaceWithSurrender);
+    return;
+  }
   if (!manualRace() && !isAutopilotOn()) {
     quitConfirmAutoTakeover = true;
     toggleAutopilot(true, { persist: false });
@@ -1249,7 +1256,9 @@ function runInviteFlow() {
 // 之前这里不处理比赛态，会出现"已经退出房间，但本地比赛还在跑"的情况。
 function exitLocalNetRace() {
   if (mode !== "onlinerace") return;
+  preparingGrid = false;
   stopNetRace();
+  hideRaceLoading();
   hideResults();
   hideMsg(true);
   resetSimClock(0);
@@ -1289,6 +1298,7 @@ function returnToOnlineRoom() {
 // 主动离开在线流程：终止/认输在线比赛 + 退出房间。
 // 必须在切回主菜单前调用，否则服务端仍把你留在房间里，房主一开赛会被拽回对局。
 function leaveOnlineSession() {
+  hideRaceLoading();
   forfeitNetRace();   // 内部判断是否在比赛中；服务端同帧判负并移除
   stopNetRace();
   leaveOnlineRoom();  // 不在房间时是空操作
@@ -1323,9 +1333,9 @@ function updateHelpText() {
   } else if (mode === "spectate") {
     help.innerHTML = "AI 锦标赛 · 点击顶部或按 T 选赛道 · 1-7 换视角 · V 切换镜头 · + / - 倍速快进 · R 重开 · Esc 菜单";
   } else if (mode === "vs") {
-    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 退出到赛道设置" + auto;
+    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · 1-9 / Tab 换视角 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 返回房间" + auto;
   } else {
-    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 退出到赛道设置" + auto;
+    help.innerHTML = "J 油门　空格 刹车　S/↓ 倒车 · ← → / A D 转向 · Q/E 左右看车 · V 切换镜头 · B 自动驾驶 · T 选赛道 · Enter 复位赛道 · Esc 返回房间" + auto;
   }
 }
 
@@ -1372,13 +1382,11 @@ function recoverToTrack() {
 }
 
 function initStartFlow() {
-  // 开局面板（模式 / 赛车 / 在线）的 DOM 与返回按钮由 ui/menuPanels.js 管理
+  // 开局面板（大厅 / 房间 / 在线）的 DOM 与返回按钮由 ui/menuPanels.js 管理
   initMenuPanels({
     onSelectMode: selectMode,
-    onSelectCar: selectCar,
-    onConfirmTrack: confirmLobbyTrack,
+    onStartRace: startRoomRace,
     onSpectate: () => { try { setHashRoute("#/spectate"); } catch (e) {} handleRoute(); },
-    onOpenAutopilot: () => openAutopilot(),
     onBack: (step) => handleMenuBack(step),
   });
 
@@ -1402,6 +1410,7 @@ function initStartFlow() {
   }
 
   // 在线模式退出/认输按钮
+  document.getElementById("leaveLoadingBtn")?.addEventListener("click", openOnlineQuitConfirm);
   const quitBtn = document.getElementById("quitOnlineBtn");
   if (quitBtn) {
     quitBtn.addEventListener("click", () => {
@@ -1469,13 +1478,13 @@ function initStartFlow() {
   // 已经回到主菜单（不在在线流程里）时，直接拒绝，避免被别人的房间拽进对局
   
   conn.on("load_progress", (msg) => {
-    if (mode === "onlinerace" && !netSpectating) {
+    if (mode === "onlinerace" && !netSpectating && (msg.raceId == null || msg.raceId === netrace.raceId)) {
       updateMultiProgress(msg.players, conn.session?.sid);
     }
   });
 
-  conn.on("race_countdown", () => {
-    if (mode === "onlinerace") {
+  conn.on("race_countdown", (msg) => {
+    if (mode === "onlinerace" && !preparingGrid && (msg.raceId == null || msg.raceId === netrace.raceId)) {
       hideRaceLoading();
     }
   });
@@ -1519,28 +1528,7 @@ function startOnlineRace(msg) {
   // 先判定是否为观赛身份（比赛中途进房 / 观赛席）：观赛者绝不弹出"等待所有车手加载完毕"遮罩，
   // 因为场上车手已经在比赛中，3D 车模在后台异步静默预热并热替换即可，0 阻塞直入实时画面！
   netSpectating = msg.spectate === true || !cars.some(c => c.isPlayer);
-  if (netSpectating) {
-    hideRaceLoading();
-    preloadCars(cars).catch(err => console.warn("[main] spectate preload:", err));
-  } else {
-    // 参赛车手开赛前同步全员模型加载进度
-    showMultiLoading("正在加载比赛赛车模型…", "等待所有车手加载完毕后统一发车");
-    preloadCars(cars, (progress) => {
-      const pct = Math.round(progress * 100);
-      if (conn.isOpen()) {
-        conn.send({ t: "load_progress", progress: pct });
-      }
-    }).then(() => {
-      if (conn.isOpen()) {
-        conn.send({ t: "load_progress", progress: 100 });
-      }
-    }).catch(err => {
-      console.error("[main] online preload err:", err);
-      if (conn.isOpen()) {
-        conn.send({ t: "load_progress", progress: 100 });
-      }
-    });
-  }
+  loadRaceScene(cars, true, netSpectating);
   // startNetRace 内部按服务端下发的 trackId 切了赛道上下文（房间里换赛道后可能和上一局不同）：
   // 贴图与小地图必须同步重建，否则这一局画面还停在旧赛道
   rebuildTrackVisuals();
@@ -1579,7 +1567,7 @@ function startOnlinePractice(setup = {}) {
   }
   playerCarId = carId;
   showChat(true);
-  startGame({ skipTrackModal: true });   // 开赛设置已在练习房完成
+  startGame();   // 开赛设置已在练习房完成
   syncModalOpen();
 }
 
@@ -1600,7 +1588,7 @@ function returnToPracticeRoom() {
   showOnlineStep();
   openStartModal();
   showChat(true);
-  showOnlinePracticeRoom();
+  showOnlinePracticeRoom({ trackId: currentTrackId, laps: RACE_LAPS });
   syncModalOpen();
   updateTopControls();
   updateHelpText();
@@ -1657,7 +1645,7 @@ window.addEventListener("hashchange", handleRoute);
 // 比赛中退出：按当前模式回到上一层，而不是直接跳回主菜单
 //  · 在线对战 → 认输确认 → 房间
 //  · 在线练习 → 练习房
-//  · 单机 / 对战 AI → 选车界面
+//  · 单机 / 对战 AI → 备赛房间
 //  · 全 AI 观战 → 模式选择（观战没有更上一层的设置界面）
 function exitRaceFlow() {
   if (resultsShown) return;
@@ -1678,8 +1666,7 @@ function exitRaceFlow() {
   started = false;
   updateTopControls();
   updateHelpText();
-  // 退出单机/对战比赛：回到统一大厅第 3 步「选择赛道与圈数」，再点左上角 ‹ 返回可逐级退回选车与主大厅
-  showTrackStep(currentTrackId);
+  showRaceRoom(mode, { trackId: currentTrackId, laps: RACE_LAPS });
   openStartModal();
   syncModalOpen();
 }
@@ -2070,6 +2057,7 @@ function recordFrameGap(ms) {
 }
 
 function advanceNetSim(nowMs) {
+  if (race.state === "loading") { lastNetSimAt = nowMs; return; }
   if (!lastNetSimAt) { lastNetSimAt = nowMs; return; }
   const prevMs = lastNetSimAt;
   let gap = (nowMs - prevMs) / 1000;
@@ -2113,10 +2101,10 @@ function frame(ts) {
   lastRafAt = now;
   const rawDt = (ts - prevTs) / 1000;
   prevTs = ts;
-  if (started) recordFrameGap(rawDt * 1000);
+  if (started && !preparingGrid) recordFrameGap(rawDt * 1000);
   // 自动画质：只在真正跑比赛、无弹窗、页面可见时采样真实帧间隔。
   // 降档会立刻重建后备画布；升档有长冷却，避免在 60Hz 边界来回抖。
-  if (started && !isModalOpen && document.visibilityState === "visible") {
+  if (started && !preparingGrid && !isModalOpen && document.visibilityState === "visible") {
     if (sampleFrameQuality(rawDt * 1000, now)) resize();
   }
   let dt = rawDt;
@@ -2140,6 +2128,13 @@ function frame(ts) {
     audio.silenceAudio();
     return;   // 开局选择阶段（模式 / 赛车弹窗）不渲染比赛且保持绝对静音
   }
+  if (mode === "onlinerace") {
+    // 等待名单和比赛阶段由网络消息驱动。保留已绘制的发车格，等待期间不重复渲染。
+    if (!netSpectating && race.state === "loading") {
+      lastNetSimAt = now;
+      return;
+    }
+  } else if (preparingGrid) return;
 
   // 倍速快进：本地模式的比赛时间 ×N，切成固定物理子步推进
   // （在线对战是服务器实时权威模拟，倍速只作用于本地单机类模式）
@@ -2235,13 +2230,12 @@ function frame(ts) {
   markSection("hud", performance.now() - tHud0);
 }
 
-applyQuality3D(getQualityMode());
 resize();
 // 左右看车：键盘 Q/E 与 VIEW 面板按钮共用（按住生效，松开回正）
 function setLookDirectionUi(side, on) {
   const active = !!on;
-  if (side === "left") setLookLeft3D(active);
-  else setLookRight3D(active);
+  if (side === "left") graphics?.setLookLeft3D(active);
+  else graphics?.setLookRight3D(active);
   document.getElementById(side === "left" ? "lookLeftBtn" : "lookRightBtn")
     ?.classList.toggle("active", active);
 }
@@ -2370,8 +2364,9 @@ window.__gp = {
     },
     // 当前渲染档位 / 动态分辨率 / 实际后备像素 / 赛道贴图超采样倍率
     get quality() { return getQualityStats(); },
-    // 每帧分段耗时（ms，指数平滑）：track=赛道底图 drawImage，effects=刹车痕/尘土，
-    // cars=8 车绘制，minimap=小地图，update=网络解析+插值+物理，hud=计时塔 DOM
+    // 上一帧总提交量（含阴影和镜面），镜面未刷新时两个 mirror 字段均为 0。
+    get draw() { return graphics?.getRenderStats3D() ?? null; },
+    // 每帧分段耗时（ms，指数平滑）。render3D 为 CPU 端更新和提交耗时，不含异步 GPU 执行时间。
     get sections() {
       const r = {};
       for (const k in secAvg) r[k] = +secAvg[k].toFixed(2);
