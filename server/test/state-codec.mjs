@@ -11,6 +11,9 @@ const up = { t: "car_state", raceId, st: 123456.78, x: 1245.33, y: -207.82, angl
 const raw = codec.encode(up);
 assert.equal(raw.byteLength, 53);
 assert.deepEqual(codec.decode(raw, true), up);
+const spinning = codec.encode({ ...up, ws: 23.1 });
+assert.equal(spinning.byteLength, raw.byteLength);
+assert.deepEqual(codec.decode(spinning, true), { ...up, ws: 24 });
 const reverse = { ...up, x: -22.123, rd: -4, b: 2, u: 0, speed: -9.1, angle: up.angle - 4 * Math.PI };
 assert.deepEqual(codec.decode(codec.encode(reverse), true), { ...reverse, x: -22.12, angle: up.angle });
 assert.equal(codec.decode(raw), null);
@@ -22,6 +25,14 @@ const cars = ids.map((i, k) => ({ i, st: up.st, x: up.x + 10 * k, y: up.y, a: up
 const snap = { t: "snapshot", raceId, tick: 1800, ts: 60000, wall: 79136.66, goAt: 5250.42,
   state: "racing", lights: 0, countdown: 0, cars };
 const bundle = { t: "peers_bundle", raceId, c: cars.map(c => [c.i, c.st, c.x, c.y, c.a, c.v]) };
+const cr = [-0.7854, 3.1342, 1.203];
+const tumbling = { ...up, cr };
+assert.deepEqual(codec.decode(codec.encode(tumbling), true), tumbling);
+assert.equal(codec.decode(codec.encode(tumbling).slice(0, -1), true), null);
+for (const msg of [
+  { ...snap, cars: [cars[0], { ...cars[1], cr }, cars[2]] },
+  { ...bundle, c: [bundle.c[0], [...bundle.c[1], cr], bundle.c[2]] },
+]) assert.deepEqual(codec.decode(codec.encode(msg)), msg);
 for (const m of [snap, bundle, { ...snap, cars: cars.slice(3) }]) {
   const data = Buffer.from(codec.encode(m));
   const view = Buffer.concat([Buffer.alloc(11), data]).subarray(11);
@@ -35,6 +46,8 @@ const ai = { ...cars[0], i: "ai:test" };
 const mixed = createStateCodec(raceId, [...ids, ai.i]);
 const sparse = { ...snap, tick: 1801, cars: [cars[6], ai] };
 assert.deepEqual(mixed.decode(mixed.encode(sparse)).cars, [{ i: ids[6], ...info }, ai]);
+const launch = { ...sparse, cars: [{ ...cars[6], ws: 24 }, ai] };
+assert.deepEqual(mixed.decode(mixed.encode(launch)).cars, [{ i: ids[6], ...info, ws: 24 }, ai]);
 
 // 距离变化、观众、低频上报和同组复用。
 const sim = { codec, ghosts: new Map(cars.map(car => [car.i, { car: { ...car } }])) };

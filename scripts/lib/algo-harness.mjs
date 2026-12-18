@@ -32,7 +32,7 @@ export const BUILTIN_ALGOS = Object.fromEntries(
   Object.entries(BUILTIN_DRIVERS).map(([id, driver]) => [id, driver.fn])
 );
 
-export const DEFAULT_REF = "geminiDriver";
+export const DEFAULT_REF = "zenithDriver";
 
 /* ============================== 赛道 / 赛车 ============================== */
 

@@ -8,6 +8,7 @@
 import crypto from "node:crypto";
 import { SERVER_CONFIG } from "../config.js";
 import { createTrackContext } from "../../src/track/geometry.js";
+import { activeRoomBots, createRoomSlots, swapGridSlots, validBot } from "../../src/game/startingGrid.js";
 
 let roomSeq = 0;
 
@@ -22,6 +23,8 @@ export class Room {
     this.allowAutopilot = opts.allowAutopilot !== false;
     this.fillAI = opts.fillAI !== false;         // AI 补位空余发车位；false = 纯玩家对战
     this.maxPlayers = Math.min(opts.maxPlayers || SERVER_CONFIG.maxPlayersPerRoom, SERVER_CONFIG.maxPlayersPerRoom);
+    this.aiSlots = createRoomSlots(this.maxPlayers);
+    this.editingGrid = false;                  // 房主打开排位表期间暂停全员就绪自动开赛
     this.maxSpectators = Math.min(
       opts.maxSpectators || SERVER_CONFIG.maxSpectatorsPerRoom,
       SERVER_CONFIG.maxSpectatorsPerRoom
@@ -59,6 +62,41 @@ export class Room {
     return this.members.size - this.racerCount();
   }
 
+  nextGridPos() {
+    const taken = new Set(this.racers().map(m => m.gridPos));
+    // 有特意留出的空位时，先让新车手入座，尽量保留已配置的电脑。
+    const empty = this.aiSlots.findIndex((bot, pos) => !bot && !taken.has(pos));
+    return empty >= 0 ? empty : this.aiSlots.findIndex((_, pos) => !taken.has(pos));
+  }
+
+  // 返回错误码或 null。只接受格位、已知车型和内置算法，禁止覆盖其他真人。
+  editGrid(sid, msg) {
+    if (this.isRacing()) return "already_racing";
+    const me = this.members.get(sid);
+    if (!me) return "not_in_room";
+    const host = sid === this.hostId;
+    if (!host && (msg.aiSlot !== undefined || msg.editingGrid !== undefined)) return "not_host";
+    if (msg.editingGrid !== undefined) {
+      this.editingGrid = msg.editingGrid === true;
+    } else {
+      const pos = msg.aiSlot !== undefined ? msg.aiSlot?.gridPos : msg.gridPos;
+      if (!Number.isInteger(pos) || pos < 0 || pos >= this.maxPlayers) return "invalid_grid";
+      if (this.racers().some(m => m.gridPos === pos)) return "grid_taken";
+      if (msg.aiSlot !== undefined) {
+        const { carId, driverId } = msg.aiSlot;
+        if (!this.fillAI || (carId !== null && !validBot({ carId, driverId }))) return "invalid_grid";
+        const model = this.sameCar ? this.aiSlots[pos]?.carId ?? carId : carId;
+        this.aiSlots[pos] = carId === null ? null : { carId: model, driverId };
+      } else {
+        if (me.spectating) return "invalid_grid";
+        swapGridSlots(this.aiSlots, me.gridPos, pos);
+        me.gridPos = pos;
+      }
+    }
+    if (host) this.autoStartAt = 0;
+    return null;
+  }
+
   // opts.spectate：客户端显式要求观赛；比赛进行中则自动按观赛处理
   addMember(session, opts = {}) {
     if (this.members.has(session.id)) return { ok: false, reason: "already_in" };
@@ -74,7 +112,7 @@ export class Room {
     // 房主不需要"准备就绪"：进场即视为已就绪，随时可以开赛
     const isHost = this.hostId === session.id;
     this.members.set(session.id, {
-      session, carId: null, ready: isHost, scriptId: null, spectating: false,
+      session, carId: null, ready: isHost, scriptId: null, spectating: false, gridPos: this.nextGridPos(),
       notReadySince: 0,   // 未准备起始时刻：15 秒后由网关自动置为就绪
     });
     return { ok: true, spectating: false };
@@ -85,6 +123,7 @@ export class Room {
     this.loadProgress.delete(sessionId);
     // 房主离开：转移给最早加入的车手（全是观赛者时退而取最早成员；新房东同样免准备就绪）
     if (existed && this.hostId === sessionId && this.members.size > 0) {
+      this.editingGrid = false;
       this.hostId = this.racers()[0]?.session.id || this.members.keys().next().value;
       const next = this.members.get(this.hostId);
       if (next) next.ready = true;
@@ -103,6 +142,10 @@ export class Room {
   setSpectating(sessionId, on) {
     const m = this.members.get(sessionId);
     if (!m) return null;
+    if (m.spectating === !!on) return m;
+    const pos = on ? null : this.nextGridPos();
+    if (pos === -1) return null;
+    m.gridPos = pos;
     m.spectating = !!on;
     m.ready = false;              // 身份变了，就绪位必须重新确认
     if (on) m.carId = null;       // 观赛不占车：留给下一局重新选车
@@ -121,6 +164,7 @@ export class Room {
   //  2) 所有参赛车手（房主只需选好车）全部就绪 —— 见 isEveryoneReady()
   // 观赛者不是参赛车手，既不占发车位，也不算"准备的人"。
   canAutoStart() {
+    if (this.editingGrid) return false;
     const hasOtherRacer = this.racers().some(m => m.session.id !== this.hostId);
     return hasOtherRacer && this.isEveryoneReady();
   }
@@ -133,6 +177,8 @@ export class Room {
       laps: this.laps,
       sameCar: this.sameCar,
       fillAI: this.fillAI,
+      aiSlots: activeRoomBots(this, this.racers()),
+      editingGrid: this.editingGrid,
       allowAutopilot: this.allowAutopilot,
       hostId: this.hostId,
       playerCount: this.racerCount(),
@@ -146,6 +192,7 @@ export class Room {
         id: m.session.id,
         nickname: m.session.player?.nickname,
         carId: m.carId,
+        gridPos: m.gridPos ?? null,
         ready: m.ready,
         spectating: !!m.spectating,
         hasScript: !!m.scriptId,

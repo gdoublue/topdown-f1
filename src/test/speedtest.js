@@ -3,6 +3,7 @@
 import { PHYS } from "../config.js";
 import { drawCar } from "../car/render.js";
 import { stepLongitudinal } from "../car/physics.js";
+import { drivenSpeed, maxWheelSlip } from "../car/grassTraction.js";
 import { initInput, input } from "../game/input.js";
 
 /* ---------- 测试台状态 ---------- */
@@ -16,19 +17,16 @@ const car = {
 };
 
 let surf = 0;                       // 0 沥青 2 草地
-const btn = { j: false, k: false, l: false };
+const btn = { j: false, light: false, k: false, l: false };
 
-const GATES = [
-  { kmh: 50, v: 50 / 3.6, id: "g50", time: null, abs: null, best: null },
-  { kmh: 100, v: 100 / 3.6, id: "g100", time: null, abs: null, best: null },
-  { kmh: 200, v: 200 / 3.6, id: "g200", time: null, abs: null, best: null },
-  { kmh: 300, v: 300 / 3.6, id: "g300", time: null, abs: null, best: null },
-  { kmh: 350, v: 350 / 3.6, id: "g350", time: null, abs: null, best: null }
-];
+const GATES = [50, 100, 200, 300, 350].map(kmh => ({
+  kmh, v: kmh / 3.6, id: "g" + kmh, time: null, best: null,
+}));
 
 let launchT = null;                 // 本次起步的计时起点（秒，测试台时钟）
 let clock = 0;                      // 测试台累计时钟
-const samples = [];                 // {t, v} 速度曲线采样
+let peakWheelKmh = 0;
+const samples = [];                 // 起步后的秒数、车速、驱动轮胎面线速度
 const skids = [];                   // 轮胎印 {x, y1, y2}
 
 /* ---------- DOM ---------- */
@@ -38,6 +36,7 @@ const chart = document.getElementById("chart");
 const cctx = chart.getContext("2d");
 const el = {
   speed: document.getElementById("speedBig"),
+  tread: document.getElementById("tread"),
   accel: document.getElementById("accelBox"),
   marks: document.getElementById("marks"),
   dist: document.getElementById("dist")
@@ -46,15 +45,16 @@ const gateEls = {};
 for (const g of GATES) gateEls[g.kmh] = document.getElementById(g.id);
 
 /* ---------- 输入：键盘 + 屏幕按钮 ---------- */
-const keyState = { j: false, k: false, l: false };
 function bindHold(id, on, off) {
   const b = document.getElementById(id);
   b.addEventListener("pointerdown", e => { e.preventDefault(); b.classList.add("on"); on(); });
   const end = () => { b.classList.remove("on"); off(); };
   b.addEventListener("pointerup", end);
+  b.addEventListener("pointercancel", end);
   b.addEventListener("pointerleave", end);
 }
 bindHold("bJ", () => btn.j = true, () => btn.j = false);
+bindHold("bLight", () => btn.light = true, () => btn.light = false);
 bindHold("bK", () => btn.k = true, () => btn.k = false);
 bindHold("bL", () => btn.l = true, () => btn.l = false);
 
@@ -67,16 +67,26 @@ initInput(reset);
 
 function reset() {
   car.x = START_X; car.speed = 0; car.accel = 0; car.braking = false;
+  car.wheelSlip = null;
+  car.throttlePress = car.brakePress = 0;
+  car.reverseHold = car.brakeLock = 0;
   launchT = null;
   samples.length = 0;
   skids.length = 0;
-  for (const g of GATES) { g.time = null; g.abs = null; }
+  peakWheelKmh = 0;
+  for (const g of GATES) g.time = null;
+}
+
+function marking() {
+  return surf === 2 ? maxWheelSlip(car) > 1
+    : Math.abs(car.accel) > PHYS.skidG && Math.abs(car.speed) > 3;
 }
 
 /* ---------- 模拟 ---------- */
 function step(dt) {
   const eff = {
-    up: input.up || btn.j,
+    up: input.up || btn.j || btn.light,
+    throttle: btn.light ? 0.2 : btn.j ? 1 : input.throttle,
     brake: Math.max(input.brake, btn.k ? 1 : 0, btn.l ? 2 : 0),
     left: false, right: false
   };
@@ -97,19 +107,21 @@ function step(dt) {
   for (const g of GATES) {
     if (launchT !== null && g.time === null && car.speed >= g.v) {
       g.time = elapsed;
-      g.abs = clock;                 // 曲线上标记用（绝对时钟）
       if (g.best == null || g.time < g.best) g.best = g.time;
     }
   }
 
-  // 轮胎印：|纵向加速度| > 1g
-  if (Math.abs(car.accel) > PHYS.skidG && Math.abs(car.speed) > 3) {
+  if (marking() && (!skids.length || Math.abs(car.x - 1.75 - skids.at(-1).x) > 0.1)) {
     skids.push({ x: car.x - 1.75, y1: 0.79, y2: -0.79 });
     if (skids.length > 2400) skids.splice(0, 40);
   }
 
   // 曲线采样（超长时抽稀）
-  samples.push({ t: clock, v: Math.abs(car.speed) * 3.6 });
+  if (launchT !== null) {
+    const wheel = drivenSpeed(car) * 3.6;
+    peakWheelKmh = Math.max(peakWheelKmh, wheel);
+    samples.push({ t: elapsed, v: Math.abs(car.speed) * 3.6, wheel });
+  }
   if (samples.length > 4800) {
     const dec = [];
     for (let i = 0; i < samples.length; i += 2) dec.push(samples[i]);
@@ -130,11 +142,11 @@ function drawView() {
   vctx.fillStyle = "#2f8d4a";
   vctx.fillRect(0, 0, view.width, view.height);
 
-  vctx.setTransform(S, 0, 0, S, -camX * S, 0);
+  vctx.setTransform(S, 0, 0, S, -camX * S, midY);
   vctx.lineJoin = "round";
 
   // 路面
-  vctx.fillStyle = "#484e58";
+  vctx.fillStyle = surf === 2 ? "#528641" : "#484e58";
   vctx.fillRect(0, -ROAD_HW, STRIP, ROAD_HW * 2);
   vctx.strokeStyle = "rgba(0,0,0,.16)";
   vctx.lineWidth = 2;
@@ -166,7 +178,7 @@ function drawView() {
   }
 
   // 轮胎印
-  vctx.strokeStyle = "rgba(24,26,30,.45)";
+  vctx.strokeStyle = surf === 2 ? "#613d26" : "rgba(24,26,30,.45)";
   vctx.lineWidth = 0.4;
   vctx.beginPath();
   for (const s of skids) {
@@ -188,7 +200,7 @@ function drawView() {
     vctx.fillText(m + " m", (m - camX) * S + 4, midY - ROAD_HW * S - 6);
   }
   vctx.fillStyle = "rgba(255,209,102,.9)";
-  vctx.fillText("油门 J · 轻刹 K · 重刹 L", 8, 16);
+  vctx.fillText("油门 J · 轻油门 Shift + J · 轻刹 K · 重刹 L", 8, 16);
 }
 
 /* ---------- 绘制：速度-时间曲线 ---------- */
@@ -198,14 +210,14 @@ function drawChart(elapsed) {
   cctx.setTransform(1, 0, 0, 1, 0, 0);
   cctx.clearRect(0, 0, w, h);
 
-  const T = Math.max(15, Math.ceil(elapsed / 5) * 5);
-  const vmax = 385;
+  const T = Math.max(surf === 2 ? 5 : 15, Math.ceil(elapsed / 5) * 5);
+  const vmax = surf === 2 ? Math.max(125, peakWheelKmh + 8) : 385;
   const X = t => padL + (w - padL - 12) * (t / T);
   const Y = v => h - padB - (h - padB - padT) * (v / vmax);
 
   // 网格
   cctx.font = "11px 'Courier New', monospace";
-  for (let v = 0; v <= 350; v += 50) {
+  for (let v = 0; v < vmax; v += vmax < 175 ? 25 : 50) {
     cctx.strokeStyle = v === 100 || v === 200 || v === 300 || v === 350
       ? "rgba(255,209,102,.45)" : "rgba(160,200,240,.14)";
     cctx.beginPath();
@@ -214,7 +226,7 @@ function drawChart(elapsed) {
     cctx.fillStyle = "#8aa2ba";
     cctx.fillText(v + "", 12, Y(v) + 4);
   }
-  for (let t = 0; t <= T; t += 5) {
+  for (let t = 0; t <= T; t += T < 15 ? 1 : 5) {
     cctx.strokeStyle = "rgba(160,200,240,.10)";
     cctx.beginPath();
     cctx.moveTo(X(t), padT); cctx.lineTo(X(t), h - padB);
@@ -224,26 +236,34 @@ function drawChart(elapsed) {
   }
 
   // 速度曲线
-  if (samples.length > 1) {
-    cctx.strokeStyle = "#7dff9b";
+  function curve(field, color) {
+    cctx.strokeStyle = color;
     cctx.lineWidth = 2;
     cctx.beginPath();
     for (let i = 0; i < samples.length; i++) {
       const p = samples[i];
-      if (i === 0) cctx.moveTo(X(p.t), Y(p.v)); else cctx.lineTo(X(p.t), Y(p.v));
+      if (i === 0) cctx.moveTo(X(p.t), Y(p[field])); else cctx.lineTo(X(p.t), Y(p[field]));
     }
     cctx.stroke();
   }
+  if (surf === 2) {
+    curve("wheel", "#ffac60");
+    cctx.fillStyle = "#ffac60";
+    cctx.fillText("后轮胎面线速度", w - 200, 16);
+    cctx.fillStyle = "#7dff9b";
+    cctx.fillText("车速 (km/h)", w - 95, 16);
+  }
+  curve("v", "#7dff9b");
 
   // 门限圆点
   for (const g of GATES) {
     if (g.time == null) continue;
     cctx.fillStyle = "#ffd166";
     cctx.beginPath();
-    cctx.arc(X(g.abs), Y(g.kmh), 4, 0, Math.PI * 2);
+    cctx.arc(X(g.time), Y(g.kmh), 4, 0, Math.PI * 2);
     cctx.fill();
     cctx.fillStyle = "#ffd166";
-    cctx.fillText(g.time.toFixed(2) + "s", X(g.abs) + 6, Y(g.kmh) - 4);
+    cctx.fillText(g.time.toFixed(2) + "s", X(g.time) + 6, Y(g.kmh) - 4);
   }
 }
 
@@ -252,9 +272,11 @@ function updateReadouts() {
   el.speed.textContent = (Math.abs(car.speed) * 3.6).toFixed(1);
   const g = car.accel / 9.81;
   el.accel.textContent = (g >= 0 ? "+" : "") + g.toFixed(2) + " g";
-  const marking = Math.abs(car.accel) > PHYS.skidG && Math.abs(car.speed) > 3;
-  el.marks.textContent = marking ? "轮胎印：有" : "轮胎印：无";
-  el.marks.classList.toggle("off", !marking);
+  el.tread.hidden = surf !== 2;
+  el.tread.textContent = "后轮 " + (drivenSpeed(car) * 3.6).toFixed(1) + " km/h";
+  const marks = marking();
+  el.marks.textContent = surf === 2 ? (marks ? "后轮空转" : "无空转") : (marks ? "轮胎印：有" : "轮胎印：无");
+  el.marks.classList.toggle("off", !marks);
   el.dist.textContent = Math.max(0, Math.round(car.x - START_X)) + " m";
 
   for (const gate of GATES) {

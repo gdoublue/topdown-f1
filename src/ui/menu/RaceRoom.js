@@ -1,4 +1,5 @@
-import { rosterForPlayer } from "../../game/ai.js";
+import { createPrixGrid, swapGridSlots } from "../../game/startingGrid.js";
+import { openStartingGrid } from "./StartingGrid.js";
 import { currentTrackId } from "../../track/geometry.js";
 import { AI_CONFIGS, TRACKS, LAP_CHOICES, carPreview, getCarStats, getTrackStats } from "./menuData.js";
 import { icon } from "./LobbyView.js";
@@ -16,6 +17,7 @@ export class RaceRoom {
       <div class="race-setup">
         <div class="race-settings">
           <button type="button" class="room-track" aria-haspopup="dialog"></button>
+          <button type="button" class="grid-open" aria-haspopup="dialog" hidden></button>
           <label class="room-laps">
             <span>${icon("laps")} 比赛圈数</span>
             <span class="lap-choice"><select aria-label="比赛圈数"></select>${icon("next")}</span>
@@ -27,6 +29,8 @@ export class RaceRoom {
       </div>`;
     this.carBtn = root.querySelector(".room-car");
     this.trackBtn = root.querySelector(".room-track");
+    this.gridBtn = root.querySelector(".grid-open");
+    this.gridBtn.addEventListener("click", () => this.editGrid());
     this.lapsSelect = root.querySelector("select");
     this.carBtn.addEventListener("click", () => this.chooseCar());
     this.trackBtn.addEventListener("click", () => {
@@ -40,7 +44,8 @@ export class RaceRoom {
       this.updateDistance();
     });
     root.querySelector(".launch-race").addEventListener("click", () => {
-      onStart({ carId: this.car.id, trackId: this.track.id, laps: this.track.linear ? 0 : this.laps });
+      onStart({ carId: this.car.id, trackId: this.track.id, laps: this.track.linear ? 0 : this.laps,
+        grid: this.mode === "vs" ? this.grid : undefined });
     });
   }
 
@@ -54,17 +59,57 @@ export class RaceRoom {
 
   chooseCar(onChange) {
     openRacePicker("car", this.car.id, car => {
+      if (!this.gridEdited && this.car !== car) this.grid = null;
       this.car = car;
       this.renderCar();
       onChange?.();
     });
   }
 
+  editGrid() {
+    let draft = { ...this.grid, aiSlots: this.grid.aiSlots.slice() };
+    let car = this.car;
+    const state = () => ({
+      aiSlots: draft.aiSlots, players: [{ gridPos: draft.playerPos, carId: car.id, mine: true }],
+      admin: true, fillAI: true
+    });
+    const editor = openStartingGrid(state(), {
+      change: patch => {
+        if (patch.gridPos != null) {
+          swapGridSlots(draft.aiSlots, draft.playerPos, patch.gridPos);
+          draft.playerPos = patch.gridPos;
+        } else if (patch.aiSlot) {
+          const { gridPos, carId, driverId } = patch.aiSlot;
+          draft.aiSlots[gridPos] = carId ? { carId, driverId } : null;
+        } else if (patch.carId) {
+          car = AI_CONFIGS.find(c => c.id === patch.carId);
+        }
+        editor.update(state());
+      },
+      reset: () => {
+        draft = createPrixGrid(car.id);
+        editor.update(state());
+      },
+      confirm: () => {
+        this.grid = draft;
+        this.car = car;
+        this.gridEdited = true;
+        this.renderCar();
+      }
+    });
+  }
+
   renderCar() {
     const car = this.car;
+    this.gridBtn.hidden = this.mode !== "vs";
+    if (this.mode === "vs") {
+      this.grid ??= createPrixGrid(car.id);
+      this.gridBtn.innerHTML = `<span>${icon("people")} 发车位与 AI 对手</span>
+        <strong>P${this.grid.playerPos + 1} ${icon("next")}</strong>`;
+    }
     const { grade, category, vmax } = getCarStats(car);
     const field = this.mode === "vs"
-      ? `${rosterForPlayer(AI_CONFIGS, car.id).length * 2} 车同场`
+      ? `${1 + this.grid.aiSlots.filter(Boolean).length} 车同场`
       : this.mode === "practice" ? "完赛自动上传成绩" : "单人挑战";
     this.carBtn.innerHTML = `
       <img class="show-car" src="${carPreview(car)}" alt="">

@@ -170,7 +170,7 @@ test("调校后平衡点随标称极速变化，脚本预测和实际油门、�
   assert.ok(accel(112, 0) < 0 && accel(112, 0) > -1);
 });
 
-test("松油减阻但仍减速，尾流只削弱方程式制动，路面限制保持不变", () => {
+test("松油减阻，尾流只削弱方程式制动，路肩限速而入草保留惯性", () => {
   for (const { perf } of AI_CONFIGS) {
     function step(slipstream, input, surf = 0, speed = 50) {
       const car = { perf, speed, slipstream };
@@ -186,9 +186,8 @@ test("松油减阻但仍减速，尾流只削弱方程式制动，路面限制�
     for (const surf of [1, 2, 3]) {
       assert.equal(step(0.18, throttle, surf), step(0, throttle, surf));
     }
-    for (const surf of [1, 2]) {
-      assert.equal(step(0.18, throttle, surf, perf.maxSpeed[surf] + 1), perf.maxSpeed[surf]);
-    }
+    assert.equal(step(0.18, throttle, 1, perf.maxSpeed[1] + 1), perf.maxSpeed[1]);
+    assert.ok(Math.abs(step(0.18, throttle, 2, 80) - 80) < 0.35);
   }
 });
 

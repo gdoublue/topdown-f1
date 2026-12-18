@@ -2,6 +2,7 @@
 // 被 track/props.js 与各赛道个性化模块（track/tracks/<id>.js）共用；
 // 赛道权威数据一律 import 自 src/track/geometry.js（与物理判定同源）。
 import * as THREE from "three";
+import { BANK_EXTENSION } from "../../track/surface.js";
 import {
   pts, N, nor, tan, hw, cumDist, curvS, isLinear, roadElev, bridges, indexAtDistance,
   LAP_LENGTH, h as roadH, bank as roadBank, grade as roadGrade, terrainAt
@@ -371,7 +372,7 @@ export function makeGroundSampler() {
     // 网格每 2 个采样点取 1 个，最近样点可能沿赛道偏出 10~20m；
     // 用纵向坡度把基准高度校正回目标位置，否则陡坡/立交引道上草地会高出路面。
     const dLong = dx * tan[i].x + dz * tan[i].y;
-    const inner = hw[i] + 1.5;
+    const inner = hw[i] + BANK_EXTENSION;
     const baseY = roadH[i] + roadGrade[i] * Math.max(-40, Math.min(40, dLong));
     const roadY = baseY + roadBank[i] * Math.max(-inner, Math.min(inner, dLat));
     // 平地草肩到 hw+7：比沥青/路缘外沿再宽 4.5m 以上，网格三角形怎么跨都低于路面。

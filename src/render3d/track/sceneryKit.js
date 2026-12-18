@@ -1,5 +1,5 @@
 import { buildPitBuilding } from "./pitBuilding.js";
-import { KERB_WIDTH } from "../../track/surface.js";
+import { BANK_EXTENSION, KERB_WIDTH } from "../../track/surface.js";
 export { buildCircuitGrandstands } from "./grandstands.js";
 import { inPitLane } from "./barriers.js";
 import { registerSkidSurface, sampleGroundMeshY } from "./props.js";
@@ -181,8 +181,8 @@ export function buildGravelTraps(ctx, baseColor = "#c8ba9f", width = 6.2) {
     roughness: 0.94,
     metalness: 0.0,
     polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
 
   for (const side of [1, -1]) {
@@ -194,30 +194,21 @@ export function buildGravelTraps(ctx, baseColor = "#c8ba9f", width = 6.2) {
       segPairs.push([i, (i + 1) % N]);
     }
     if (!segPairs.length) continue;
-    const geo = quadSegmentsGeometry(
-      segPairs,
-      i => side * (hw[i] + KERB_WIDTH + width),
-      i => side * (hw[i] + KERB_WIDTH),
-      0.048,
-      null,
-      10
-    );
-    // 沿实际三角地面收边，避免高低起伏处出现草皮切穿砂石的锯齿。
-    {
-      const pos = geo.attributes.position;
-      for (let s = 0; s < segPairs.length; s++) {
-        const base = s * 4;
-        for (const vi of [base, base + 2]) {
-          const vx = pos.getX(vi), vz = pos.getZ(vi);
-          pos.setY(vi, sampleGroundMeshY(vx, vz) + 0.055);
-        }
+    // 沿草肩的横坡折点分带，保持相同的三角剖分和连续纹理，避免砂石斜切草面。
+    for (const [inner, outer] of [[KERB_WIDTH, BANK_EXTENSION], [BANK_EXTENSION, KERB_WIDTH + width]]) {
+      const geo = quadSegmentsGeometry(segPairs, i => side * (hw[i] + inner), i => side * (hw[i] + outer), 0);
+      const { position: pos, uv } = geo.attributes;
+      for (let i = 0; i < pos.count; i++) {
+        const distance = i % 2 ? outer : inner;
+        pos.setY(i, sampleGroundMeshY(pos.getX(i), pos.getZ(i)) + 0.005);
+        uv.setX(i, (distance - KERB_WIDTH) / width);
       }
       geo.computeVertexNormals();
+      registerSkidSurface(geo);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      group.add(mesh);
     }
-    registerSkidSurface(geo);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    group.add(mesh);
   }
   return group;
 }

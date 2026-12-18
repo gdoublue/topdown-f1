@@ -62,15 +62,17 @@ export function astraDriver(car, out, dt, otherCars) {
   }
   const ref = sample(plan, s, state.ref);
   // 中途接管逆向车辆时，目标在车尾正后方，纯追踪可能给出接近零的转向。
-  if (Math.cos(car.angle) * ref.ny - Math.sin(car.angle) * ref.nx < 0) {
-    const side = (car.x - ref.x) * ref.nx + (car.y - ref.y) * ref.ny;
-    const heading = Math.cos(car.angle) * ref.nx + Math.sin(car.angle) * ref.ny;
+  // 按赛道中心选择空间宽的一侧。压草后以小油门转到朝向场内，避免全油门推向护栏。
+  const heading = Math.cos(car.angle) * ref.nx + Math.sin(car.angle) * ref.ny;
+  const forward = Math.cos(car.angle) * ref.ny - Math.sin(car.angle) * ref.nx;
+  if (forward < 0 || (state.turn && state.turn * heading < 0.3)) {
+    const side = ref.lat + (car.x - ref.x) * ref.nx + (car.y - ref.y) * ref.ny;
     state.turn ||= Math.abs(heading) > 0.15 ? -Math.sign(heading) : (side >= 0 ? 1 : -1);
-    controls(out, state.turn, v < 13 ? 1 : 0, v > 14 ? 1 : 0);
+    controls(out, state.turn, clamp((6 - v) * 0.6, 0, 1), v > 7 ? 1 : 0);
     state.timer = state.bias = state.slow = 0;
     out.targetX = ref.x;
     out.targetY = ref.y;
-    out.targetSpeed = 13;
+    out.targetSpeed = 6;
     return;
   }
   state.turn = 0;

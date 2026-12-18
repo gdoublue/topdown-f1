@@ -1,16 +1,20 @@
 import { surfaceAt } from "../track/surface.js";
 import { chassisFor, wheelContacts } from "../car/handling.js";
 import { carContact, applyCarContact } from "../car/contact.js";
+import { canRollOnWheels } from "../car/crash.js";
+import { maxWheelSlip, showRemoteSpin } from "../car/grassTraction.js";
+import { crashPose, readCrash } from "./stateCodec.js";
 import { updateSlipstreams } from "../car/slipstream.js";
 import { brakeDecel, brakeLockTarget } from "../car/braking.js";
 // 自车在本地模拟；远端用服务器时钟驱动插值，每车独立吸收抖动。
 // 画面与短时预测同时确认接触才处理本地碰撞，视觉推开不写回网络样本。
 import { switchTrack, LAP_LENGTH, isLinear, indexAtDistance } from "../track/geometry.js";
 import { setRaceLaps, PHYS } from "../config.js";
-import { createCar, stepCar, finishedCarInput, separateCar, nearestIndex, updateRoadProfile } from "../car/physics.js";
+import { createCar, stepCar, finishedCarInput, separateCar, nearestIndex, updateRoadProfile, grassContacts } from "../car/physics.js";
 import { getRandomPartLivery } from "../car/render.js";
 import { updateCarLap } from "../game/race.js";
 import { applyCarConfig, AI_CONFIGS, driveAI, createAIInput } from "../game/ai.js";
+import { BUILTIN_DRIVERS } from "../game/builtinDrivers.js";
 import { race as globalRace, simClock, START_LIGHT_COUNT } from "../game/race.js";
 import { conn } from "./connection.js";
 import { sampleRemote, predictContact, createClockOffset, createPlayoutClock, createDelayController } from "./remoteSync.js";
@@ -142,7 +146,7 @@ function onPong(msg) {
   }
 }
 
-// 到点就地发车：与 updateStartLights 的"灯灭"是同一帧，所以灯一灭就能踩油门。
+// 到点就地发车，与赛道龙门架熄灯在同一帧，灯一灭就能踩油门。
 function enterLocalRacing() {
   startSync.goAtLocal = 0;
   if (serverState !== "countdown") return;
@@ -254,9 +258,9 @@ export function startNetRace(msg, mySessionId) {
   cars = [];
   entries = [];
   msg.cars.forEach((c, idx) => {
-    const cfgId = c.id.startsWith("ai:") ? c.id.slice(3) : null;
+    const cfgId = c.carId ?? (c.id.startsWith("ai:") ? c.id.slice(3) : null);
     const cfg = AI_CONFIGS.find(x => x.id === cfgId) || AI_CONFIGS.find(x => x.shortName === c.shortName) || AI_CONFIGS[0];
-    const car = applyCarConfig(createCar(idx), cfg);
+    const car = applyCarConfig(createCar(c.gridPos ?? idx), cfg);
     car.shortName = c.shortName;
     car.name = c.nickname || c.shortName;
     car.nickname = c.nickname;
@@ -268,7 +272,15 @@ export function startNetRace(msg, mySessionId) {
     // 绝不采用服务器/随机数下发的杂色；同场同款车仅用车号区分。
     const isAICar = c.id.startsWith("ai:");
     car.isAI = isAICar;
-    const sameModelCount = msg.cars.filter(x => (x.shortName === c.shortName || msg.sameCar)).length;
+    if (isAICar && Object.hasOwn(BUILTIN_DRIVERS, c.driverId)) {
+      car.algorithm = c.driverId;
+      car.driverId = c.driverId;
+      car.driver = BUILTIN_DRIVERS[c.driverId].fn;
+      car.driverShort = c.driverShort;
+      car.driverCode = c.driverCode;
+      car.seat = c.seat;
+    }
+    const sameModelCount = msg.cars.filter(x => c.carId ? x.carId === c.carId : x.shortName === c.shortName).length;
     if (!isAICar && (sameModelCount > 1 || msg.sameCar)) {
       // 种子用 sid（所有客户端拿到的参赛名单一致）：车号在任意机器上算出来都相同
       const livery = getRandomPartLivery(idx, c.number, c.id, cfg.livery);
@@ -326,7 +338,7 @@ export function stopNetRace() {
 // 写入一条已定位到"本机时钟毫秒"的远端样本。
 // 同一时刻的重复样本（服务端多 tick 转发同一状态 / 即时中继与快照重叠）只更新末样本，
 // 不制造零宽区间，避免插值段长为 0 时速度算出无穷大。
-function pushSample(e, t, x, y, a, v, recvAt) {
+function pushSample(e, t, x, y, a, v, recvAt, cr) {
   const buf = e.buf;
   let last = buf[buf.length - 1];
   if (last) {
@@ -337,6 +349,7 @@ function pushSample(e, t, x, y, a, v, recvAt) {
     } else if (t <= last.t + 0.5) {
       // 同一时刻的重复样本：只刷新坐标
       last.x = x; last.y = y; last.a = a; last.v = v;
+      last.crash = readCrash(cr, v);
       return last.t;
     } else if (t > last.t + 800) {
       // 时间戳一下前进 0.8 秒以上：这段空档里它其实一直在动，保留旧样本会让接收端
@@ -348,7 +361,7 @@ function pushSample(e, t, x, y, a, v, recvAt) {
   const gap = last ? t - last.t : 0;
   e.lastGapMs = gap;                     // 该对端的采样间隔（用于区分"慢"和"抖"）
   if (gap > 0) e.gapEwma = e.gapEwma ? e.gapEwma * 0.75 + gap * 0.25 : gap;
-  buf.push({ t, x, y, a, v });
+  buf.push({ t, x, y, a, v, crash: readCrash(cr, v) });
   if (buf.length > 60) buf.shift();
   // 新鲜度只认"时间戳真的前进了"。服务端会把停更的旧状态按 30Hz 重复下发，
   // 若用到达时刻判断，掉线玩家的车永远不会被判定为失联。
@@ -357,7 +370,7 @@ function pushSample(e, t, x, y, a, v, recvAt) {
 }
 
 // 合流后的位姿下行（服务端 16ms 打成一个包）：8 人房从 3360 次/秒发送降到 ~60 次/秒。
-// 每条记录 [sid, st, x, y, a, v]，入缓冲路径与 peer_state 完全一致。
+// 每条记录 [sid, st, x, y, a, v, cr?]，入缓冲路径与 peer_state 完全一致。
 function onPeersBundle(msg) {
   if (!acceptsRacePacket(msg) || !Array.isArray(msg.c)) return;
   const recvAt = performance.now();
@@ -367,7 +380,7 @@ function onPeersBundle(msg) {
     const e = entries.find(x => x.netId === row[0]);
     if (!e || e.isMe) continue;
     const st = (typeof row[1] === "number" && row[1] > 0) ? row[1] : null;
-    pushHumanSample(e, st, row[2], row[3], row[4], row[5], recvAt);
+    pushHumanSample(e, st, row[2], row[3], row[4], row[5], recvAt, row[6]);
   }
 }
 
@@ -400,7 +413,7 @@ function resetEntityTimeline(e) {
 
 // 真人样本：st 来自对方本机帧，用它自己的锁定偏移换算到本机时钟。
 // 只用于给这辆车定位，永远不参与渲染时钟推进（时钟只认服务器快照 ts）。
-function pushHumanSample(e, st, x, y, a, v, recvAt) {
+function pushHumanSample(e, st, x, y, a, v, recvAt, cr) {
   // 比较原始采样时刻，不能等时钟偏移重锁后再去重。断流重置也保留 lastSt。
   if (e.car.retired || (e.lastSt && (st == null || st <= e.lastSt))) return;
   if (st != null) {
@@ -422,7 +435,7 @@ function pushHumanSample(e, st, x, y, a, v, recvAt) {
       if (e.leadEwma) e.leadEwma -= d;   // 样本整体平移了，控制量跟着平移
     }
   }
-  return pushSample(e, stx + off, x, y, a, v, recvAt);
+  return pushSample(e, stx + off, x, y, a, v, recvAt, cr);
 }
 
 // 玩家采样即时中继（服务端收到即转发，不等 30Hz 快照节拍）。
@@ -520,10 +533,10 @@ function onSnapshot(msg) {
     const st = (typeof sc.st === "number" && sc.st > 0) ? sc.st : null;
 
     if (isAI && hasTs && st != null) {
-      pushSample(e, st + srvOff, sc.x, sc.y, sc.a, sc.v, recvAt);
+      pushSample(e, st + srvOff, sc.x, sc.y, sc.a, sc.v, recvAt, sc.cr);
     } else if (sc.x != null) {
       // 二进制精简快照可能只有进度和输入，不能用空坐标刷新位姿。
-      const t = pushHumanSample(e, st, sc.x, sc.y, sc.a, sc.v, recvAt);
+      const t = pushHumanSample(e, st, sc.x, sc.y, sc.a, sc.v, recvAt, sc.cr);
       // 没有服务端时间戳时，AI 的均匀样本仍可当参考轴（真人样本绝不参与）
       if (!hasTs && isAI && st != null && t > legacyRef) legacyRef = t;
     }
@@ -537,6 +550,7 @@ function onSnapshot(msg) {
     // 对手踏板状态（AI 由服务器模拟、玩家由 60Hz 上报 + 30Hz 快照中继）
     e.car.inBrake = sc.b | 0;
     e.car.inUp = !!sc.u;
+    e.wheelSlip = sc.ws || 0;
     e.car.inSteer = sc.s || 0;
 
     // 远端车没有本地物理，nearIdx / trackS 会永远停在发车格初值：
@@ -561,7 +575,7 @@ function onSnapshot(msg) {
 
 
 
-/* ================= 远端车轮胎印（纯本地推算，零带宽） =================
+/* ================= 远端车轮胎印（本地推算，草地空转强度由快照补充） =================
  * 远端车没有本地物理，只有延后 80ms 播放的插值位姿，所以 physics.js 里那套
  * "刹车制动强度 / 极限侧向 G → addSkid" 的触发条件对它们永远不会成立。
  * 这里用【正在显示的位姿】反推同样的两个物理量：
@@ -588,7 +602,10 @@ const SKID_GLAT_TAU = 0.035;   // 横向 G 平滑常数（s）
 function emitRemoteSkid(e, dt, fx) {
   const c = e.car;
   // 失联隐身 / 已退赛：不留印，并且把状态清掉（重新出现时从干净状态起印）
-  if (c.ghostHidden || c.retired) { e.sk = null; return; }
+  if (c.ghostHidden || c.retired || !canRollOnWheels(c)) {
+    e.sk = c.wheelPos = c.wSkid = c.wheelSlip = null;
+    return;
+  }
 
   const sk = e.sk;
   if (!sk) {
@@ -661,7 +678,9 @@ function emitRemoteSkid(e, dt, fx) {
   const chassis = chassisFor(c);
   const { frontW, rearW } = chassis;
   const wheels = wheelContacts(c, chassis);
-  const { fl, fr, rl, rr } = wheels;
+  const { rl } = wheels;
+  c.grassFraction = grassContacts(c, wheels, nearestIndex(c.x, c.y, c.nearIdx));
+  showRemoteSpin(c, wheels, e.wheelSlip);
   const prev = sk.wheels;
   if (!prev) {
     sk.wheels = wheels;   // 起印基准，不连线
@@ -674,15 +693,23 @@ function emitRemoteSkid(e, dt, fx) {
     sk.wheels = wheels;   // 跳变：断开重起，绝不拉长线
     return;
   }
-  if (moved < Math.max(SKID_STEP_MIN, spd * SKID_STEP_SEC)) return;
+  const draw = moved >= Math.max(SKID_STEP_MIN, spd * SKID_STEP_SEC);
+  if (!draw && !c.grassFraction) return;
 
-  if (active && sk.i > 0.06 && fx && typeof fx.addSkid === "function" && c.surf !== 2) {
-    fx.addSkid(prev.fl, fl, sk.i * frontBias, frontW, prev.fl.h, fl.h);
-    fx.addSkid(prev.fr, fr, sk.i * frontBias, frontW, prev.fr.h, fr.h);
-    fx.addSkid(prev.rl, rl, sk.i * rearBias, rearW, prev.rl.h, rl.h);
-    fx.addSkid(prev.rr, rr, sk.i * rearBias, rearW, prev.rr.h, rr.h);
+  c.wheelPos = wheels;
+  c.wSkid ??= {};
+  for (const k of ["fl", "fr", "rl", "rr"]) {
+    const front = k[0] === "f", width = front ? frontW : rearW;
+    const a = prev[k], b = wheels[k];
+    const intensity = c.wSkid[k] = b.grass
+      ? Math.min(1, 0.22 + spd / 210 + (c.inBrake ? 0.44 : 0) + Math.abs(yawRate) * 0.3 + (c.wheelSlip?.[k] || 0) / 20)
+      : active ? sk.i * (front ? frontBias : rearBias) : 0;
+    if (draw && intensity > 0.06 && !!a.grass === !!b.grass) {
+      fx?.addSkid?.(a, b, intensity, b.grass ? width * (1 + 0.72 * intensity) : width,
+        a.h, b.h, null, b.grass ? { style: 3, heat: intensity } : null);
+    }
   }
-  sk.wheels = wheels;
+  if (draw) sk.wheels = wheels;
 }
 
 function updateRemotePresence(nowMs) {
@@ -792,6 +819,7 @@ function interpolateRemoteCars(dt, fx) {
     if (c.netAge < STALE_GHOST_MS && !c.finished) conn.network.frame(nowMs, e.extrap);
     let tx = res.x, ty = res.y;
     const ta = res.a, tv = res.v;
+    c.crash = res.crash ?? null;
 
     // ---- 位姿跳变护栏 ----
     // 真出现"一帧几十米"的位移时（缓冲被重排、时间轴重锁、样本乱序），不要直接瞬移：
@@ -1012,6 +1040,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
         y: Math.round(c.y * 100) / 100,
         angle: Math.round(c.angle * 10000) / 10000,
         speed: Math.round(c.speed * 10) / 10,
+        cr: crashPose(c),
         lap: c.lap,
         rd: Math.round(c.raceDist || 0),
         fin: c.finished ? 1 : 0,
@@ -1020,6 +1049,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
         // 踏板/方向输入：让其他玩家的算法能看到你的刹车、油门与转向状态
         b: c.inBrake | 0,
         u: c.inUp ? 1 : 0,
+        ws: maxWheelSlip(c) || undefined,
         s: Math.round((c.inSteer || 0) * 100) / 100,
       });
     }
@@ -1035,7 +1065,8 @@ function onRaceEnd(msg) {
   globalRace.state = "finished";
   // 服务器权威排名回填（幽灵车成绩以服务器为准）
   for (const r of msg.results) {
-    const e = entries.find(x => x.netId === r.sessionId || (!r.sessionId && x.car.nickname === r.nickname));
+    const id = r.sessionId ?? r.netId;
+    const e = entries.find(x => id ? x.netId === id : x.car.isAI && x.car.nickname === r.nickname);
     if (e) {
       e.car.finished = r.finished;
       e.car.total = r.totalMs || e.car.total;

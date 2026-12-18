@@ -1,6 +1,7 @@
 // 3D 特效：贴地刹车痕、草地尘土/锁胎白烟与 F1 底板钛合金摩擦火花。
 import * as THREE from "three";
-import { skids, skidClock, dust, addDust } from "../game/effects.js";
+import { skids, ruts, skidClock, dust, addDust } from "../game/effects.js";
+import { canRollOnWheels } from "../car/crash.js";
 import { contactFloor, sampleGroundMeshY, surfaceVersion } from "./track/props.js";
 import { impacts, impactVersion } from "../game/impacts.js";
 import { projectSkid } from "./skidProjection.js";
@@ -33,7 +34,7 @@ const skidMat = new THREE.ShaderMaterial({
     varying vec3 vMeta;
     varying vec2 vWorldXZ;
     void main() {
-      float life = clamp(aExpiry - uClock, 0.0, 1.0);
+      float life = aMeta.x > 2.5 ? 1.0 : clamp(aExpiry - uClock, 0.0, 1.0);
       vA = aAlpha * smoothstep(0.0, 0.35, life) * mix(0.85, 1.0, life);
       vSide = aSide;
       vAlong = aAlong;
@@ -95,10 +96,11 @@ const skidMat = new THREE.ShaderMaterial({
       vec3 tint;  // 乘到已受光的路面颜色上
       if (style > 2.5) {
         // 3: 草地/泥土车辙（深棕泥土 + 被翻开的草皮边缘）
-        float rutProfile = 0.78 + 0.22 * smoothstep(0.2, 0.85, absS);
-        float clods = 0.76 + 0.24 * nFine;
-        tread = rutProfile * clods;
-        tint = mix(vec3(0.58, 0.22, 0.16), vec3(0.31, 0.12, 0.08), clamp(vA * 1.15 + nMacro * 0.25, 0.0, 1.0));
+        float torn = (nMacro - 0.5) * 0.46 + (nFine - 0.5) * 0.28;
+        edgeFeather = smoothstep(0.02, max(0.29, fwSide), across + torn);
+        float soil = smoothstep(0.34, 0.82, heat + 0.5 * torn - absS * 0.17);
+        tread = mix(0.68, 1.16, nFine) * (0.78 + 0.22 * nStreak);
+        tint = mix(vec3(0.65, 0.66, 0.38), vec3(0.56, 0.16, 0.065), soil);
       } else {
         if (style < 0.5) {
           // 0: F1 宽光头胎：重刹/弯中胎肩双峰承压（|vSide|≈0.62 处最浓），胎冠细腻纵向橡胶拉丝
@@ -143,82 +145,94 @@ const skidMat = new THREE.ShaderMaterial({
       gl_FragColor = vec4(tint * a, a);
     }`,
 });
-const skidMesh = new THREE.Mesh(new THREE.BufferGeometry(), skidMat);
-skidMesh.visible = false;
-skidMesh.frustumCulled = false;
-skidMesh.renderOrder = 2;
-
-// 一段可能被裁成多个三角形。跟随 skids 的先进先出顺序追加，过期时只移动绘制起点。
-// offsets 和 end 以浮点数为单位，使用绝对位置，压紧缓冲区时只需更新 base。
 const STRIDE = 10;
-const pending = [];
-let buffer = null, base = 0, end = 0;
-let offsets = new WeakMap(), version = -1;
+const skidLayer = createMarkLayer(skids);
+const rutLayer = createMarkLayer(ruts);
 
-function allocateSkidBuffer(count) {
-  const data = new THREE.InterleavedBuffer(new Float32Array(count), STRIDE);
-  data.setUsage(THREE.DynamicDrawUsage);
-  const geo = new THREE.BufferGeometry();
-  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
-  const attr = (name, size, offset) => geo.setAttribute(name, new THREE.InterleavedBufferAttribute(data, size, offset));
-  attr("position", 3, 0);
-  attr("aSide", 1, 3);
-  attr("aAlong", 1, 4);
-  attr("aAlpha", 1, 5);
-  attr("aMeta", 3, 6);
-  attr("aExpiry", 1, 9);
-  skidMesh.geometry.dispose();
-  skidMesh.geometry = geo;
-  return data;
-}
+function createMarkLayer(marks) {
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), skidMat);
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
 
-function skidAlpha(intensity) {
-  return Math.min(0.9, Math.pow(intensity, 0.76) * 0.92);
-}
+  // 一段可能被裁成多个三角形。跟随 marks 的先进先出顺序追加，过期时只移动绘制起点。
+  // offsets 和 end 以浮点数为单位，使用绝对位置，压紧缓冲区时只需更新 base。
+  const pending = [];
+  let buffer = null, base = 0, end = 0;
+  let offsets = new WeakMap(), version = -1;
 
-function updateSkids() {
-  if (version !== surfaceVersion) {
-    version = surfaceVersion;
-    offsets = new WeakMap();
-    base = end = 0;
-  }
-  skidMesh.visible = skids.length > 0;
-  if (!skidMesh.visible) return;
-  skidMat.uniforms.uClock.value = skidClock;
-  const start = offsets.get(skids[0]) ?? end;
-  let firstNew = skids.length;
-  while (firstNew > 0 && !offsets.has(skids[firstNew - 1])) firstNew--;
-  pending.length = 0;
-  for (let i = firstNew; i < skids.length; i++) {
-    const s = skids[i];
-    offsets.set(s, end + pending.length);
-    const alphaA = skidAlpha(s.intensityA), alphaB = skidAlpha(s.intensity);
-    projectSkid(s, (x, y, z, side, t) => {
-      pending.push(x, y, z, side, s.alongA + t * (s.alongB - s.alongA),
-        alphaA + t * (alphaB - alphaA), s.style, s.chatter, s.heat, skidClock + s.life);
-    });
+  function allocateSkidBuffer(count) {
+    const data = new THREE.InterleavedBuffer(new Float32Array(count), STRIDE);
+    data.setUsage(THREE.DynamicDrawUsage);
+    const geo = new THREE.BufferGeometry();
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
+    const attr = (name, size, offset) => geo.setAttribute(name, new THREE.InterleavedBufferAttribute(data, size, offset));
+    attr("position", 3, 0);
+    attr("aSide", 1, 3);
+    attr("aAlong", 1, 4);
+    attr("aAlpha", 1, 5);
+    attr("aMeta", 3, 6);
+    attr("aExpiry", 1, 9);
+    mesh.geometry.dispose();
+    mesh.geometry = geo;
+    return data;
   }
 
-  const used = end - start;
-  if (!buffer || end - base + pending.length > buffer.array.length) {
-    // 尾部空间不足时回收队首。预留余量，满池持续落印时也无需每帧搬移。
-    const capacity = buffer?.array.length ?? 0;
-    const live = buffer?.array.subarray(start - base, end - base);
-    if (!buffer || capacity < (used + pending.length) * 1.25) {
-      buffer = allocateSkidBuffer(Math.max(4096 * STRIDE, (used + pending.length) * 2));
+  function skidAlpha(intensity) {
+    return Math.min(0.9, Math.pow(intensity, 0.76) * 0.92);
+  }
+
+  function update() {
+    if (version !== surfaceVersion) {
+      version = surfaceVersion;
+      offsets = new WeakMap();
+      base = end = 0;
     }
-    if (used) buffer.array.set(live);
-    base = start;
-    buffer.clearUpdateRanges();
-    if (used) buffer.addUpdateRange(0, used);
+    mesh.visible = marks.length > 0;
+    if (!mesh.visible) return;
+    skidMat.uniforms.uClock.value = skidClock;
+    const start = offsets.get(marks[0]) ?? end;
+    let firstNew = marks.length;
+    while (firstNew > 0 && !offsets.has(marks[firstNew - 1])) firstNew--;
+    pending.length = 0;
+    for (let i = firstNew; i < marks.length; i++) {
+      const s = marks[i];
+      offsets.set(s, end + pending.length);
+      const alphaA = skidAlpha(s.intensityA), alphaB = skidAlpha(s.intensity);
+      projectSkid(s, (x, y, z, side, t) => {
+        pending.push(x, y, z, side, s.alongA + t * (s.alongB - s.alongA),
+          alphaA + t * (alphaB - alphaA), s.style, s.chatter, s.heat, skidClock + s.life);
+      });
+    }
+
+    const used = end - start;
+    if (!buffer || end - base + pending.length > buffer.array.length) {
+      // 尾部空间不足时回收队首。预留余量，满池持续落印时也无需每帧搬移。
+      const capacity = buffer?.array.length ?? 0;
+      const live = buffer?.array.subarray(start - base, end - base);
+      if (!buffer || capacity < (used + pending.length) * 1.25) {
+        buffer = allocateSkidBuffer(Math.max(4096 * STRIDE, (used + pending.length) * 2));
+      }
+      if (used) buffer.array.set(live);
+      base = start;
+      buffer.clearUpdateRanges();
+      if (used) buffer.addUpdateRange(0, used);
+    }
+    if (pending.length) {
+      buffer.array.set(pending, end - base);
+      buffer.addUpdateRange(end - base, pending.length);
+      buffer.needsUpdate = true;
+      end += pending.length;
+    }
+    mesh.geometry.setDrawRange((start - base) / STRIDE, (end - start) / STRIDE);
   }
-  if (pending.length) {
-    buffer.array.set(pending, end - base);
-    buffer.addUpdateRange(end - base, pending.length);
-    buffer.needsUpdate = true;
-    end += pending.length;
+
+  function init(scene) {
+    buffer ??= allocateSkidBuffer(4096 * STRIDE);
+    mesh.geometry.setDrawRange(0, 0);
+    scene.add(mesh);
   }
-  skidMesh.geometry.setDrawRange((start - base) / STRIDE, (end - start) / STRIDE);
+  return { init, update, mesh, get version() { return version; } };
 }
 
 /* ================= 尘土与锁胎白烟：点精灵（支持高程贴合与烟尘分色） ================= */
@@ -280,8 +294,8 @@ function updateDust() {
     p[i * 3] = d.x;
     p[i * 3 + 1] = baseZ + (d.isSmoke ? 0.22 + age * 1.35 : 0.40 + age * 2.1);
     p[i * 3 + 2] = d.y;
-    a[i] = (d.isSmoke ? 0.36 : 0.5) * Math.max(0, d.life / d.max);
-    sz[i] = d.r * (d.isSmoke ? 2.1 : 2.4);
+    a[i] = (d.isSmoke ? 0.36 : 0.29) * Math.max(0, d.life / d.max);
+    sz[i] = d.r * (d.isSmoke ? 2.1 : 1.85);
     sm[i] = d.isSmoke ? 1.0 : 0.0;
   }
   dustGeo.setDrawRange(0, n);
@@ -377,20 +391,24 @@ function stepAndEmitCarEffects(cars, dt) {
 
   for (let c = 0; c < cars.length; c++) {
     const car = cars[c];
-    if (!car || car.retired || car.finished || car.ghostHidden) continue;
+    if (!car || car.retired || car.finished || car.ghostHidden || !canRollOnWheels(car)) continue;
     const spd = Math.abs(car.speed || 0);
-    if (spd < 2.0) continue;
+    if (spd < 2.0 && !car.wheelSlip) continue;
 
     const roadY = (car.roadY || 0) + 0.052;
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
     const nx = -sa, nz = ca;
 
     // 1. 精准单轮锁胎 / 极限侧滑 / 起步烧胎青白烟（严格从正在抱死或打滑的那颗车轮冒出）
-    if (car.surf !== 2 && car.wSkid && car.wheelPos) {
+    if (car.wSkid && car.wheelPos) {
       const wheelKeys = ["fl", "fr", "rl", "rr"];
       for (let wi = 0; wi < 4; wi++) {
         const k = wheelKeys[wi];
         const ws = car.wSkid[k] || 0;
+        if (car.wheelPos[k].grass) {
+          emitTurf(car, car.wheelPos[k], ws, car.wheelSlip?.[k] || 0, stepDt);
+          continue;
+        }
         const isRear = wi >= 2;
         const minSpd = (isRear && !car.braking) ? 2.5 : 14;
         if (ws > 0.34 && spd > minSpd) {
@@ -421,7 +439,7 @@ function stepAndEmitCarEffects(cars, dt) {
       );
     }
 
-    if (spd < 18) continue;
+    if (spd < 18 || car.surf === 2) continue;
 
     // 2. F1 赛车底板钛合金滑块摩擦火花（越野车与街车底盘高、无钛合金底板，跳过）
     const isF1 = car.livery !== "offroad" && car.livery !== "su7ultra" && car.livery !== "yangwang";
@@ -547,6 +565,29 @@ debris.frustumCulled = false;
 debris.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 let lastVersion = -1, lastImpact = null;
 
+// 草根和土块复用碰撞碎片的弹道与实例池，留出一半容量给车身撞击。
+function emitTurf(car, wheel, intensity, slip, dt) {
+  const speed = Math.abs(car.speed);
+  if ((speed < 5 && slip < 1) || intensity < 0.25 || pieces.length >= 48) return;
+  const count = Math.floor(dt * Math.min(32, speed * 0.53 + slip) * intensity + Math.random());
+  const ca = Math.cos(car.angle), sa = Math.sin(car.angle);
+  for (let i = 0; i < count; i++) {
+    const along = slip > 1
+      ? -slip * (0.12 + Math.random() * 0.28)
+      : car.speed * (0.06 + Math.random() * 0.21) - Math.sign(car.speed) * 5;
+    const side = (Math.random() - 0.5) * 7 * intensity;
+    const earth = Math.random() < intensity * 0.7;
+    pieces.push({
+      x: wheel.x, y: contactFloor(wheel.x, wheel.y) + 0.06, z: wheel.y,
+      vx: along * ca - side * sa, vz: along * sa + side * ca,
+      vy: 0.7 + Math.random() * 4.8 * intensity,
+      size: 0.06 + Math.random() * 0.15 * intensity, color: earth ? 0x553620 : 0x70903a,
+      angle: Math.random() * 6.28, spin: Math.random() * 48 - 24, life: 0.55 + Math.random() * 0.62,
+      thickness: earth ? 0.62 : 0.2,
+    });
+  }
+}
+
 function emitContact(h) {
   const { x, y: z, nx, ny, strike, rub, material } = h;
   const solid = material !== "car";
@@ -588,7 +629,7 @@ function emitContact(h) {
 }
 
 function updateContacts(dt) {
-  if (lastVersion !== impactVersion || version !== surfaceVersion) {
+  if (lastVersion !== impactVersion || skidLayer.version !== surfaceVersion) {
     sparks.length = pieces.length = 0;
     lastImpact = null;
     lastVersion = impactVersion;
@@ -625,7 +666,7 @@ function updateContacts(dt) {
     const p = pieces[i], size = p.size * Math.min(1, p.life * 4);
     transform.position.set(p.x, p.y, p.z);
     transform.rotation.set(p.vy ? p.angle : 0, p.angle * 0.74, p.vy ? p.angle * 0.43 : 0);
-    transform.scale.set(size, size * 0.09, size * 0.44);
+    transform.scale.set(size, size * (p.thickness ?? 0.09), size * 0.44);
     transform.updateMatrix();
     debris.setMatrixAt(i, transform.matrix);
     debris.setColorAt(i, tint.set(p.color));
@@ -638,9 +679,8 @@ function updateContacts(dt) {
 
 export function initEffects3D(scene) {
   // 第一条起步胎印出现前准备好实际的顶点布局和缓冲，预编译时也使用这份几何。
-  buffer ??= allocateSkidBuffer(4096 * STRIDE);
-  skidMesh.geometry.setDrawRange(0, 0);
-  scene.add(skidMesh);
+  skidLayer.init(scene);
+  rutLayer.init(scene);
   scene.add(dustPoints);
   scene.add(sparkMesh);
   scene.add(debris);
@@ -649,7 +689,9 @@ export function initEffects3D(scene) {
 export function updateEffects3D(cars, dt, warmup = false) {
   updateContacts(dt);
   stepAndEmitCarEffects(cars, dt);
-  updateSkids();
+  skidLayer.update();
+  rutLayer.update();
+  const skidMesh = skidLayer.mesh;
   if (warmup && !skidMesh.visible) {
     skidMesh.geometry.setDrawRange(0, 0);
     skidMesh.visible = true;

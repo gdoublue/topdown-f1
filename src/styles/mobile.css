@@ -471,6 +471,7 @@ body.is-mobile textarea {
 
   /* 顶部正中：通透轻量斜切赛道胶囊 */
   .track-pill {
+    position: absolute;
     top: var(--safe-t) !important;
     left: 50% !important;
     transform: translateX(-50%) skewX(-10deg) !important;
@@ -506,37 +507,23 @@ body.is-mobile textarea {
     font-size: 9px !important;
   }
 
-  /* 右上角：轻量通透退出 & 自动驾驶胶囊（严格避开右侧圆角与挖孔区） */
-  #reopenStartBtn,
-  #quitOnlineBtn {
-    left: auto !important;
-    right: var(--safe-r) !important;
-    top: var(--safe-t) !important;
-    transform: skewX(-10deg) !important;
-    height: 24px !important;
-    padding: 0 9px !important;
-    font-size: 10px !important;
-    font-weight: 800 !important;
-    border-radius: 4px !important;
-    background: rgba(8, 16, 32, 0.52) !important;
-    border: 1px solid rgba(255, 120, 130, 0.45) !important;
-    border-top: 1.5px solid rgba(255, 71, 87, 0.8) !important;
-    white-space: nowrap;
+  .race-header { display: contents; }
+  .race-actions {
+    position: absolute;
+    top: var(--safe-t);
+    right: var(--safe-r);
+    z-index: 21;
+    height: 26px;
+    border-radius: 5px;
+    transform: skewX(-10deg);
   }
-  #autopilotPill {
-    left: auto !important;
-    right: calc(var(--safe-r) + 78px) !important;
-    top: var(--safe-t) !important;
-    transform: skewX(-10deg) !important;
-    height: 24px !important;
-    padding: 0 9px !important;
-    font-size: 10px !important;
-    font-weight: 800 !important;
-    border-radius: 4px !important;
-    background: rgba(8, 16, 32, 0.52) !important;
-    border: 1px solid rgba(255, 255, 255, 0.30) !important;
-    border-top: 1.5px solid rgba(255, 255, 255, 0.55) !important;
-    white-space: nowrap;
+  .race-actions button { font-size: 10px; gap: 5px; padding: 0 8px; }
+  .race-actions svg { width: 13px; height: 13px; }
+  .auto-switch { width: 21px; height: 12px; }
+  .auto-switch::before { width: 8px; }
+  [aria-pressed="true"] .auto-switch::before { transform: translateX(9px); }
+  @media (max-width: 620px) {
+    .track-pill { display: none; }
   }
 
   /* 底部正中：轻盈半透明 QQ 飞车数字仪表条（略微收窄贴底，给内收后的左右拇指留足间距） */
@@ -604,13 +591,8 @@ body.is-mobile textarea {
     height: 44px !important;
     justify-content: center !important;
   }
-  @media (orientation: landscape) and (min-width: 640px) {
-    body.driver-view.mobile-spectate-dock #carStatusPanel {
-      left: auto !important;
-      right: max(3vw, env(safe-area-inset-right)) !important;
-      transform: skewX(-8deg) !important;
-      width: min(226px, 34vw) !important;
-    }
+  body.ai-mode.driver-view #carStatusPanel { display: none; }
+  @media (orientation: landscape) {
     body.driver-view .mrc-spectate-dock {
       left: max(2vw, env(safe-area-inset-left));
       transform: none;

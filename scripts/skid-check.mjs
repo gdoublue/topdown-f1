@@ -110,7 +110,8 @@ test("连续追加、回收、换场和清空胎印池时只绘制存活段", ()
   updateEffects3D([], 0);
   assert.equal(data.version, version);
   const beforeExpiry = fx.skids.length;
-  fx.updateEffects(54);
+  // 现有橡胶印寿命为 125 秒，推进到首批过期、末批尚存的时刻。
+  fx.updateEffects(123);
   updateEffects3D([], 0);
   assert.ok(fx.skids.length > 0 && fx.skids.length < beforeExpiry);
   assert.equal(mesh.geometry.drawRange.count, fx.skids.length * 6);

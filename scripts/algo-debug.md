@@ -28,7 +28,7 @@ npm run algo:bench -- --algo=my.js --track=monza --car=apex-hunter --laps=3
 # 2) 定位：分段用时 + 通道统计 + 自动诊断
 npm run algo:doctor -- --algo=my.js --track=monza --car=apex-hunter --laps=3
 
-# 3) 验收：全赛道全车型（默认参照 geminiDriver、2 圈）
+# 3) 全赛道全车型验收，默认参照 zenithDriver，跑 2 圈
 npm run algo:check -- --algo=my.js --laps=2
 
 # 4) 混战：整场 7 车同场（其余车内置 AI），看名次与交通损失
@@ -56,7 +56,7 @@ npm run algo:doctor -- --algo=my.js --track=monza --car=apex-hunter --mode=vs
 ## 2. 定位：`algo-doctor`
 
 ```powershell
-# 默认：3 圈，参照 geminiDriver（内置最强算法）
+# 默认跑 3 圈，参照 zenithDriver
 npm run algo:doctor -- --algo=my.js --track=monza --car=apex-hunter
 
 # 只看自己、不和别人比
@@ -69,7 +69,7 @@ npm run algo:doctor -- --algo=my.js --track=monza --dt=0.0333 --jitter
 npm run algo:doctor -- --algo=my.js --track=monza --json=doctor.json
 ```
 
-真实输出（`userscripts/1022_pm.js`，蒙扎 / 法拉利）：
+以下是 `userscripts/1022_pm.js` 在蒙扎驾驶法拉利的历史输出，使用 `--ref=geminiDriver` 作对照。
 
 ```
 === 算法体检 · 1022_pm ===
@@ -176,7 +176,7 @@ doctor 会按阈值生成几条结论，常见三类：
 ## 3. 验收：`algo-check`
 
 ```powershell
-# 标准矩阵：全赛道 × 全车型，2 圈，参照 geminiDriver
+# 全赛道 × 全车型，2 圈，参照 zenithDriver
 npm run algo:check -- --algo=my.js --laps=2
 
 # 只跑你关心的几条
@@ -264,7 +264,7 @@ node scripts/track-debug.mjs --track=spa --no-race        # 只查几何/树
 | `--car=<id>` | 缺省 `apex-hunter` |
 | `--mode=solo\|vs\|duel` | 缺省 `solo`；`vs` = 整场混战（其余车内置 AI），`duel` = 同款车 1v1 |
 | `--laps=<n>` | 缺省 3 |
-| `--ref=<名字\|none>` | 参照算法（单独跑一场对照），缺省 `geminiDriver`；`none` = 不对比 |
+| `--ref=<名字\|none>` | 默认用 `zenithDriver` 单独跑一场对照，设为 `none` 可关闭对比 |
 | `--rival=<文件\|内置名>` | 同场对手：追加一台同款车直接肉搏，自动双向对刷取平均 |
 | `--sections=<n>` | 分段数，缺省 12（2~48） |
 | `--dt=<秒>` / `--jitter` / `--seed=<n>` | 步长 / 抖动 / 随机种子 |
@@ -281,7 +281,7 @@ node scripts/track-debug.mjs --track=spa --no-race        # 只查几何/树
 | `--cars=all\|id,id` | 缺省 `all` |
 | `--mode=solo\|vs\|duel` | 缺省 `solo`；`vs`/`duel` 时表格会多一列名次 |
 | `--laps=<n>` | 缺省 2（1 圈含发车，不宜对比） |
-| `--ref=<名字\|none>` | 参照算法（单独跑一场对照），缺省 `geminiDriver` |
+| `--ref=<名字\|none>` | 默认用 `zenithDriver` 单独跑一场对照 |
 | `--rival=<文件\|内置名>` | 同场对手（同车追加 + 双向对刷），Δ% 取两向平均；与 `--ref` 二选一，`--rival` 优先 |
 | `--max-grass=<pct>` | 草地上限，缺省 1.5 |
 | `--max-slow=<pct>` | 慢于参照的上限，缺省 2 |
@@ -296,7 +296,7 @@ node scripts/track-debug.mjs --track=spa --no-race        # 只查几何/树
 - **1 圈一定含发车**（从发车位静止起步），所以对比、验收一律用 `--laps=2` 或更多，只看 `最快圈`。
 - **固定 `seed`** 才有可比性；同一份代码重复跑有 ±0.05s 左右的噪声（引擎里发车格与完赛巡航用了 `Math.random`）。
 - `--dt` / `--jitter` 用来验证鲁棒性，不作为日常调参依据。
-- 参照算法默认 `geminiDriver`（内置最强）。想看"同车 1v1"用 `autopilot-bench --mode=duel`。
+- 默认参照算法为 `zenithDriver`。同车 1v1 可用 `autopilot-bench --mode=duel`。
 - 台架不模拟在线延迟与插值误差，缠斗相关的判断仍要进游戏验证（见 `autopilot-bench.md` §6）。
 - doctor 的每段数据在 `--json` 里有完整字段（`sections[]`、`global`、`advice`），可以直接喂给脚本做趋势图。
 

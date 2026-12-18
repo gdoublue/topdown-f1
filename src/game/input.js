@@ -48,7 +48,7 @@ export const input = {
     return keys.has("j") || keys.has("w") || keys.has("ArrowUp") || touchState.throttle > 0.02;
   },
   get throttle() {
-    if (keys.has("j") || keys.has("w") || keys.has("ArrowUp")) return 1;
+    if (keys.has("j") || keys.has("w") || keys.has("ArrowUp")) return keys.has("Shift") ? 0.2 : 1;
     return touchState.throttle > 0.02 ? touchState.throttle : undefined;
   },
   get brake() {

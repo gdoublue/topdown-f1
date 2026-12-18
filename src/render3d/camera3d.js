@@ -249,7 +249,10 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
   const { chaseW, closeW, firstW } = rig;
 
   // 最短弧跟随车头，侧滑时混合部分速度方向；第一人称时快速锁到车头保持座舱刚性。
-  const targetHeading = car.angle - (car.slipAngle || 0) * 0.62 * chaseW;
+  // 失控时车外机位追随滑行线，避免镜头跟着车头高速打转。
+  const targetHeading = car.crash && firstW < 0.5
+    ? (car.speed > 4 ? Math.atan2(car.crash.vy, car.crash.vx) : _heading)
+    : car.angle - (car.slipAngle || 0) * 0.62 * chaseW;
   _heading += shortestArc(targetHeading - _heading)
     * (1 - Math.exp(-dt * (6.5 + 0.7 * chaseW + 60 * firstW)));
 

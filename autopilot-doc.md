@@ -336,7 +336,7 @@ if (Math.abs(car.speed) > vLimit) out.brake = 1;
 | 出弯表现 | 过弯心后仍被弯心限速压约 30m，保守 | 过弯心约 10m 后即解除限速，可提前加油 |
 | 孤立弯出弯 | 无额外处理 | 判定为非连续弯，等效曲率 ×0.86（外抛走线放大半径） |
 | 抓地利用率 | 96% | **96.5%**（更贴近极限） |
-| 使用方 | `superDriver` | `geminiDriver`（阿斯顿 AMR24 / 小米 SU7 Ultra / Ai Motor 在用） |
+| 使用方 | `superDriver` | `geminiDriver` |
 
 每点的值 = `min(沥青极速, √(A_LAT × R), maxOmega / k)`，其中 `k` 是该点附近窗口内的最大曲率，`R = 1/k`，`A_LAT = latGrip × min(1, 0.965 × cornerGripMult)`。连续 S 弯不做 0.86 折损。
 

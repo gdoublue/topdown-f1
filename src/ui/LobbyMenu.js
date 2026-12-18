@@ -2,6 +2,7 @@ import { lobbyMarkup, icon } from "./menu/LobbyView.js";
 import { carPreview } from "./menu/menuData.js";
 import { RaceRoom } from "./menu/RaceRoom.js";
 import { closeRacePicker } from "./menu/RacePicker.js";
+import { closeStartingGrid } from "./menu/StartingGrid.js";
 
 const ONLINE_INNER_HTML = `
   <div id="onlineAddrStep" class="qq-online-card">
@@ -81,6 +82,7 @@ export class LobbyMenu {
 
   _switchSection(step) {
     closeRacePicker();
+    closeStartingGrid();
     this.step = step;
     this.root.dataset.step = step;
     for (const [id, view] of [["modeCards", "mode"], ["raceRoom", "room"], ["onlineWrap", "online"]]) {
@@ -137,6 +139,7 @@ export class LobbyMenu {
 
   close() {
     closeRacePicker();
+    closeStartingGrid();
     this.root.classList.remove("open");
     this.root.inert = true;
   }

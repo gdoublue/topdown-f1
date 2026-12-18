@@ -1,6 +1,8 @@
 import { clearImpacts, updateImpacts } from "./impacts.js";
 export { addContact, impacts } from "./impacts.js";
 export const skids = [];
+// 草皮损毁单独保留到本局结束，密集刹车不会把泥沟挤掉。
+export const ruts = [];
 export const dust = [];
 // 用寿命作时间单位，3D 顶点只写一次到期时间，暂停和倍速跟随同一时钟。
 export let skidClock = 0;
@@ -10,6 +12,7 @@ export let skidClock = 0;
 // 再多就只剩"挤掉最老的印子"这一个后果（留存时间被压缩），而不是卡帧。
 // 胎印留存时间拉长后同场累积量同步增加，上限再提到 14000。
 const MAX_SKIDS = 14000;
+const MAX_RUTS = 8000;
 const MAX_DUST = 240;
 
 // yA / yB 是两端轮心估算的地面高度，供 3D 投影区分立交上下层。
@@ -54,7 +57,8 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     b._style = style;
   }
 
-  skids.push({
+  const pool = style === 3 ? ruts : skids;
+  pool.push({
     a: { x: a.x, y: a.y },
     b: { x: b.x, y: b.y },
     nxA, nyA,
@@ -71,7 +75,7 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     ya: yA || 0,
     yb: yB || 0,
   });
-  if (skids.length > MAX_SKIDS) skids.splice(0, 60);
+  if (pool.length > (style === 3 ? MAX_RUTS : MAX_SKIDS)) pool.splice(0, 60);
 }
 
 export function addDust(x, y, vx, vy, z = 0, isSmoke = false) {
@@ -123,13 +127,12 @@ export function drawEffects(ctx, view) {
   // 高性能分桶批量绘制：将多达数千段前后轮刹车印按深浅聚合为 8 次批处理绘制，杜绝掉帧卡顿。
   // 每段用四边形填充而不是统一 lineWidth 描边 —— 这样前轮 0.34m / 后轮 0.44m 的真实胎宽才能体现，
   // 四条痕迹（左前/右前/左后/右后）宽度各不相同、互不粘连。
-  if (skids.length > 0) {
+  if (skids.length || ruts.length) {
     const BUCKET_COUNT = 8;
     const rubberBuckets = Array.from({ length: BUCKET_COUNT }, () => []);
     const dirtBuckets = Array.from({ length: BUCKET_COUNT }, () => []);
 
-    for (let i = 0; i < skids.length; i++) {
-      const s = skids[i];
+    for (const pool of [skids, ruts]) for (const s of pool) {
       const hw = Math.max(0.05, (s.width || 0.38) * 0.5);
       if (vx0 !== -Infinity) {
         const minX = (s.a.x < s.b.x ? s.a.x : s.b.x) - hw;
@@ -192,6 +195,7 @@ export function drawEffects(ctx, view) {
 export function clearEffects() {
   clearImpacts();
   skids.length = 0;
+  ruts.length = 0;
   skidClock = 0;
   dust.length = 0;
 }

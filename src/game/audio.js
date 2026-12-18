@@ -4,6 +4,8 @@ if (typeof window !== "undefined" && window.__carAudioCtx) {
 }
 
 import { brakeLoad, chassisFor, FORMULA, TRUCK } from "../car/handling.js";
+import { canRollOnWheels } from "../car/crash.js";
+import { drivenSpeed } from "../car/grassTraction.js";
 import { createElectricMotor } from "./electricMotor.js";
 import { createImpactAudio } from "./impactAudio.js";
 import { createFormulaEngine, formulaGear } from "./formulaEngine.js";
@@ -519,6 +521,8 @@ export function updateAudio(car, input, dt, racing) {
   const spd = Math.abs(car.speed || 0);
   const carVmax = (car.perf && car.perf.maxSpeed) ? car.perf.maxSpeed[0] : PHYS.maxSpeed[0];
   const spdNorm = clamp(spd / Math.max(40, carVmax), 0, 1);
+  const wheelSpeed = drivenSpeed(car);
+  const wheelNorm = clamp(wheelSpeed / Math.max(40, carVmax), 0, 1);
   const chassis = chassisFor(car);
   const offroad = chassis === TRUCK;
   const formula = chassis === FORMULA;
@@ -529,14 +533,17 @@ export function updateAudio(car, input, dt, racing) {
   const load = braking ? 0 : clamp(pedal, 0, 1);
   const throttle = load > 0.05;
   const surf = car.surf ?? 0;
+  const grounded = canRollOnWheels(car);
+  const grass = grounded ? car.grassFraction ?? Number(surf === 2) : 0;
+  const paved = grounded ? 1 - grass : 0;
 
   // 齿比与挡内转速计算（按当前车型极速映射，带迟滞防抖）
-  // 电机音高连续跟随车速，跳过模拟换挡和补油。
+  // 发动机与电机跟随驱动轮速，风噪和路面声仍由车身速度决定。
   const { gear: newGear, inGearRpm } = electric
-    ? { gear: currentGear, inGearRpm: spdNorm }
+    ? { gear: currentGear, inGearRpm: wheelNorm }
     : formula
-      ? formulaGear(spdNorm, currentGear)
-      : calculateGearAndRpm(spdNorm, currentGear);
+      ? formulaGear(wheelNorm, currentGear)
+      : calculateGearAndRpm(wheelNorm, currentGear);
   shiftCutTimer = Math.max(0, shiftCutTimer - dt);
   blipTimer = Math.max(0, blipTimer - dt);
   if (shiftCooldown > 0) shiftCooldown -= dt;
@@ -560,7 +567,7 @@ export function updateAudio(car, input, dt, racing) {
   }
   // 离合器接合后转速跟随车轮，松油时改变负载与音色。起步允许离合器打滑。
   const launch = 0.23 + 0.27 * load;
-  const targetRpm = electric ? spdNorm
+  const targetRpm = electric ? wheelNorm
     : formula ? Math.max(launch, inGearRpm)
     : throttle ? inGearRpm : Math.max(0.08, inGearRpm * 0.80);
   rpm += (targetRpm - rpm) * (1 - Math.exp(-dt * (formula ? 20 : throttle ? 7.5 : 4.2)));
@@ -587,7 +594,7 @@ export function updateAudio(car, input, dt, racing) {
     // 纯电车型：顺滑安静的电机加速声
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(0, t, 0.05);
     if (offroadLayer) offroadLayer.gain.gain.setTargetAtTime(0, t, 0.1);
-    electricMotor.update(t, spd, spdNorm, load, brakeIntensity);
+    electricMotor.update(t, wheelSpeed, wheelNorm, load, brakeIntensity);
   } else if (offroad) {
     // 越野卡车：克制的引擎声
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(0, t, 0.05);
@@ -633,7 +640,7 @@ export function updateAudio(car, input, dt, racing) {
     // 弯道横向载荷超过 50% 或有明显侧偏角/抱死时，中频橡胶搓地声线性浮现
     const cornerScrub = clamp((latRatio - 0.50) / 0.48, 0, 1);
     const slipScrub = clamp((absSlip - 0.022) / 0.075, 0, 1);
-    const scrubAmt = surf === 2 ? 0 : Math.max(cornerScrub, slipScrub, skidVal * 0.9);
+    const scrubAmt = paved * Math.max(cornerScrub, slipScrub, skidVal * 0.9);
     const spdFactor = clamp((spd - 6) / 26, 0, 1);
     const targetSkidVol = scrubAmt > 0.02 ? clamp(scrubAmt * spdFactor * 0.24, 0, 0.24) : 0;
     skidGain.gain.setTargetAtTime(targetSkidVol, t, targetSkidVol > 0 ? 0.05 : 0.14);
@@ -646,7 +653,7 @@ export function updateAudio(car, input, dt, racing) {
     const cornerBite = clamp((latRatio - 0.76) / 0.28, 0, 1);
     const slipBite = clamp((absSlip - 0.042) / 0.065, 0, 1);
     const lockBite = braking ? clamp((skidVal - 0.42) / 0.55, 0, 1) : 0;
-    const biteAmt = surf === 2 ? 0 : Math.max(cornerBite, slipBite, lockBite * 0.85);
+    const biteAmt = paved * Math.max(cornerBite, slipBite, lockBite * 0.85);
     const spdFactor = clamp((spd - 10) / 28, 0, 1);
     // 电车只保留上面的橡胶摩擦噪声，避免三角波随抓地变化发出短促尖音。
     const targetSqVol = !electric && biteAmt > 0.03 ? clamp(biteAmt * spdFactor * 0.035, 0, 0.035) : 0;
@@ -660,7 +667,7 @@ export function updateAudio(car, input, dt, racing) {
   // 【压路肩锯齿震动声】压上 FIA 红白路缘石时按 1.2m 锯齿节拍哒哒震动
   // ----------------------------------------------------
   if (kerbGain && kerbOsc) {
-    if (surf === 1 && spd > 6) {
+    if (grounded && surf === 1 && spd > 6) {
       const toothHz = clamp(spd / 1.2, 5, 95);
       kerbGain.gain.setTargetAtTime(0.055 + spdNorm * 0.12, t, 0.009);
       kerbOsc.frequency.setTargetAtTime(toothHz, t, 0.015);
@@ -673,9 +680,9 @@ export function updateAudio(car, input, dt, racing) {
   // 【草地/砂石离路沙沙声】冲出赛道落草坪时柔和提示
   // ----------------------------------------------------
   if (grassGain && grassFilter) {
-    if (surf === 2 && (spd > 3 || Math.abs(car.slideV || 0) > 1)) {
-      const gAmt = clamp((spd + Math.abs(car.slideV || 0) * 2) / 30, 0.15, 1);
-      grassGain.gain.setTargetAtTime(gAmt * 0.11, t, 0.06);
+    if (grass && (wheelSpeed > 3 || Math.abs(car.slideV || 0) > 1)) {
+      const gAmt = clamp((wheelSpeed + Math.abs(car.slideV || 0) * 2) / 30, 0.15, 1);
+      grassGain.gain.setTargetAtTime(grass * gAmt * 0.11, t, 0.06);
       grassFilter.frequency.setTargetAtTime(280 + gAmt * 180, t, 0.06);
     } else {
       grassGain.gain.setTargetAtTime(0, t, 0.08);
@@ -697,7 +704,7 @@ export function updateAudio(car, input, dt, racing) {
 export function syncCarAudio(car) {
   if (!car) return;
   audibleCar = car;
-  const spd = Math.abs(car.speed || 0);
+  const spd = drivenSpeed(car);
   const v = clamp(spd / Math.max(40, car.perf?.maxSpeed?.[0] || PHYS.maxSpeed[0]), 0, 1);
   const chassis = chassisFor(car);
   const state = chassis === FORMULA ? formulaGear(v)

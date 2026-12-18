@@ -2,6 +2,7 @@ import { currentTrack, pts, nor, cumDist, LAP_LENGTH, curvS, hw, HW, kerbs, pitL
 import { pitAt, pitLocal, pitOpening } from "./pitLane.js";
 
 export const KERB_WIDTH = 1.55;
+export const BANK_EXTENSION = 2; // 路面横坡向外延伸至草肩的距离（米）
 export const EDGE_LINE_WIDTH = 0.16;
 export const KERB_BLOCK = 1.5;
 export const DEFAULT_KERB_COLORS = [0xbb2526, 0xe5e3d9];

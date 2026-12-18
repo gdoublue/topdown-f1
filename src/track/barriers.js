@@ -15,7 +15,8 @@ export function barrierLine(side) {
     return {
       ...edge, x: p.x + nor[i].x * distance, y: p.y + nor[i].y * distance,
       material: edge ? "concrete" : padded ? "padding" : "rail",
-      open: (isLinear && i === N - 1) || (side === pitLane?.side && pitOpening(pitLane, s)),
+      open: (isLinear && i === N - 1) || !!currentTrack.noBarriers
+        || (side === pitLane?.side && pitOpening(pitLane, s)),
     };
   });
 }

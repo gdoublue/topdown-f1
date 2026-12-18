@@ -1,5 +1,4 @@
 import * as T from "three";
-import { cutPitFoundation } from "./props.js";
 import { buildPitRoad } from "./pitRoad.js";
 import { buildingFrame, buildingParts, curtainGlass, panelMap, standingSeam } from "./buildingParts.js";
 
@@ -366,7 +365,6 @@ export function buildPitBuilding(ctx, cfg) {
   group.name="Pit garages";
   // 按主直道纵坡架设统一基础，斯帕等起伏较大的场地另设挡土墙。
   group.rotation.z = Math.atan(side*slope);
-  cutPitFoundation(ctx.ground,ctx.pit);
   buildPitRoad(ctx,apronSkin(),gpTitle);
   const b = buildingParts(group);
   const { box, rail, beam } = b;

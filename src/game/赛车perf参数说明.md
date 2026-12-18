@@ -15,7 +15,8 @@
 | --- | --- | --- |
 | 纵向物理（油门 / 刹车 / 滑行） | `src/car/physics.js`、`src/car/powertrain.js`、`src/car/braking.js` | `maxSpeed` `accelMult` `highSpeedAccel` `brakeMult` `powerKW` `massKg` `launchAccel` `naturalVmax` |
 | 转向物理（轴距、抓地和摩擦圆） | `src/car/physics.js`、`src/car/handling.js` | `chassis` `latGrip` `maxOmega` `brakeMult` `steerRate` |
-| 内置 AI 弯速表（单机/在线的主力 AI 算法） | `src/game/geminiDriver.js` `getApexReleaseCap()` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` `cornerGripMult` |
+| 默认 AI 弯速表 | `src/game/zenithDriver.js` `getSpeedProfile()`，两款电车沿用 `superDriver` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` |
+| 可选 geminiDriver 弯速表 | `src/game/geminiDriver.js` `getApexReleaseCap()` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` `cornerGripMult` |
 | 内置 AI 刹车规划 | `src/car/braking.js`、`src/game/brakePlan.js`、`src/game/zenithDriver.js`、`src/game/astraLine.js` | `chassis`、`brakeMult` |
 | `car.vTarget`（给玩家脚本 / 旧算法的目标速度表） | `src/game/ai.js` `buildCarVTarget()` | `maxSpeed` `latGrip` `maxOmega` `brakeMult` `cornerGripMult` |
 | 旧算法：`driveApexHunter` / `driveVectorPursuit` / `driveSmoothCruiser` 已不再用于正式车手；`superDriver` 现用于 vs 模式同队二号车（见 `secondSeatConfig()`） | `src/game/ai.js` | `superDriver` 读 `brakeMult` / `latGrip` / `maxOmega`；老旧算法读 `car.vTarget`（间接吃上表字段） |

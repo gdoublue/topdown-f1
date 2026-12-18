@@ -21,12 +21,19 @@ const DEFAULT_ALLOWED_ORIGINS = [
 ].join(",");
 
 export const SERVER_CONFIG = {
+  // 默认监听 0.0.0.0：本机和局域网（192.168.x.x 等）都能连；
+  // 只想本机访问时用 HOST=127.0.0.1 覆盖。
+  host: process.env.HOST || "0.0.0.0",
   port: Number(process.env.PORT) || 8081,
   wsPath: "/ws",
 
   // 来源限制（浏览器侧唯一可信的"谁在调用"依据）
   allowedOrigins: String(process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
     .split(",").map(s => s.trim().replace(/\/+$/, "")).filter(Boolean),
+  // 局域网调试：放行 localhost 与私有网段 IP（192.168/10/172.16-31）的任意端口来源，
+  // 这样手机/另一台电脑通过 http://192.168.x.x:8080 打开前端也能连上后端。
+  // 不需要时用 ALLOW_LAN_ORIGINS=0 关闭。
+  allowLanOrigins: process.env.ALLOW_LAN_ORIGINS !== "0",
   // 不带 Origin 的请求（curl、压测/回放脚本、node 客户端）默认放行；
   // 想彻底只允许浏览器白名单来访时设 ALLOW_NO_ORIGIN=0。
   allowNoOrigin: process.env.ALLOW_NO_ORIGIN !== "0",
@@ -103,10 +110,30 @@ function normOrigin(origin) {
   return String(origin || "").trim().replace(/\/+$/, "").toLowerCase();
 }
 
+// 本机 / 私有网段地址（局域网调试来源判断用）
+function isLocalOrPrivateHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const octets = m.slice(1).map(Number);
+  if (octets.some(n => n > 255)) return false;
+  const [a, b] = octets;
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
 // 判定某个请求来源是否允许访问（HTTP 与 WebSocket 共用）。
 // origin 为空 = 非浏览器客户端（curl / 脚本 / 服务端测试）→ 由 allowNoOrigin 决定。
 export function isOriginAllowed(origin) {
   if (!origin) return SERVER_CONFIG.allowNoOrigin;
   const o = normOrigin(origin);
-  return SERVER_CONFIG.allowedOrigins.some(allowed => normOrigin(allowed) === o);
+  if (SERVER_CONFIG.allowedOrigins.some(allowed => normOrigin(allowed) === o)) return true;
+  if (!SERVER_CONFIG.allowLanOrigins) return false;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    return isLocalOrPrivateHost(url.hostname);
+  } catch {
+    return false;
+  }
 }

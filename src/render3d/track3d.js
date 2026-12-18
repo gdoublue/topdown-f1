@@ -159,7 +159,7 @@ export function buildTrackScene(scene) {
   // 赛道在换场时重建。发车灯和看台 LOD 只改变材质或可见性，位置固定。
   trackGroup.updateMatrixWorld(true);
   trackGroup.matrixWorldAutoUpdate = false;
-  scene.onBeforeRender = createSurfaceCuller([ground.children[0], asphalt, kerbs]);
+  scene.onBeforeRender = createSurfaceCuller([...ground.children, asphalt, kerbs]);
   for (const object of trackGroup.children) {
     if (!object.userData.overhead) continue;
     overhead.push({ object, bounds: object.userData.overhead.clone().applyMatrix4(object.matrixWorld) });

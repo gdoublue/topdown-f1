@@ -5,6 +5,7 @@
 //   POST /api/leaderboard            在线单人练习成绩提交 { fingerprint, trackId, carId, bestLapMs, totalMs, laps }
 //   GET  /api/rooms                  房间列表
 import http from "node:http";
+import os from "node:os";
 import { SERVER_CONFIG, isOriginAllowed } from "./config.js";
 import { loadDb, flushDbSync } from "./db/store.js";
 import { registerPlayer } from "./core/session.js";
@@ -111,11 +112,28 @@ const server = http.createServer((req, res) => {
 
 attachGateway(server);
 
-server.listen(SERVER_CONFIG.port, () => {
-  console.log(`🏁 Top-down F1 server listening on http://localhost:${SERVER_CONFIG.port}`);
-  console.log(`   WS: ws://localhost:${SERVER_CONFIG.port}${SERVER_CONFIG.wsPath}`);
+// 本机局域网 IPv4（192.168.x.x / 10.x.x.x 等），用于日志提示其他设备怎么连
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const ni of list || []) {
+      if (ni.family === "IPv4" && !ni.internal) out.push(ni.address);
+    }
+  }
+  return out;
+}
+
+server.listen(SERVER_CONFIG.port, SERVER_CONFIG.host, () => {
+  const port = SERVER_CONFIG.port;
+  console.log(`🏁 Top-down F1 server listening on http://localhost:${port} (host ${SERVER_CONFIG.host})`);
+  console.log(`   WS: ws://localhost:${port}${SERVER_CONFIG.wsPath}`);
+  if (SERVER_CONFIG.host === "0.0.0.0" || SERVER_CONFIG.host === "::") {
+    for (const ip of lanAddresses()) {
+      console.log(`   局域网: http://${ip}:${port}  |  WS: ws://${ip}:${port}${SERVER_CONFIG.wsPath}`);
+    }
+  }
   console.log(rtcAvailable
-    ? `   UDP 状态通道: WebRTC DataChannel 已启用（unordered，不重传）`
+    ? `   UDP 状态通道: WebRTC DataChannel 已启用（unordered，不重传；纯局域网无外网时可设 RTC_STUN=none 加快建链）`
     : `   UDP 状态通道: 未启用（自动全部走 WebSocket）`);
 });
 

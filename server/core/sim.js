@@ -11,8 +11,11 @@ import { activateContext, createTrackContext, pts, pitLane } from "../../src/tra
 import { surfaceAt } from "../../src/track/surface.js";
 import { pitAt } from "../../src/track/pitLane.js";
 import { updateSlipstreams } from "../../src/car/slipstream.js";
+import { maxWheelSlip } from "../../src/car/grassTraction.js";
 import { createCar, stepCar, nearestIndex, finishedCarInput, resolveCarCollisions, getCarDistance } from "../../src/car/physics.js";
-import { applyCarConfig, createAIInput, driveAI, AI_CONFIGS, isHeavyModelCar } from "../../src/game/ai.js";
+import { crashPose, readCrash } from "../../src/net/stateCodec.js";
+import { applyCarConfig, createAIInput, driveAI, prepareDriverPlan, AI_CONFIGS } from "../../src/game/ai.js";
+import { activeRoomBots, botConfig } from "../../src/game/startingGrid.js";
 import { createRaceState, initCarRaceState, updateCarLap, lightsFor } from "../../src/game/race.js";
 import { TOTAL_LAPS, PHYS, setRaceLaps } from "../../src/config.js";
 import { TRACK_MIN_LAP_MS, DEFAULT_MIN_LAP_MS } from "../config.js";
@@ -24,11 +27,11 @@ export class RaceSim {
   constructor(room, humans) {
     this.raceId = randomUUID();
     this.room = room;
-    this.humans = humans;             // [{ sid, nickname, carId }]
+    this.humans = humans;             // [{ sid, nickname, carId, gridPos }]
     this.trackCtx = createTrackContext(room.trackId);
     activateContext(this.trackCtx);   // 立即激活一次：预构建 AI 走线数据缓存
     this.race = createRaceState();
-    this.aiEntries = [];              // { car, aiInput }
+    this.aiEntries = [];              // { id, car, aiInput }
     this.ghosts = new Map();          // sid -> 幽灵（客户端中继状态）
     this.finishReports = new Map();   // sid -> { totalMs, bestLapMs, laps, valid }
     this.tickNo = 0;
@@ -42,56 +45,35 @@ export class RaceSim {
     this.maxLaps = room.laps || this.trackCtx.track?.laps || TOTAL_LAPS;
     this._carList = [];               // 复用数组（AI 避让感知用）
     this._buildAI();
-    for (const h of humans) this.addPlayer(h.sid, h.nickname, h.carId);
+    for (const h of humans) this.addPlayer(h.sid, h.nickname, h.carId, h.gridPos);
   }
 
-  // AI 补位车：占满剩余发车位（同车模式下沿用统一性能、只换驾驶员）
   _buildAI() {
-    const aiCount = this.room.fillAI
-      ? Math.max(0, this.room.maxPlayers - this.humans.length)
-      : 0;
-    const sameCarId = this.room.sameCar
-      ? (this.humans[0]?.carId || AI_CONFIGS[0].id)
-      : null;
-    // 大车模（小米 / 仰望，各 ~5MB）按需上场：只有房里有人选了这台车，才排进 AI 补位。
-    // 否则所有客户端都要下载大车模，拖慢全房间的发车准备。
-    const humanCarIds = new Set(this.humans.map(h => h.carId));
-    const aiPool = AI_CONFIGS.filter(c => !isHeavyModelCar(c) || humanCarIds.has(c.id));
-    let gridPos = this.humans.length;   // 人类占前排发车位，AI 排后
-    // AI 阵容固定：人类选了同一款车也照常出这台 AI（保留它原本的车和车手），
-    // 不再从 AI 名单里剔除被玩家占用的车型；同款车的区分交给客户端的随机涂装。
-    for (const cfg of aiPool) {
-      if (this.aiEntries.length >= aiCount) break;
-      const perfCfg = sameCarId
-        ? (AI_CONFIGS.find(c => c.id === sameCarId) || AI_CONFIGS[0])
-        : cfg;
-      const car = applyCarConfig(createCar(gridPos++), perfCfg);
-      if (sameCarId) {
-        car.algorithm = cfg.id;
-        car.shortName = cfg.shortName;
-        car.name = cfg.name;
-        car.color = perfCfg.color;       // 颜色跟随实际车型品牌（与 livery 一致），不换成别的品牌色
-        car.number = cfg.number;
-        car.driver = cfg.driver;
-        car.driverName = cfg.driverName;
-      }
+    const slots = activeRoomBots(this.room, this.humans);
+    slots.forEach((bot, pos) => {
+      if (!bot) return;
+      const car = applyCarConfig(createCar(pos), botConfig(slots, pos));
+      prepareDriverPlan(car);
       car.isPlayer = false;
-      car.nickname = cfg.shortName + "(AI)";
+      car.isAI = true;
+      car.nickname = car.driverShort + "(AI)";
       initCarRaceState(car, performance.now());
-      this.aiEntries.push({ car, aiInput: createAIInput() });
-    }
+      this.aiEntries.push({ id: "ai:slot-" + pos, car, aiInput: createAIInput() });
+    });
   }
 
-  // 注册人类幽灵（发车位 idx = 人类序号，客户端同序本地 createCar）
-  addPlayer(sid, nickname, carId) {
+  addPlayer(sid, nickname, carId, gridPos = this.ghosts.size) {
     const cfg = AI_CONFIGS.find(c => c.id === carId) || AI_CONFIGS[0];
-    const car = createCar(this.ghosts.size);
+    const car = createCar(gridPos);
     car.isPlayer = true;
     const numList = ["1", "16", "44", "55", "11", "81", "4", "63", "7", "9", "23", "77"];
     const slotIdx = this.ghosts.size;
     // 赛车颜色必须严格跟随品牌色（同车竞技也只用车号区分，不随机换色）
     const color = cfg.color;
-    const number = this.room.sameCar ? numList[slotIdx % numList.length] : cfg.number;
+    const preferred = this.room.sameCar ? numList[slotIdx % numList.length] : cfg.number;
+    const taken = this.aiEntries.some(e => e.car.id === cfg.id && e.car.number === preferred)
+      || [...this.ghosts.values()].some(g => g.carId === cfg.id && g.number === preferred);
+    const number = taken ? String(30 + gridPos) : preferred;
     this.ghosts.set(sid, {
       sid, nickname, carId: cfg.id, shortName: cfg.shortName, color, number,
       car, lastAt: 0,
@@ -153,6 +135,7 @@ export class RaceSim {
 
     c.angle = Number(s.angle) || 0;
     c.speed = Math.max(-vMax, Math.min(vMax, Number(s.speed) || 0));
+    c.crash = readCrash(s.cr, c.speed);
 
     // 里程：按物理上限推进 + 不回退（发车格为负里程，允许停留在负值）
     const rdPrev = Number.isFinite(g.lastRd) ? g.lastRd : (Number(c.raceDist) || 0);
@@ -179,6 +162,7 @@ export class RaceSim {
     // 踏板 / 方向输入：中继给其他玩家（对手算法可据此判断前车是否在刹车）
     c.inBrake = Math.max(0, Math.min(2, Number(s.b) | 0));
     c.inUp = !!s.u;
+    c.reportedSlip = Math.max(0, Math.min(28, Number(s.ws) || 0));
     c.inSteer = Math.max(-1, Math.min(1, Number(s.s) || 0));
     // 上报可能夹在其他房间的 tick 之间。车位、路面和维修区必须按本房赛道判定。
     if (pts !== this.trackCtx.pts) activateContext(this.trackCtx);
@@ -387,6 +371,7 @@ export class RaceSim {
       y: Math.round(c.y * 100) / 100,
       a: Math.round(c.angle * 10000) / 10000,
       v: Math.round(c.speed * 10) / 10,
+      cr: crashPose(c),
       st: Math.round((st || 0) * 100) / 100,
       lap: c.lap,
       rd: Math.round(c.raceDist || 0),
@@ -396,6 +381,7 @@ export class RaceSim {
       // 踏板状态（AI 来自本地模拟，玩家来自 car_state 上报）
       b: c.inBrake | 0,
       u: c.inUp ? 1 : 0,
+      ws: (c.reportedSlip ?? maxWheelSlip(c)) || undefined,
       s: Math.round((c.inSteer || 0) * 100) / 100,
     });
     return {
@@ -421,7 +407,7 @@ export class RaceSim {
         //  · 真人：客户端上报时自己打的时间戳，服务端原样中继（真实采样间隔不被量化）
         //  · AI：与 snapshot.ts 完全一致 —— 服务器均匀 tick 网格上的一个精确点
         ...[...this.ghosts.values()].filter(g => !g.gone).map(g => ({ i: g.sid, ...carSnap(g.car, g.st || 0) })),
-        ...this.aiEntries.map(e => ({ i: "ai:" + e.car.algorithm, ...carSnap(e.car, ts) })),
+        ...this.aiEntries.map(e => ({ i: e.id, ...carSnap(e.car, ts) })),
       ],
     };
   }
@@ -451,6 +437,7 @@ export class RaceSim {
       const c = e.car;
       rows.push({
         sessionId: null,
+        netId: e.id,
         nickname: c.nickname,
         shortName: c.shortName,
         color: c.color,

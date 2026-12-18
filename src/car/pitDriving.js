@@ -2,6 +2,7 @@ import { pitLane } from "../track/geometry.js";
 import { pitAt, pitHeight, pitLocal, pitSection, pitWorld } from "../track/pitLane.js";
 import { chassisFor } from "./handling.js";
 import { contactAt } from "./contact.js";
+import { crashImpulse } from "./crash.js";
 
 // 主路沿用原来的纵横坡。接驳道按实际航向投影坡度，横向驶入车库时纵坡会变成侧倾。
 export function updatePitProfile(car) {
@@ -112,10 +113,15 @@ export function resolvePitContact(car, oldX, oldY, fx) {
   // 另一辆车可能把平行于墙的车推入墙内，此时法向车速为零，也要修正位置。
   if (impact<0) return;
   Object.assign(car,pitWorld(p,u,v));
-  if (fx?.addContact) {
+  if (fx?.addContact || car.crash) {
     const nx = nu*p.tx - nv*p.ty*p.side, ny = nu*p.ty + nv*p.tx*p.side;
     const at = pitWorld(p, u+nu*ru, v+nv*rv);
-    fx.addContact(car, null, contactAt(car, null, at.x, at.y, nx, ny, "concrete"));
+    const hit = contactAt(car, null, at.x, at.y, nx, ny, "concrete");
+    fx?.addContact?.(car, null, hit);
+    if (car.crash) {
+      crashImpulse(car, hit, hit.closing);
+      return;
+    }
   }
   car.speed *= impact>0.72 ? 0 : 1-impact*impact;
   car.slideV = 0;

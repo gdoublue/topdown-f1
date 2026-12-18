@@ -9,6 +9,7 @@ export const M = 1;                  // 1 单位 = 1 米（赛车渲染用）
 export const MARGIN = 80;            // 世界边界到赛道的草地边距（米）
 
 export const TOTAL_LAPS = 3;
+export const GRID_CAPACITY = 12;    // 大奖赛发车表与环形赛道白框共用
 
 // 玩家自定义比赛圈数（0 = 未选择，使用各赛道推荐圈数）
 // 有效圈数 = RACE_LAPS || 赛道.laps || TOTAL_LAPS
@@ -27,22 +28,21 @@ export const ZOOM_LO = 9;            // 镜头远景（高速）：视野约 133
 
 // 物理参数（单位：米、米/秒）
 export const PHYS = {
-  maxSpeed: [100, 90, 33.6],         // 方程式在平路无尾流时的平衡速度 / 路肩限速 / 草地限速
+  maxSpeed: [100, 90, 33.6],         // 平路平衡速度 / 路肩限速 / 旧版草地参考值（不再限速）
   // 方程式满油门净加速曲线（m/s²），高速段还受轮上功率限制
   accelCurve: [[0, 11.6], [28, 11.0], [56, 8.5], [78.4, 5.5], [100, 1.5]],
   formulaDrag: 0.0008,               // 方程式气动阻力系数，100 m/s 时约 8 m/s²
   formulaAeroShare: 0.8,             // 高速总阻力中受尾流影响的份额
   maxSlipstream: 0.18,               // 最强尾流下的气动减阻比例
   accelKerbFactor: 0.85,
-  accelGrassFactor: 0.6,
-  grassDrag: 0.4,
+  grassGrip: 4.4,                    // 草地轮胎加速度预算（m/s²）
+  grassRolling: 1.25,                // 草皮变形产生的基础滚阻（m/s²）
   brake: 61.6,                       // 非方程式底盘的制动基准和原有驱动摩擦圆标尺（m/s²）
   lightBrakeFactor: 0.45,            // 轻刹（空格 / K）请求 45% 液压
   reverseAccel: 16.8,
   maxReverse: 15.4,                  // 倒挡极速 ≈55km/h（真实 F1 倒挡水平；121km/h 倒车不合理）
   coastDecel: 2.24,                  // 松油门引擎制动 ≈0.23g
   coastDrag: 0.02,
-  grassCoastExtra: 11.2,
   grassSideFriction: 0.55,           // 草地横向静摩擦系数：坡度 tanφ > 0.55 才开始侧滑下坡
   latGrip: 45,                       // 最大侧向抓地 ≈4.6g → 过弯极限速度 = sqrt(latGrip * 半径)
   // 摩擦圆残余系数（平方项下限）：满刹车时仍保留 sqrt(0.6)≈77% 横向抓地。

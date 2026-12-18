@@ -2,7 +2,8 @@
 // 与 src/main.js 协作：选模式 online 时调用 showOnline()；
 // "单人在线练习"通过回调交还 main.js 走 solo 流程（成绩自动上传）。
 import { TRACKS } from "../track/tracks.js";
-import { AI_CONFIGS, isHeavyModelCar } from "../game/ai.js";
+import { AI_CONFIGS } from "../game/ai.js";
+import { openStartingGrid } from "../ui/menu/StartingGrid.js";
 import { conn } from "./connection.js";
 import { getFingerprint } from "./fingerprint.js";
 import { isAutopilotOn, onAutopilotChange } from "../ui/autopilot.js";
@@ -15,6 +16,7 @@ const el = {};
 let cb = {};                       // { onStartPractice }
 let currentTab = "rooms";          // 默认先看房间列表
 let room = null;                   // 当前所在房间 view
+let roomGrid = null;
 let lastRoomId = null;             // 重连后尝试重新加入
 let myCarId = null;
 let myReady = false;
@@ -126,6 +128,15 @@ function defaultNickname() {
   return "车手" + String(Math.floor(1000 + Math.random() * 9000));
 }
 
+function isLocalOrLanHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b] = m.slice(1).map(Number);
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
 function defaultServerAddr() {
   const saved = localStorage.getItem(ADDR_KEY);
   if (saved) return saved;
@@ -134,8 +145,9 @@ function defaultServerAddr() {
   if (!location.port || location.port === "80" || location.port === "443") {
     return `${proto}//${location.host}`;
   }
-  // 本地 vite dev(8080) 直连后端 8081（仅限本机；生产 :8080 走同源 nginx 反代）
-  if (location.port === "8080" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+  // 本地 vite dev(8080/5173) 直连后端 8081；局域网 IP 访问时同样指向该 IP 的 8081
+  // （生产 :8080 是域名站点时仍走同源 nginx 反代）
+  if ((location.port === "8080" || location.port === "5173") && isLocalOrLanHost(location.hostname)) {
     return `${proto}//${location.hostname}:8081`;
   }
   return `${proto}//${location.host}`;
@@ -216,6 +228,7 @@ export function initOnlineUI(callbacks = {}) {
   });
 
   conn.on("room_update", (msg) => {
+    const previousHostId = room?.hostId;
     room = msg.room || null;
     if (!room) { renderLobby(); switchView("lobby"); cb.onRoomState?.(false); return; }
     lastRoomId = room.id;
@@ -224,6 +237,9 @@ export function initOnlineUI(callbacks = {}) {
     roomLaps = Number(room.laps) || 0;
     // 同步自己在房间内的选车/就绪状态
     const mySid = conn.session?.sid || conn.session?.playerId;
+    if (roomGrid && room.hostId === mySid && previousHostId !== mySid && room.state === "lobby") {
+      conn.send({ t: "room_set", editingGrid: true });
+    }
     const me = room.players.find(p => p.id === mySid);
     if (me) {
       myCarId = me.carId;
@@ -272,6 +288,7 @@ export function initOnlineUI(callbacks = {}) {
 
   // 服务端确认退出房间：清掉本地房间态，回到大厅（比赛中的退出由服务端判负并广播）
   conn.on("room_leave_ok", () => {
+    roomGrid?.close();
     room = null;
     myReady = false;
     myCarId = null;
@@ -282,6 +299,7 @@ export function initOnlineUI(callbacks = {}) {
     if (conn.isOpen()) { renderLobby(); switchView("lobby"); }
   });
   conn.on("_closed", () => {
+    roomGrid?.close();
     room = null;
     autoCarRoomId = null;
     if (intentionalClose) { intentionalClose = false; return; }
@@ -324,6 +342,7 @@ function attemptReconnect() {
 let activeOnlineView = "addr";
 
 function switchView(v) {
+  if (v !== "room") roomGrid?.close();
   activeOnlineView = v;
   el.addrStep.classList.toggle("hidden", v !== "addr");
   el.lobby.classList.toggle("hidden", v !== "lobby");
@@ -635,7 +654,9 @@ function errorText(msg) {
   const map = {
     not_all_ready: "还有玩家未选车或未就绪，暂时无法开赛",
     already_racing: "比赛已经在进行中",
-    not_host: "只有房主可以开赛",
+    not_host: "只有房主能执行这个操作",
+    invalid_grid: "发车位、车型或驾驶算法无效，请重新选择",
+    grid_taken: "该发车位已被玩家占用，请选择其他位置",
     room_full: "房间已满员",
     spectator_full: "观赛人数已满，稍后再试",
     not_racing: "当前没有正在进行的比赛，无需观战",
@@ -684,6 +705,31 @@ function syncRoomSelfState(me) {
   if (conn.isOpen() && Object.keys(patch).length) conn.send({ t: "room_set", ...patch });
 }
 
+function gridState() {
+  const sid = conn.session?.sid || conn.session?.playerId;
+  return {
+    online: true, admin: sid === room.hostId, fillAI: room.fillAI, sameCar: room.sameCar,
+    players: room.players.filter(p => !p.spectating).map(p => ({ ...p, mine: p.id === sid })),
+    aiSlots: room.aiSlots, error: roomError
+  };
+}
+
+function editRoomGrid(pos) {
+  const id = room.id;
+  const initial = gridState();
+  const change = patch => {
+    if (room?.id === id && conn.isOpen()) conn.send({ t: "room_set", ...patch });
+  };
+  if (initial.admin) change({ editingGrid: true });
+  roomGrid = openStartingGrid(initial, {
+    pos, change,
+    close: () => {
+      roomGrid = null;
+      if (room?.id === id && gridState().admin && room.state === "lobby") change({ editingGrid: false });
+    }
+  });
+}
+
 function renderRoom() {
   if (!room) return;
   const mySid = conn.session?.sid || conn.session?.playerId;
@@ -693,13 +739,28 @@ function renderRoom() {
   const racers = room.players.filter(p => !p.spectating);
   const viewers = room.players.filter(p => p.spectating);
 
-  const players = racers.map(p => {
+  const inRace = room.state === "racing" || room.state === "countdown" || room.state === "loading";
+  const hasGrid = Array.isArray(room.aiSlots) && !inRace;
+  if (!hasGrid) roomGrid?.close();
+  else roomGrid?.update(gridState());
+  const seats = hasGrid ? room.aiSlots.map((_, pos) => racers.find(p => p.gridPos === pos)) : racers;
+  const players = seats.map((p, pos) => {
+    if (!p) {
+      const bot = room.aiSlots[pos];
+      const model = bot && carConfig(bot.carId);
+      return `<button type="button" class="online-row ol-seat-card ol-bot-seat" data-grid-pos="${pos}" aria-haspopup="dialog">
+        <b class="ol-rank">P${pos + 1}</b>
+        <span class="ol-color" style="background:${model?.color || "#4d647d"}"></span>
+        <span class="ol-seat-main"><span class="ol-seat-nick">${model ? model.team + " " + model.model : "空位"}</span>
+          ${bot ? `<span class="ol-seat-car">${escapeHtml(bot.driverId)}</span>` : ""}</span>
+        <span class="ol-seat-action">${bot ? "AI" : "可加入"}  ›</span></button>`;
+    }
     const isHostRow = p.id === room.hostId;
     const isMe = p.id === mySid;
     const num = p.carId ? carNumber(p.carId) : "";
     return `
     <div class="online-row room-player ol-seat-card${isMe ? " is-me" : ""}">
-      <b class="ol-rank">${isHostRow ? "👑" : (p.ready ? "✔" : "·")}</b>
+      <b class="ol-rank">P${(p.gridPos ?? pos) + 1}</b>
       <span class="ol-color" style="background:${p.carId ? carColor(p.carId) : "rgba(255,255,255,.18)"}"></span>
       <div class="ol-seat-main">
         <div class="ol-seat-top">
@@ -727,7 +788,6 @@ function renderRoom() {
 
   const track = TRACKS.find(t => t.id === room.trackId);
   const car = carConfig(myCarId) || AI_CONFIGS[0];
-  const inRace = room.state === "racing" || room.state === "countdown" || room.state === "loading";
   if (inRace || iAmSpectating) closeRacePicker();
   const othersReady = racers.filter(p => p.id !== room.hostId).every(p => p.carId && p.ready);
   const canStart = !inRace && isHost && racers.length > 0 && !!myCarId && othersReady;
@@ -740,11 +800,7 @@ function renderRoom() {
       ? "请先选择赛车"
       : (waitingNames.length ? `等待 ${waitingNames.join("、")} 就绪` : "全员就绪，开赛！");
 
-  const humanCarIds = new Set(racers.map(p => p.carId).filter(Boolean));
-  const aiPool = AI_CONFIGS.filter(c => !isHeavyModelCar(c) || humanCarIds.has(c.id));
-  const aiCount = room.fillAI
-    ? Math.max(0, Math.min(aiPool.length, (room.maxPlayers || 8) - racers.length))
-    : 0;
+  const aiCount = room.aiSlots?.filter(Boolean).length ?? Math.max(0, room.maxPlayers - racers.length);
   const lapsOpts = LAP_CHOICES.map(n =>
     `<option value="${n}" ${roomLaps === n ? "selected" : ""}>${n === 0 ? "默认(" + (track?.laps || 3) + "圈)" : n + " 圈"}</option>`).join("");
   const lapsText = track?.linear ? "单程冲刺" : roomLaps ? `${roomLaps} 圈` : `默认 ${track?.laps || 3} 圈`;
@@ -760,6 +816,8 @@ function renderRoom() {
     ? `<p class="online-error viewer-hint">👀 当前为观赛席位 · 点右下方「加入下一局」回到参赛车位</p>`
     : inRace
       ? `<p class="online-error">⏳ 赛道激战中，可点「观战本场比赛」观看实时画面</p>`
+      : room.editingGrid && !isHost
+        ? '<p class="online-error viewer-hint">房主正在设置发车位，自动发车已暂停</p>'
       : autoStartMs > 0
         ? `<p class="online-error viewer-hint">⏱ 全员已就绪 · ${Math.ceil(autoStartMs / 1000)} 秒后自动发车</p>`
         : "";
@@ -839,7 +897,8 @@ function renderRoom() {
           <div class="ol-room-meta-pills">
             <span class="ol-room-badge">🏠 房号 #${escapeHtml(room.id)}</span>
             <span class="ol-room-cap">👥 ${racers.length}/${room.maxPlayers}${viewerText}</span>
-            <span class="ol-room-ai">${room.fillAI ? `🤖 AI×${aiCount}` : "纯玩家"}</span>
+            ${hasGrid ? `<button type="button" class="ol-room-ai" id="roomGridBtn" aria-haspopup="dialog">发车位 · AI × ${aiCount} ›</button>`
+              : `<span class="ol-room-ai">${room.fillAI ? `AI × ${aiCount}` : "纯玩家"}</span>`}
           </div>
           <button class="qq-pill-btn ol-invite-btn" id="roomShareBtn" type="button" title="复制邀请链接发给好友">🔗 邀请好友</button>
         </div>
@@ -859,6 +918,11 @@ function renderRoom() {
 }
 
 function onRoomClick(e) {
+  const gridBtn = e.target.closest("#roomGridBtn, [data-grid-pos]");
+  if (gridBtn) {
+    editRoomGrid(Number(gridBtn.dataset.gridPos));
+    return;
+  }
   if (e.target.closest("#roomTrackSel")) {
     openRacePicker("track", room.trackId, track => {
       if (!room || track.id === room.trackId) return;

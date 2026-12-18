@@ -3,6 +3,7 @@ import { M, PHYS, effectiveLaps } from "../../config.js";
 import { currentTrack } from "../../track/geometry.js";
 import { brakeLoad } from "../../car/handling.js";
 import { formulaGear } from "../../game/formulaEngine.js";
+import { drivenSpeed } from "../../car/grassTraction.js";
 import { BUTTONS, LED_COUNT } from "./steeringWheel.js";
 
 function panel(w, h) {
@@ -98,7 +99,7 @@ export function updateDriverDisplay(car) {
   if (!activeCar) paintPanel();
   const speed = Math.abs(car.speed || 0);
   const vmax = car.perf?.maxSpeed?.[0] || PHYS.maxSpeed[0];
-  const { gear, inGearRpm } = formulaGear(speed / Math.max(40, vmax), car === activeCar ? previousGear : 1);
+  const { gear, inGearRpm } = formulaGear(drivenSpeed(car) / Math.max(40, vmax), car === activeCar ? previousGear : 1);
   previousGear = gear;
   activeCar = car;
   const kmh = Math.round(speed / M * 3.6);

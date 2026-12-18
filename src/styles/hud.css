@@ -593,39 +593,6 @@ body.ai-mode #help { bottom: 104px; }
   font-variant-numeric: tabular-nums;
 }
 
-/* ================= 发车灯架（F1 五组红灯 · 灯灭起步） ================= */
-.start-lights {
-  position: absolute; left: 50%; top: 30%;
-  transform: translate(-50%, -50%) scale(.9);
-  display: flex; gap: 13px;
-  padding: 12px 17px;
-  border-radius: 14px;
-  background: rgba(8, 10, 14, .84);
-  border: 1px solid rgba(255, 255, 255, .10);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, .7), inset 0 0 0 1px rgba(255, 255, 255, .04);
-  opacity: 0; pointer-events: none;
-  transition: opacity .12s ease, transform .12s ease;
-  z-index: 12;
-}
-.start-lights.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-.start-lights .sl-col { display: flex; flex-direction: column; gap: 7px; }
-.start-lights .sl-col i {
-  width: 30px; height: 30px; border-radius: 50%;
-  background: radial-gradient(circle at 34% 30%, #2b1315, #120809 72%);
-  box-shadow: inset 0 0 10px rgba(0, 0, 0, .95), 0 0 0 2px rgba(255, 255, 255, .05);
-  transition: background .07s linear, box-shadow .07s linear;
-}
-.start-lights .sl-col i.on {
-  background: radial-gradient(circle at 34% 30%, #ff7168, #e10600 60%, #8a0300);
-  box-shadow: 0 0 13px rgba(255, 46, 36, .9), 0 0 32px rgba(225, 6, 0, .55),
-              inset 0 0 8px rgba(255, 224, 216, .5);
-}
-@media (max-width: 720px) {
-  .start-lights { gap: 9px; padding: 9px 12px; }
-  .start-lights .sl-col i { width: 20px; height: 20px; }
-  .start-lights .sl-col { gap: 5px; }
-}
-
 #msg {
   position: absolute; left: 50%; top: 42%;
   transform: translate(-50%, -50%) scale(.94);
@@ -869,28 +836,6 @@ body.ai-mode #help { bottom: 104px; }
   display: none !important;
 }
 
-/* 自动驾驶开关：顶栏第三行 */
-.panel.autopilot-pill {
-  top: 100px;
-  color: #cbd5e1;
-  border-color: rgba(255, 255, 255, 0.16);
-  border-top: 2px solid rgba(225, 6, 0, 0.82);
-}
-.panel.autopilot-pill:hover {
-  color: #fff;
-  border-color: rgba(255, 255, 255, 0.36);
-  background: rgba(255, 255, 255, 0.08);
-}
-.panel.autopilot-pill.on {
-  color: #fff;
-  border-color: rgba(52, 211, 153, 0.55);
-  background: rgba(52, 211, 153, 0.16);
-}
-.panel.autopilot-pill.on:hover {
-  border-color: var(--green);
-  background: rgba(52, 211, 153, 0.24);
-}
-
 @media (max-width: 1180px) {
   #standingsPanel { width: 300px; }
   #carStatusPanel .g-box { display: none; }
@@ -949,14 +894,7 @@ body.ai-mode #help { bottom: 104px; }
   .standing-you-tag,
   .standing-cam-tag,
   .timing-legend { display: none; }
-  /* 窄屏：顶部会话条让位给计时塔，控制胶囊移到小地图下方，避免遮住 P1/P2 */
   .track-pill { display: none; }
-  #reopenStartBtn,
-  #quitOnlineBtn,
-  #autopilotPill { left: 10px; right: auto; transform: none; }
-  #reopenStartBtn,
-  #quitOnlineBtn { top: 180px; }
-  #autopilotPill { top: 216px; }
   /* 底部遥测条同样减淡，长时间比赛时不至于压住赛道 */
   #carStatusPanel {
     bottom: 8px;
@@ -975,14 +913,13 @@ body.ai-mode #help { bottom: 104px; }
   body.ai-mode #help { bottom: 86px; }
 }
 
-/* AI 模式底部有遥测条：帧率角标上移，避免被面板压住 */
-body.ai-mode #fpsCounter { bottom: 88px; }
-
-/* 车手视角把观战信息分到座舱两角，中间留给方向盘仪表。 */
-@media (min-width: 961px) and (pointer: fine), (min-width: 1025px) and (min-height: 541px) {
+/* 车手视角用车内仪表，电脑端只保留右侧遥测和调校，给右下角帧率留位。 */
+@media (min-width: 961px) {
   body.ai-mode.driver-view #carStatusPanel {
     left: 16px;
     right: 16px;
+    bottom: 38px;
+    justify-content: flex-end;
     max-width: none;
     transform: none;
     background: none;
@@ -992,19 +929,15 @@ body.ai-mode #fpsCounter { bottom: 88px; }
     -webkit-backdrop-filter: none;
     pointer-events: none;
   }
-  body.driver-view #carStatusPanel .cs-divider { display: none; }
-  body.driver-view #carStatusPanel :is(.car-badge, .speed-box, .g-box, .status-stats) {
+  body.driver-view #carStatusPanel :is(.cs-pos, .car-badge, .cs-divider, .speed-box > b, .speed-box .unit) { display: none; }
+  body.driver-view #carStatusPanel :is(.g-box, .status-stats) {
     background: rgba(6, 10, 16, .82);
     border-top: 2px solid var(--f1-red);
     padding: 5px 10px;
     min-width: 0;
   }
-  body.driver-view #carStatusPanel .speed-box {
-    margin-right: auto;
-    align-items: center;
-    border-radius: 0 4px 4px 0;
-  }
-  body.driver-view #carStatusPanel .speed-box b { font-size: 25px; }
+  body.driver-view #carStatusPanel .speed-box { display: contents; }
+  body.driver-view #slipstream { left: 0; bottom: 0; transform: none; }
   body.driver-view #carStatusPanel :is(.tune-btn, .tune-panel) { pointer-events: auto; }
   body.driver-view #carStatusPanel .tune-btn {
     margin: 0 0 0 7px;

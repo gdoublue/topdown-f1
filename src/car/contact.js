@@ -1,5 +1,6 @@
 import { clamp } from "../utils.js";
 import { chassisFor, FORMULA } from "./handling.js";
+import { crashImpulse, planarVelocity } from "./crash.js";
 
 export const CAR_LENGTH = 5.6;
 export const CAR_WIDTH = 2;
@@ -20,10 +21,11 @@ export function radius(box, nx, ny) {
 
 // 接触点的瞬时速度。跟车的绝对车速很高时，轻轻碰一下仍然只应有轻响。
 function velocity(car, x, y) {
-  const angle = car.angle - (car.slipAngle || 0), yaw = (car.yawRate || 0) + (car.contactYaw || 0);
+  const { vx, vy } = planarVelocity(car);
+  const yaw = car.crash?.spin ?? ((car.yawRate || 0) + (car.contactYaw || 0));
   return {
-    x: Math.cos(angle) * car.speed - Math.sin(car.angle) * (car.slideV || 0) - yaw * (y - car.y),
-    y: Math.sin(angle) * car.speed + Math.cos(car.angle) * (car.slideV || 0) + yaw * (x - car.x),
+    x: vx - yaw * (y - car.y),
+    y: vy + yaw * (x - car.x),
   };
 }
 
@@ -67,13 +69,14 @@ export function carContact(a, b) {
   const hit = contactAt(a, b, a.x + nx * n - ny * t, a.y + ny * n + nx * t, nx, ny, "car");
   hit.depth = depth;
   // 同向追尾保留防顶推规则。迎面和交叉碰撞按各自向接触面驶入的速度处理。
-  hit.rear = longitudinal && A.fx * B.fx + A.fy * B.fy > 0.75
+  hit.rear = !a.crash && !b.crash && longitudinal && A.fx * B.fx + A.fy * B.fy > 0.75
     ? (A.fx * nx + A.fy * ny > 0 ? 1 : -1) : 0;
   return hit;
 }
 
 // 冲量投影到车身纵横轴，偏心撞击产生短暂横摆。保留车轮抓地和转向系统的恢复力。
 function impulse(car, hit, magnitude) {
+  if (crashImpulse(car, hit, magnitude)) return;
   const ca = Math.cos(car.angle), sa = Math.sin(car.angle);
   const along = magnitude * (ca * hit.nx + sa * hit.ny);
   const side = magnitude * (ca * hit.ny - sa * hit.nx);
@@ -98,12 +101,13 @@ export function applyCarContact(a, b, hit, localOnly = false) {
       const striker = front.speed < 0 ? front : rear;
       if (localOnly && striker !== a) return;
       const diff = Math.max(0, rear.speed - front.speed);
-      striker.speed -= Math.sign(striker.speed) * Math.min(diff, hit.closing) * 0.78;
+      const loss = Math.min(diff, hit.closing) * 0.78;
+      if (!crashImpulse(striker, hit, striker === a ? loss : -loss)) striker.speed -= Math.sign(striker.speed) * loss;
       return;
     }
   }
   // 分摊法向冲量，接近静止的车不会因原位重叠反复扣速。
-  const j = 0.54 * hit.closing;
+  const j = (hit.closing >= 30 || a.crash || b.crash ? 0.5 : 0.54) * hit.closing;
   impulse(a, hit, j);
   if (!localOnly) impulse(b, hit, -j);
 }

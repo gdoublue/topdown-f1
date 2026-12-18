@@ -4,10 +4,9 @@ import { brakeLoad, chassisFor, estimatedWheelAngle, wheelYaw } from "../../car/
 // 新增车型只需建 car/<id>.js 并在 car/index.js 的注册表里登记。
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { roadAt, pts, nor, tan } from "../../track/geometry.js";
-import { contactFloor, sampleGroundMeshY, kerbLiftAt } from "../track/props.js";
-import { nearestIndex } from "../../car/physics.js";
+import { wheelSurface } from "../track/props.js";
 import { impactMotion } from "../../game/impacts.js";
+import { canRollOnWheels, rollPivot } from "../../car/crash.js";
 
 export const _up = new THREE.Vector3(0, 1, 0);
 export const _one = new THREE.Vector3(1, 1, 1);
@@ -240,9 +239,10 @@ function drawFormulaShadow(blob, W, H) {
   blob(rx, H * 0.5 + rz, W * 0.095, H * 0.15, 0.90);
 }
 
-// 车底接触暗影贴图与平面（F1 与越野卡车共用）
+// 仅在创建车模时生成画布，贴地姿态计算不依赖 DOM。
+let groundShadow;
 export const GROUND = {
-  contactShadow: contactShadowTexture(),
+  get contactShadow() { return groundShadow ??= contactShadowTexture(); },
   contactShadowGeo: (() => {
     const g = new THREE.PlaneGeometry(5.7, 2.22);
     g.rotateX(-Math.PI / 2);
@@ -267,30 +267,19 @@ export function syncCarPose(root, car, dt) {
   let roadPitch = car.roadPitch || 0;
   let roadRoll = car.roadRoll || 0;
   let kerbLift = 0, frontLift = 0;
-  if (car.trackS != null && (support || surf !== 2)) {
-    const nearI = car.nearIdx || 0;
+  if (car.trackS != null) {
     const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
     const lx = -sa, lz = ca;
 
     const sampleWheelSurf = (ax, lat) => {
       const wx = car.x + ca * ax + lx * lat;
       const wz = car.y + sa * ax + lz * lat;
-      // 独立悬挂按每个车轮实际踩到的表面拟合车身。立交下方仍用本层道路剖面。
-      if (support) {
-        const y = contactFloor(wx, wz) - 0.05;
-        if (y < roadY + 1.5) return y;
-      }
-      const near = nearestIndex(wx, wz, nearI);
-      const pNear = roadAt(near.s);
-      const idx = near.i;
-      const p = pts[idx] || { x: 0, y: 0 }, n = nor[idx] || { x: 0, y: 1 };
-      const dx = wx - p.x, dz = wz - p.y;
-      const off = dx * n.x + dz * n.y;
-      const y = pNear.y + pNear.bank * off;
-      const lift = kerbLiftAt(wx, wz, y);
+      // 压线时每个车轮可能在不同表面，车身中心越界不改变已有支点。
+      const profileY = roadY + roadPitch * ax + roadRoll * lat;
+      const { y, lift } = wheelSurface(wx, wz, profileY);
       kerbLift = Math.max(kerbLift, lift);
       if (ax === frontX) frontLift += Math.sign(lat) * lift;
-      return y + lift;
+      return y;
     };
 
     const yFL = sampleWheelSurf(frontX, frontZ);
@@ -323,30 +312,7 @@ export function syncCarPose(root, car, dt) {
   const stepDt = Math.min(dt || 0.016, 0.05);
   u.kerbLift = kerbLift;
 
-  let baseY = roadY + 0.054;
-  // 独立悬挂已逐轮采样草肩和铺装层，避免车身中心越过白线时整车切换高度。
-  if (!support) {
-    const gCenter = sampleGroundMeshY(car.x, car.y);
-    const targetOffTrack = surf === 2 ? 1 : 0;
-    u.offTrackBlend = (u.offTrackBlend || 0)
-      + (targetOffTrack - (u.offTrackBlend || 0)) * Math.min(1, stepDt * (surf === 2 ? 6.5 : 14));
-    if (u.offTrackBlend > 0.001) {
-      const ca = Math.cos(car.angle || 0), sa = Math.sin(car.angle || 0);
-      const gFront = sampleGroundMeshY(car.x + ca * frontX, car.y + sa * frontX);
-      const gRear = sampleGroundMeshY(car.x + ca * rearX, car.y + sa * rearX);
-      const gLeft = sampleGroundMeshY(car.x - sa * halfTrack, car.y + ca * halfTrack);
-      const gRight = sampleGroundMeshY(car.x + sa * halfTrack, car.y - ca * halfTrack);
-      const grassTop = Math.max(gCenter, 0.5 * (gFront + gRear), 0.5 * (gLeft + gRight));
-      const grassPitch = (gFront - gRear) / wheelbase;
-      const grassRoll = (gLeft - gRight) / (2 * halfTrack);
-      const b = u.offTrackBlend;
-      baseY = Math.max(grassTop + 0.024, baseY * (1 - b) + (grassTop + 0.028) * b);
-      roadPitch = roadPitch * (1 - b) + grassPitch * b;
-      roadRoll = roadRoll * (1 - b) + grassRoll * b;
-    } else {
-      baseY = Math.max(baseY, gCenter + 0.020);
-    }
-  }
+  const baseY = roadY + 0.054;
 
   // 由前轮左右高差的瞬时变化反馈方向盘；轮胎已经贴合肋面，车身无需再叠加正弦跳动。
   const kerbKick = THREE.MathUtils.clamp((frontLift - (u.frontLift ?? frontLift)) * 30, -1, 1)
@@ -365,6 +331,17 @@ export function syncCarPose(root, car, dt) {
   root.rotation.x = -Math.atan(roadRoll);
   root.rotation.y = -car.angle;
 
+  const grounded = canRollOnWheels(car);
+  const shadow = u.aoShadow ?? u.contactShadow;
+  if (shadow) shadow.visible = grounded;
+  if (!grounded) {
+    const pivot = rollPivot(car);
+    root.translateY(pivot + car.crash.h);
+    root.rotateX(car.crash.roll);
+    root.translateY(-pivot);
+    car.visY += car.crash.h;
+  }
+
   const ghostA = car.retired || car.ghostHidden ? 0 : (car.ghostAlpha == null ? 1 : Math.max(0, car.ghostAlpha));
 
   // 保持车底接触暗影紧贴沥青/路肩表层，不随悬挂跳动悬空
@@ -381,25 +358,28 @@ export function syncWheels(root, car, ctx) {
   const spd = ctx.spd;
   const dt = ctx.dt ?? 0.016;
   const FALLBACK_WHEEL_R = 0.36;   // 未声明 wheelR 时按 F1 后胎半径计
-  const baseSpin = (spd * dt) / (u.wheelR || FALLBACK_WHEEL_R) * (car.speed < 0 ? 1 : -1);
+  const dtOverRadius = dt / (u.wheelR || FALLBACK_WHEEL_R);
+  const baseSpin = spd * dtOverRadius * (car.speed < 0 ? 1 : -1);
   if (!u.wheelSpins || u.wheelSpins.length !== u.wheels.spin.length) {
     u.wheelSpins = new Array(u.wheels.spin.length).fill(u.spinAngle || 0);
   }
   const wSkid = car.wSkid;
   for (let i = 0; i < u.wheels.spin.length; i++) {
+    const key = WHEEL_KEYS[i];
     let slipFactor = 1.0;
     if (wSkid && i < 4) {
-      const ws = wSkid[WHEEL_KEYS[i]] || 0;
+      const ws = wSkid[key] || 0;
       if (car.braking && ws > 0.35) {
         // 制动锁胎时对应车轮明显降速直至抱死停转
         slipFactor = Math.max(0.02, 1.0 - (ws - 0.35) * 1.55);
-      } else if (!car.braking && i >= 2 && ws > 0.15 && spd < 24) {
+      } else if (!car.braking && !car.wheelPos?.[key]?.grass && i >= 2 && ws > 0.15 && spd < 24) {
         // 起步烧胎时后轮高速空转
         slipFactor = 1.0 + ws * 0.85;
       }
     }
     if (i < 2 && car.brakeLock) slipFactor = Math.min(slipFactor, 1 - car.brakeLock);
-    u.wheelSpins[i] = (u.wheelSpins[i] + baseSpin * slipFactor) % (Math.PI * 2);
+    const extra = (car.wheelSlip?.[key] || 0) * dtOverRadius;
+    u.wheelSpins[i] = (u.wheelSpins[i] + baseSpin * slipFactor - extra) % (Math.PI * 2);
     u.wheels.spin[i].rotation.z = u.wheelSpins[i];
   }
   u.spinAngle = u.wheelSpins[0] || 0;

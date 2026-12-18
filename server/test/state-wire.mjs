@@ -1,6 +1,7 @@
 // 在本地测试服务器运行；TEST_RTC=1 使用本机 WebRTC，另一端保持 JSON / WS。
 import assert from "node:assert/strict";
 import WebSocket from "ws";
+import { STATE_CODEC } from "../../src/net/stateCodec.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { conn } from "../../src/net/connection.js";
 import { bindNetRaceHandlers, startNetRace, netrace, setNetAutopilot, updateNetRace } from "../../src/net/netrace.js";
@@ -24,7 +25,7 @@ async function wait(test, label) {
 }
 bindNetRaceHandlers();
 const hello = await conn.connect(url, { nickname: "Host", fingerprint: "wire-host" });
-assert.equal(hello.stateCodec, 1);
+assert.equal(hello.stateCodec, STATE_CODEC);
 if (process.env.TEST_RTC === "1") await wait(() => conn.transport === "udp", "rtc");
 conn.send({ t: "room_create", trackId: "dragstrip", fillAI: true, allowAutopilot: false });
 const room = (await wait(() => messages.find(m => m.room), "room")).room;
@@ -75,12 +76,14 @@ const me = cars.find(c => c.isPlayer);
 const timer = setInterval(() => {
   const st = performance.now();
   const obj = { t: "car_state", raceId: start.raceId, st, speed: 0, lap: 1, rd: 0, angle: 0, b: 1, u: 0, s: -0.32 };
-  conn.send({ ...obj, x: me.x, y: me.y });
-  send({ ...obj, x: other.x, y: other.y });
+  conn.send({ ...obj, x: me.x, y: me.y, ws: 23.1 });
+  send({ ...obj, x: other.x, y: other.y, ws: 11.5 });
 }, 17);
 await wait(() => messages.some(m => m.c?.some(r => r[0] === other.sessionId)), "binary bundle");
 await wait(() => plain.some(m => m.c?.some(r => r[0] === hello.sid)), "json bundle");
 await wait(() => messages.some(m => m.t === "snapshot" && m.cars[0].b === 1), "snapshot");
+await wait(() => messages.some(m => m.t === "snapshot" && m.cars.some(c => c.ws === 12)), "wheel slip via binary");
+await wait(() => plain.some(m => m.t === "snapshot" && m.cars.some(c => c.ws === 24)), "wheel slip via JSON");
 await wait(() => oldMessages.some(m => m.t === "snapshot"), "legacy spectator");
 await wait(() => messages.some(m => m.t === "snapshot" && m.cars[0].x == null &&
   m.cars.filter(c => c.i.startsWith("ai:") && Number.isFinite(c.x)).length === 6), "AI positions");

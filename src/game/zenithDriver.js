@@ -1,4 +1,4 @@
-// Zenith Driver：新一代玩家默认自动驾驶算法
+// Zenith Driver：内置电脑车手与玩家自动驾驶的默认算法
 //
 // 设计目标（相对 superDriver 的改进点）：
 //   1. 全赛道统一到严格等弧长网格（默认 3.5m），彻底消除非均匀采样带来的曲率误差；
@@ -18,7 +18,7 @@ import { yawLimit, chassisFor } from "../car/handling.js";
 import { driveAccel, planningTopSpeed } from "../car/powertrain.js";
 import { brakeDecel, extraBrakeDistance, longitudinalUse, meanBrakeDecel, plannedDecel, safeBrakePressure } from "../car/braking.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
-import { superDriver } from "./ai.js";
+import { superDriver, getSuperCornerCap } from "./ai.js";
 
 /* ============================== 可调参数 ============================== */
 export const TUNE = {
@@ -77,7 +77,8 @@ function brakeUMax(aLat, latGrip) {
 }
 
 /* ============================== 赛道数据包 ============================== */
-const trackCache = new Map();
+// 同一赛道的不同房间各有一份几何数据，按对象缓存，避免轮流激活时反复规划走线。
+const trackCache = new WeakMap();
 
 function buildTrack() {
   const cN = N, cPts = pts, cNor = nor, cHw = hw, cCum = cumDist, cLin = isLinear;
@@ -312,17 +313,16 @@ function buildTrack() {
     N: M, M, uDS: stepLen, totalLen, isLinear: cLin,
     uPtsX, uPtsY, uNorX, uNorY, uHw, uBank, uGrade,
     uK, uKS, uLo, uHi, gateTarget, gateWeight, uLat, uX, uY, uYaw, uLineK, uLineKS, uLineKBridge, entryOutsideSign,
-    ptsRef: pts,
   };
 }
 
 function getTrackBundle() {
   const key = `${currentTrackId}:${N}:${LAP_LENGTH}:${isLinear ? "L" : "C"}`;
-  const hit = trackCache.get(key);
-  if (hit && hit.ptsRef === pts) return hit;
+  const hit = trackCache.get(pts);
+  if (hit?.key === key) return hit;
   const b = buildTrack();
   b.key = key;
-  trackCache.set(key, b);
+  trackCache.set(pts, b);
   return b;
 }
 
@@ -478,10 +478,19 @@ function initState(car, b) {
 }
 
 /* ============================== 主入口 ============================== */
+function usesSuperDriver(perf) {
+  return perf.chassis === "roadEV" || perf.chassis === "sportEV";
+}
+
+export function prepareZenithPlan(perf) {
+  if (usesSuperDriver(perf)) getSuperCornerCap(perf);
+  else getSpeedProfile(getTrackBundle(), perf);
+}
+
 export function zenithDriver(car, out, dt, otherCars) {
   const perf = car.perf || {};
   // 纯电车型（低抓地/低制动倍率，转向与摩擦圆模型不同）暂沿用经过验证的 superDriver
-  if (perf.chassis === "roadEV" || perf.chassis === "sportEV") {
+  if (usesSuperDriver(perf)) {
     superDriver(car, out, dt, otherCars);
     out.brakeAnalog = 0;
     out.throttle = out.up ? 1 : 0;

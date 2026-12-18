@@ -1,9 +1,11 @@
-import { RUNOFF, surfaceAt } from "../track/surface.js";
+import { BANK_EXTENSION, RUNOFF, surfaceAt } from "../track/surface.js";
 import { limitPitSpeed, resolvePitContact, updatePitProfile } from "./pitDriving.js";
 import { carContact, applyCarContact, CAR_LENGTH, CAR_WIDTH } from "./contact.js";
 import { resolveWallContact } from "./wallContact.js";
+import { canRollOnWheels, planarVelocity, stepCrash } from "./crash.js";
 import { brakeDecel, brakeLockTarget, longitudinalUse } from "./braking.js";
-import { coastDecel, driveAccel } from "./powertrain.js";
+import { aeroDecel, coastDecel, driveAccel } from "./powertrain.js";
+import { grassDrive } from "./grassTraction.js";
 // 赛车物理：加减速、转向（抓地极限模型）、路面判定、轮胎印与粒子
 import { chassisFor, wheelContacts, ROAD_EV, SPORT_EV, TRUCK, steeringCommand, integrateSteering, yawLimit } from "./handling.js";
 import { PHYS } from "../config.js";
@@ -90,10 +92,12 @@ export function createCar(gridPos = 0) {
     speed: 0, steer: 0,
     steerCmd: 0,        // 物理转向执行器（渐进打舵 / 速度灵敏度 / 自动回正）
     yawRate: 0, contactYaw: 0,  // 转向与碰撞分别产生的横摆角速度（rad/s）
+    crash: null,
     slipAngle: 0,       // 车身侧偏角 β（rad，速度方向 = angle - slipAngle）
     brakePress: 0,      // 液压制动压力（0~1，渐进建压与释放）
     brakeLock: 0,       // 方程式前轮抱死程度，影响制动效率与转向
     throttlePress: 0,   // 油门开度（0~1，平滑响应）
+    wheelSlip: null,    // 草地上各驱动轮超出滚动的胎面线速度（m/s）
     slipstream: 0,      // 当前尾流减阻比例，由全场车辆积分前的相对位置决定
     lockShake: 0,       // 锁胎/搓胎高频微震反馈
     idx: slot.idx, nearIdx: slot.idx,
@@ -193,6 +197,7 @@ export function nearestIndex(x, y, hintIdx = -1) {
 
 // 方程式主路靠动力与阻力自然平衡，只有电子限速和其他路面需要额外降速。
 function limitSpeed(speed, perf, surf, dt) {
+  if (surf === 2) return speed;
   if (surf === 0 && perf.powerKW == null) return speed;
   const limit = (perf.maxSpeed ?? PHYS.maxSpeed)[surf === RUNOFF ? 0 : surf];
   return speed > limit ? Math.max(limit, speed - 120 * dt) : speed;
@@ -226,7 +231,7 @@ export function updateRoadProfile(car) {
   const i = prof.i;
   const dx = car.x - pts[i].x, dy = car.y - pts[i].y;
   const dLat = dx * nor[i].x + dy * nor[i].y;
-  const edge = (hw[i] ?? 7) + 2;
+  const edge = (hw[i] ?? 7) + BANK_EXTENSION;
   const aLat = Math.abs(dLat);
   const roadY = prof.y + prof.bank * Math.max(-edge, Math.min(edge, dLat));
   const dth = Math.cos(car.angle - Math.atan2(tan[i].y, tan[i].x));
@@ -256,7 +261,22 @@ export function updateRoadProfile(car) {
   return car;
 }
 
-export function stepLongitudinal(car, dt, input, surf) {
+function grassGrip(car) {
+  return chassisFor(car) === TRUCK ? 6.2 : PHYS.grassGrip;
+}
+
+// 只在路边额外投影四轮。轮心归属也决定泥沟和飞溅的起点。
+export function grassContacts(car, wheels, near) {
+  if (near.d < hw[near.i] - 3) return 0;
+  let count = 0;
+  for (const p of Object.values(wheels)) {
+    p.grass = surfaceAt(nearestIndex(p.x, p.y, near.i), p.x, p.y) === 2;
+    if (p.grass) count++;
+  }
+  return count / 4;
+}
+
+export function stepLongitudinal(car, dt, input, surf, grass = surf === 2 ? 1 : 0, wheels = null) {
   const perf = car.perf || {};
   const up = input.up;
   const brake = input.brake;      // 0 无 / 1 轻刹 / 2 重刹（优先级高于油门）
@@ -283,17 +303,27 @@ export function stepLongitudinal(car, dt, input, surf) {
   if (targetThrottle === 0 && car.throttlePress < 0.015) car.throttlePress = 0;
 
   const prev = car.speed;
+  const grip = grassGrip(car);
+  const deformation = PHYS.grassRolling * (0.5 + 0.5 * Math.min(1, Math.abs(prev) / 12));
+  const rolling = grass * (deformation + Math.abs(prev) * 0.034);
+  const aero = grass ? aeroDecel(perf, prev) : 0;
+  car.grassUse = 0;
+  car.grassYaw = 0;
   car.braking = false;
   const lock = car.brakeLock || 0;
   const targetLock = !perf.chassis && prev > 0 ? brakeLockTarget(prev, car.brakePress) : 0;
   car.brakeLock = lock + (targetLock - lock) * -Math.expm1(-dt * (targetLock > lock ? 10 : 30));
   if (car.brakeLock < 0.001 && !targetLock) car.brakeLock = 0;
   const allowReverse = input.allowReverse !== false;
+  if (!grass) car.wheelSlip = null;
   if (brake !== 2 || prev > 0 || !allowReverse) car.reverseHold = 0;
   if (brake > 0 || hasBrakeAnalog || (car.brakePress > 0.04 && !up)) {
+    car.wheelSlip = null;
     const baseBrake = brakeDecel(perf, prev, dragReduction);
     const minLight = (!hasBrakeAnalog && brake === 1) ? PHYS.lightBrakeFactor * 0.55 : 0;
-    const strength = baseBrake * Math.max(car.brakePress, minLight) * (1 - 0.09 * car.brakeLock);
+    const effort = Math.max(car.brakePress, minLight) * (1 - 0.09 * car.brakeLock);
+    const strength = baseBrake * effort * (1 - grass) + (aero + grip * effort) * grass;
+    car.grassUse = effort;
     if (car.speed > 0) {
       car.speed = Math.max(0, car.speed - strength * dt);
       car.braking = brake > 0 || hasBrakeAnalog || car.brakePress > 0.12;
@@ -301,7 +331,7 @@ export function stepLongitudinal(car, dt, input, surf) {
       // 重刹停稳后短暂停留，避免压线刹停时误倒车。
       car.reverseHold = (car.reverseHold || 0) + dt;
       if ((!input.manual && typeof input.steer === "number") || prev < 0 || car.reverseHold >= 0.32) {
-        car.speed = Math.max(-PHYS.maxReverse, car.speed - PHYS.reverseAccel * dt);
+        car.speed = Math.max(-PHYS.maxReverse, car.speed - (PHYS.reverseAccel * (1 - grass) + grip * grass) * dt);
       }
     } else {
       // 轻刹，或重刹+轻刹同时按下：速度归零后保持静止（倒车中也会被刹停）
@@ -312,25 +342,31 @@ export function stepLongitudinal(car, dt, input, surf) {
     const v = Math.max(0, car.speed);
     let a = driveAccel(perf, v, dragReduction, car.throttlePress);
     if (surf === 1) a *= PHYS.accelKerbFactor;
-    else if (surf === 2) a *= PHYS.accelGrassFactor;
+    if (grass) {
+      const demand = Math.max(0, a + aero);
+      const drive = grassDrive(car, wheels, dt, demand, grip);
+      // 仅纵向测试可只传覆盖率。有轮位时已按各驱动轮分配过扭矩。
+      a += (drive - demand) * (wheels ? 1 : grass);
+    }
     car.speed += a * dt;
-    if (surf === 2) car.speed -= car.speed * PHYS.grassDrag * dt;
   } else {
     // 松油门滑行：引擎制动 + 速度阻尼（草地额外阻力）
-    const dec = coastDecel(perf, Math.abs(car.speed), dragReduction)
-      + (surf === 2 ? PHYS.grassCoastExtra : 0);
-    const dv = dec * dt;
+    const residual = car.wheelSlip ? grassDrive(car, wheels, dt, 0, grip) : 0;
+    const dec = Math.max(aero * grass, coastDecel(perf, Math.abs(car.speed), dragReduction));
+    const dv = Math.max(0, dec - Math.sign(car.speed) * residual) * dt;
     if (Math.abs(car.speed) <= dv) car.speed = 0;
     else car.speed -= Math.sign(car.speed) * dv;
   }
 
+  if (grass) car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), rolling * dt);
   if (car.speed <= 0) car.brakeLock = 0;
 
   // 极限侧滑诱导阻力（Tire Scrub Drag）：大侧偏角搓胎会损失部分前向动能，鼓励走顺滑赛车线
   const absSlip = Math.abs(car.slipAngle || 0);
   if (absSlip > 0.035 && Math.abs(car.speed) > 4) {
     const s = Math.sin(Math.min(0.40, absSlip));
-    car.speed -= Math.sign(car.speed) * s * s * Math.abs(car.speed) * 0.72 * dt;
+    const scrub = s * s * Math.abs(car.speed) * 0.72;
+    car.speed -= Math.sign(car.speed) * (scrub * (1 - grass) + Math.min(scrub, grip * s) * grass) * dt;
   }
 
   // 坡度重力（P2）：roadPitch = 沿车头方向的等效坡度（+ = 上坡），上坡减速/下坡加速。
@@ -399,7 +435,7 @@ export function finishedCarInput(car, aiCtrl) {
 export function stepCar(car, dt, input, fx) {
   // 手动驾驶最多每 1/120 秒积分一次。AI 的控制周期由仿真器决定。
   const manual = input.manual || typeof input.steer !== "number";
-  const steps = manual ? Math.min(12, Math.max(1, Math.ceil(dt * 120 - 1e-7))) : 1;
+  const steps = manual || car.crash ? Math.min(12, Math.max(1, Math.ceil(dt * 120 - 1e-7))) : 1;
   for (let n = 0; n < steps; n++) stepVehicle(car, dt / steps, input, fx);
 }
 
@@ -413,8 +449,26 @@ function stepVehicle(car, dt, input, fx) {
     : (input.right ? 1 : 0) - (input.left ? 1 : 0);
 
   const near = nearestIndex(car.x, car.y, car.nearIdx);
-  const surf = car.surf = surfaceAt(near, car.x, car.y);
-  stepLongitudinal(car, dt, input, surf);
+  car.surf = surfaceAt(near, car.x, car.y);
+  if (car.crash) stepCrash(car, dt);
+  else stepDriving(car, dt, input, near);
+
+  const { vx, vy } = planarVelocity(car);
+  const oldX = car.x, oldY = car.y;
+  car.x = clamp(car.x + vx * dt, 10, WORLD.w - 10);
+  car.y = clamp(car.y + vy * dt, 10, WORLD.h - 10);
+  resolveWallContact(car, oldX, oldY, near, fx);
+  resolvePitContact(car, oldX, oldY, fx);
+  const nearNow = updateProgress(car, near);
+  if (canRollOnWheels(car)) updateTyreEffects(car, dt, fx, nearNow);
+}
+
+function stepDriving(car, dt, input, near) {
+  const surf = car.surf;
+  const wheels = car.prevWheels ?? wheelContacts(car);
+  const grass = car.prevWheels && car.grassFraction != null ? car.grassFraction : grassContacts(car, wheels, near);
+  stepLongitudinal(car, dt, input, surf, grass, wheels);
+  const oldAngle = car.angle;
 
   const perf = car.perf || {};
   const latGrip = perf.latGrip ?? PHYS.latGrip;
@@ -444,8 +498,17 @@ function stepVehicle(car, dt, input, fx) {
     latFriction * bankCos - steerSide * 9.81 * bankSlope
   );
 
-  const traction = surf === 2 ? 0.74 : surf === RUNOFF ? 0.88 : surf === 1 ? 0.96 : 1;
-  integrateSteering(car, dt, effSteer, latAvail, maxOmega, traction * (1 - 0.4 * car.brakeLock));
+  const traction = surf === RUNOFF ? 0.88 : surf === 1 ? 0.96 : 1;
+  // 草地上车头仍能偏转，但速度方向受剩余附着力约束。两侧地面不同会产生制动跑偏。
+  const looseGrip = grassGrip(car) * Math.sqrt(Math.max(0.09, 1 - car.grassUse ** 2));
+  const turnGrip = latAvail * (1 - grass) + Math.min(latAvail, looseGrip + 0.125 * spd) * grass;
+  integrateSteering(car, dt, effSteer, turnGrip, maxOmega, traction * (1 - 0.4 * car.brakeLock));
+  if (grass > 0 && grass < 1) {
+    const split = (Number(wheels.fl.grass) + Number(wheels.rl.grass)
+      - Number(wheels.fr.grass) - Number(wheels.rr.grass)) / 2;
+    car.contactYaw += car.grassYaw * dt + split * (0.58 - 3.8 * car.brakePress)
+      * clamp(car.speed / 12, -1, 1) * dt;
+  }
   if (car.contactYaw) {
     const drag = surf === 2 ? 4.5 : 7;
     const decay = Math.exp(-dt * drag);
@@ -472,16 +535,29 @@ function stepVehicle(car, dt, input, fx) {
     );
   }
   const prevSlip = car.slipAngle || 0;
+  // 后轮空转时前轮仍能带动车头转向，车尾会向弯外滑。直行或静止时不人为加横摆。
+  const rearSpin = car.wheelSlip ? (car.wheelSlip.rl + car.wheelSlip.rr) / 2 : 0;
+  if (rearSpin && car.speed > 0) {
+    const oversteer = isOffroad || isRoadEV ? 0.05 : 0.21;
+    targetSlip += effSteer * oversteer * rearSpin / (rearSpin + Math.max(2, spd)) * Math.min(1, spd / 3);
+  }
   const counterCatch = Math.sign(car.steerCmd) !== Math.sign(prevSlip) && Math.abs(car.steerCmd) > 0.15;
   const slipRate = Math.abs(targetSlip) > Math.abs(prevSlip)
     ? (isRoadEV || isOffroad ? 9.0 : 11.0)
     : (counterCatch ? 13.5 : 8.5);
-  car.slipAngle = prevSlip + (targetSlip - prevSlip) * Math.min(1, dt * slipRate);
-  if (spd < 2.5 || car.speed < 0) car.slipAngle *= Math.max(0, 1 - dt * 14);
+  const desired = prevSlip + (targetSlip - prevSlip) * Math.min(1, dt * slipRate);
+  const freeSlip = prevSlip + car.angle - oldAngle;
+  const catchRate = (looseGrip * grass + latAvail * (1 - grass)) / Math.max(1, spd);
+  // 回到铺装路面也要逐步抓回，不能在白线处瞬间改变运动方向。
+  car.slipAngle = grass || car.recoveringGrip
+    ? freeSlip + clamp(desired - freeSlip, -catchRate * dt, catchRate * dt)
+    : desired;
+  car.recoveringGrip = Math.abs(car.slipAngle - desired) > 1e-5;
+  if ((spd < 2.5 && !rearSpin) || car.speed < 0) car.slipAngle *= Math.max(0, 1 - dt * 14);
 
   // 实时 G 值遥测计算 (1G = 9.81 m/s²)
   const curGLon = car.accel / 9.81;
-  const curGLat = (spd * Math.abs(car.yawRate)) / 9.81;
+  const curGLat = spd * Math.abs(grass && dt > 0 ? (freeSlip - car.slipAngle) / dt : car.yawRate) / 9.81;
   const curGTotal = Math.hypot(curGLon, curGLat);
   car.gLon = (car.gLon || 0) + (curGLon - (car.gLon || 0)) * Math.min(1, dt * 16);
   car.gLat = (car.gLat || 0) + (curGLat - (car.gLat || 0)) * Math.min(1, dt * 16);
@@ -502,17 +578,9 @@ function stepVehicle(car, dt, input, fx) {
   } else {
     car.slideV = (car.slideV || 0) * Math.max(0, 1 - dt * 8);
   }
+}
 
-  // 真实速度矢量沿 (angle - slipAngle) 积分（车头切向弯心，车尾自然外滑）
-  const moveAngle = car.angle - (car.slipAngle || 0);
-  const oldX = car.x, oldY = car.y;
-  car.x += Math.cos(moveAngle) * car.speed * dt - Math.sin(car.angle) * (car.slideV || 0) * dt;
-  car.y += Math.sin(moveAngle) * car.speed * dt + Math.cos(car.angle) * (car.slideV || 0) * dt;
-  car.x = clamp(car.x, 10, WORLD.w - 10);
-  car.y = clamp(car.y, 10, WORLD.h - 10);
-  resolveWallContact(car, oldX, oldY, near, fx);
-  resolvePitContact(car, oldX, oldY, fx);
-
+function updateProgress(car, near) {
   // 严格更新赛道连续物理米数里程（米，彻底消除发车与弯道处离散索引跳变颠倒）
   const nearNow = nearestIndex(car.x, car.y, near.i);
   car.nearIdx = nearNow.i;
@@ -537,6 +605,29 @@ function stepVehicle(car, dt, input, fx) {
     car.raceDist = (effLap - 1) * lapLen + s;
   }
 
+  return nearNow;
+}
+
+// 低速时按行程续接泥沟，避免空转一秒就在原地叠上几百个面片。
+function addGrassRut(fx, prev, wheel, angle, spin, intensity, width, heat) {
+  const anchor = prev._rutStart || prev;
+  if (Math.hypot(wheel.x - anchor.x, wheel.y - anchor.y) < 0.12) {
+    if (spin > 2 && anchor._style !== 3) {
+      const start = { x: wheel.x - Math.cos(angle) * 0.3, y: wheel.y - Math.sin(angle) * 0.3 };
+      fx.addSkid(start, wheel, heat, width, wheel.h, wheel.h, 0.3, { style: 3, heat });
+    } else {
+      wheel._rutStart = anchor;
+    }
+    return;
+  }
+  fx.addSkid(anchor, wheel, intensity, width, anchor.h, wheel.h, anchor._i, { style: 3, heat });
+}
+
+function updateTyreEffects(car, dt, fx, near) {
+  const surf = car.surf, spd = Math.abs(car.speed);
+  const perf = car.perf || {}, latGrip = perf.latGrip ?? PHYS.latGrip;
+  const chassis = chassisFor(car), isOffroad = chassis === TRUCK;
+  const isRoadEV = chassis === ROAD_EV || chassis === SPORT_EV;
   const turnSign = car.yawRate >= 0 ? 1 : -1;
   /* 四轮独立物理滑移与热惯性留印系统（制动锁胎 / 极限侧滑搓胎 / 弹射烧胎 / 草地车辙）：
      1. 弯中横向载荷越高，制动留印阈值越低。方程式前轮锁胎时加深前胎的印迹。
@@ -554,22 +645,11 @@ function stepVehicle(car, dt, input, fx) {
     const steerMag = clamp(Math.abs(car.steer || 0) / 0.30, 0, 1);
     const flIsInside = turnSign >= 0;
 
-    if (surf === 2) {
-      // 草地泥土车辙：高速冲草、带刹或横向侧滑时四轮压出清晰深棕车辙
-      const grassSlip = clamp(
-        (car.braking ? 0.52 : 0) + absSlipNow * 3.2 + Math.abs(car.slideV || 0) * 0.14 + (spd > 12 ? 0.24 : 0),
-        0, 0.88
-      );
-      if (grassSlip > 0.18) {
-        const outW = grassSlip, inW = grassSlip * 0.72;
-        wTarget.fl = flIsInside ? inW : outW;
-        wTarget.fr = flIsInside ? outW : inW;
-        wTarget.rl = flIsInside ? inW * 1.05 : outW * 1.05;
-        wTarget.rr = flIsInside ? outW * 1.05 : inW * 1.05;
-        skidChatter = 0.25;
-        skidHeat = 0.2;
-      }
-    } else {
+    if (car.crash) {
+      const { vx, vy, spin } = car.crash;
+      const slide = Math.abs(vy * Math.cos(car.angle) - vx * Math.sin(car.angle));
+      wTarget.fl = wTarget.fr = wTarget.rl = wTarget.rr = clamp(slide / 12 + Math.abs(spin) / 7, 0, 1);
+    } else if (surf !== 2) {
       // 1) 制动锁胎（直道重刹 & 弯中循迹刹车）
       if (car.braking && spd > 3.2) {
         const brakeCap = brakeDecel(perf, spd, car.slipstream);
@@ -632,16 +712,22 @@ function stepVehicle(car, dt, input, fx) {
   }
   const wSkid = car.wSkid, wHold = car.wHold, wPeak = car.wPeak;
   const curWheels = wheelContacts(car, chassis);
+  const grass = car.grassFraction = grassContacts(car, curWheels, near);
+  const slip = Math.abs(Math.sin(absSlipNow) * spd) + Math.abs(car.slideV || 0);
   let maxWheelSkid = 0;
 
   // 轮胎印风格：0=F1光头胎 1=性能街车沟槽胎 2=越野块状胎 3=草地泥土车辙
-  const skidStyle = surf === 2 ? 3 : (isOffroad ? 2 : (isRoadEV ? 1 : 0));
+  const skidStyle = isOffroad ? 2 : (isRoadEV ? 1 : 0);
   // 侧滑时轮胎相对速度矢量有夹角，接地印迹在垂直运动方向上自然略微加宽
   const slipWidthBoost = 1 + 0.42 * Math.min(1, absSlipNow / 0.16);
   const skidMeta = { style: skidStyle, chatter: skidChatter, heat: skidHeat };
 
   for (const k of ["fl", "fr", "rl", "rr"]) {
-    const rawT = wTarget[k];
+    const dirt = curWheels[k].grass;
+    if (!!car.prevWheels?.[k].grass !== !!dirt) wHold[k] = wSkid[k] = wPeak[k] = 0;
+    const spin = dirt ? car.wheelSlip?.[k] || 0 : 0;
+    const tear = clamp(0.22 + spd / 210 + slip / 15 + car.brakePress * 0.44 + spin / 20, 0, 1);
+    const rawT = dirt && (spd > 0.3 || spin > 1) ? Math.max(tear, wTarget[k]) : wTarget[k];
     if (rawT > 0) {
       wHold[k] = 0.085; // 85ms 热迟滞窗口：桥接 1~4 帧的阈值微抖，防止印迹碎裂成麻点
       wPeak[k] = rawT;
@@ -662,12 +748,18 @@ function stepVehicle(car, dt, input, fx) {
     if (nextI > maxWheelSkid) maxWheelSkid = nextI;
 
     // 只要上一帧或本帧有滑移（prevI > 0 或 nextI > 0），就补全过渡段（确保收印末端平滑归零）
-    if ((nextI > 0 || prevI > 0) && car.prevWheels && spd > 1) {
+    if ((nextI > 0 || prevI > 0) && car.prevWheels && (dirt || spd > 1)) {
       const baseW = (k === "fl" || k === "fr") ? chassis.frontW : chassis.rearW;
-      const w = baseW * slipWidthBoost;
+      const w = baseW * (dirt ? 1 + 0.72 * rawT : slipWidthBoost);
       const pw = car.prevWheels[k];
       const cw = curWheels[k];
-      fx.addSkid(pw, cw, nextI, w, pw.h, cw.h, prevI, skidMeta);
+      if (pw.grass && dirt) addGrassRut(fx, pw, cw, car.angle, spin, nextI, w, rawT);
+      else if (!pw.grass && !dirt) fx.addSkid(pw, cw, nextI, w, pw.h, cw.h, prevI, skidMeta);
+    }
+    if (spin > 2 && spd < 8 && Math.random() < dt * Math.min(8, spin * 0.4)) {
+      const p = curWheels[k], a = car.angle + (Math.random() - 0.5) * 0.75;
+      const kick = Math.min(9, spin * 0.35);
+      fx.addDust(p.x, p.y, -Math.cos(a) * kick, -Math.sin(a) * kick, p.h);
     }
   }
   car.skidI = maxWheelSkid;
@@ -678,12 +770,14 @@ function stepVehicle(car, dt, input, fx) {
   car.wheelPos = curWheels;
 
   /* 草地尘土与抖动（横向侧滑时即使车速不高也会扬尘） */
-  if (surf === 2 && (spd > 8 || Math.abs(car.slideV || 0) > 1.5)) {
-    car.shake = Math.min(5, Math.max(spd * 0.06, Math.abs(car.slideV || 0) * 0.25));
-    const a = Math.random() * Math.PI * 2, r = 0.8 + Math.random() * 1.4;
+  if (grass && (spd > 8 || Math.abs(car.slideV || 0) > 1.5)) {
+    car.shake = grass * Math.min(4, spd * 0.045);
+    if (Math.random() >= dt * 52 * grass) return;
+    const contacts = Object.values(curWheels).filter(p => p.grass);
+    const p = contacts[Math.floor(Math.random() * contacts.length)];
+    const a = Math.random() * Math.PI * 2;
     fx.addDust(
-      car.x - Math.cos(car.angle) * 2.2 + Math.cos(a) * r,
-      car.y - Math.sin(car.angle) * 2.2 + Math.sin(a) * r,
+      p.x, p.y,
       -Math.cos(car.angle) * 9 + Math.cos(a) * 7,
       -Math.sin(car.angle) * 9 + Math.sin(a) * 7,
       car.roadY || 0

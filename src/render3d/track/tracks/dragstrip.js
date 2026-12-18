@@ -1,6 +1,5 @@
 import * as T from "three";
 import { buildCircuitGrandstands, buildCircuitPitComplex, buildTrackOverpassBridge } from "../sceneryKit.js";
-import { buildBarriers } from "../barriers.js";
 import { plantCircuit } from "../forest.js";
 import { canvas } from "../vegetation.js";
 
@@ -60,11 +59,10 @@ export default {
   decorate(ctx) {
     const { group } = ctx;
     group.add(buildCircuitPitComplex(ctx, { gpTitle:"QIONGHAI", accentColor:0x16837d }));
-    group.add(buildBarriers(ctx,[0x006659,0xf5e9cd]));
-    group.add(buildCircuitGrandstands(ctx, [60,150,5900,6010].map(s=>({s,side:-1,len:84})),{
+    group.add(buildCircuitGrandstands(ctx, [60,150,7900,8010].map(s=>({s,side:-1,len:84})),{
       seatPalette:["#287b7e","#e2ebdf","#f29343"], accentColor:0x157d77,
     }));
-    for (const s of [1000,2000,3000,4000,5000,ctx.LAP_LENGTH]) {
+    for (const s of [1000,2000,3000,4000,5000,6000,7000,ctx.LAP_LENGTH]) {
       const finish = s === ctx.LAP_LENGTH;
       group.add(buildTrackOverpassBridge(ctx,s,{
         title:finish ? "FINISH" : (s/1000)+" KM",

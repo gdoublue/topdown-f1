@@ -5,7 +5,7 @@ import { pts, N, tan, nor, curvS, currentTrack, hw, cumDist, LAP_LENGTH, addLoop
 import { kerbAt, KERB_WIDTH, KERB_BLOCK, EDGE_LINE_WIDTH, DEFAULT_KERB_COLORS } from "./surface.js";
 
 // 单向画布上限：部分浏览器内核在 32767px 处截断/拒绝创建。
-// dragstrip 的世界宽度有 11160m，SS=4 会到 44640px，必须先按世界长边限幅。
+// dragstrip 的世界宽度有 13080m，SS=4 会到 52320px，必须先按世界长边限幅。
 const MAX_CANVAS_DIM = 32000;
 
 // ssWanted 由画质档位决定：高·自动=4 / 中=3 / 低·自动低特效=2。

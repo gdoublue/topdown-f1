@@ -12,7 +12,7 @@ import { initScreenWakeLock } from "./game/screenWakeLock.js";
 import * as fx from "./game/effects.js";
 import { race, resetRace, startRaceCountdown, tickCountdown, initCarRaceState, updateCarLap, simClock, advanceSimClock, resetSimClock } from "./game/race.js";
 import { showSingleLoading, updateSingleProgress, showMultiLoading, updateMultiProgress, showLoadError, hideRaceLoading } from "./ui/loadingUI.js";
-import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, updateSpeedHUD, updatePitNotice, setOnSelectCar, showStartLights, hideStartLights } from "./game/hud.js";
+import { initHud, fmt, showMsg, hideMsg, tickMsg, updateHUD, updateAIHUD, updateSpeedHUD, updatePitNotice, setOnSelectCar } from "./game/hud.js";
 import { initTuner, syncTuner, setTunerEnabled } from "./game/tuner.js";
 import {
   initMenuPanels, currentStep, showModeStep, showRaceRoom, showOnlineStep,
@@ -27,7 +27,8 @@ import {
 } from "./ui/autopilot.js";
 import { initMinimap, drawMinimap } from "./game/minimap.js";
 import * as audio from "./game/audio.js";
-import { AI_CONFIGS, rosterForPlayer, secondSeatConfig, applyCarConfig, buildGridSlots, createAIInput, driveAI, AI_RESTART_DELAY, prepareDriverPlan } from "./game/ai.js";
+import { AI_CONFIGS, rosterForPlayer, applyCarConfig, buildGridSlots, createAIInput, driveAI, AI_RESTART_DELAY, prepareDriverPlan } from "./game/ai.js";
+import { botConfig } from "./game/startingGrid.js";
 import { conn } from "./net/connection.js";
 import { rtc } from "./net/rtc.js";
 import {
@@ -109,6 +110,7 @@ initMinimap();
 // 玩法模式：null(未选择) | "solo"(单人计时) | "vs"(与 AI 同场竞速) | "spectate"(全 AI 观战)
 let mode = SPECTATE ? "spectate" : null;
 let playerCarId = null;   // 玩家选择的赛车 id（solo / vs）
+let prixGrid = null;
 let playerIndex = 0;      // 玩家在 cars 数组中的下标
 let started = false;
 
@@ -199,37 +201,26 @@ function setupCars() {
     return;
   }
 
-  // vs：每种车型固定上场 2 台（同队双车），玩家坐其中一台 → 选手只决定「坐哪台」，
-  //     场上总车数恒为 车型数 × 2，不会因为换车而多出一台。
-  // 观战：名单就是全部车型（按需参赛车型除外），每种 1 台，没有玩家车。
-  // 按需参赛车型（小米 / 仰望的超大车模、越野卡车）只在玩家选了它时才上场：没选就连电脑的
-  // 同款车也不出现，模型随之不下载（preloadCars 只加载本场实际有的车型），开局不用白等 ~10MB。
-  const pool = rosterForPlayer(AI_CONFIGS, playerCarId);
-  const chosen = pool.findIndex(c => c.id === playerCarId);
-  const playerCfg = pool[chosen >= 0 ? chosen : 0];
-  const roster = [];
-  playerIndex = 0;
-  if (mode === "vs") {
-    for (const cfg of pool) {
-      roster.push({ ...cfg, seat: 1 });                    // 第一台：电脑驾驶（一号车手）
-      if (cfg === playerCfg) playerIndex = roster.length;   // 第二台：玩家驾驶（同队双车）
-      roster.push(secondSeatConfig(cfg));                  // 二号车手（seat: 2），避免同车型两人同名
-    }
-  } else {
-    roster.push(...pool);
-  }
-
-  // 发车位：读取配置中 gridPos 指定的杆位，其余车辆随机填入剩余格位
-  const carGrid = buildGridSlots(roster, true);
-
-  for (let i = 0; i < roster.length; i++) {
-    const car = applyCarConfig(createCar(carGrid[i]), roster[i]);
-    // 观战模式没有“玩家车”：不要给 P1 误标 YOU
-    car.isPlayer = mode === "vs" && i === playerIndex;
-    car.isAI = !car.isPlayer;
+  // 按实际格位创建车辆，空位不参与模拟，也不让后面的车前移。
+  function addCar(cfg, gridPos, isPlayer) {
+    if (isPlayer) playerIndex = cars.length;
+    const car = applyCarConfig(createCar(gridPos), cfg);
+    car.isPlayer = isPlayer;
+    car.isAI = !isPlayer;
     initCarRaceState(car);
     cars.push(car);
     aiInputs.push(createAIInput());
+  }
+  if (mode === "vs") {
+    const { aiSlots, playerPos } = prixGrid;
+    aiSlots.forEach((bot, pos) => {
+      if (pos === playerPos) addCar(AI_CONFIGS.find(c => c.id === playerCarId), pos, true);
+      else if (bot) addCar(botConfig(aiSlots, pos), pos, false);
+    });
+  } else {
+    const pool = rosterForPlayer(AI_CONFIGS, playerCarId);
+    const positions = buildGridSlots(pool);
+    pool.forEach((cfg, i) => addCar(cfg, positions[i], false));
   }
 
   // 玩家与 AI 同款车并存：颜色必须跟随品牌（品牌色 / 车队涂装不随机），
@@ -237,6 +228,9 @@ function setupCars() {
   if (mode === "vs") {
     const me = cars[playerIndex];
     const livery = getRandomPartLivery(playerIndex, null, null, me.livery);
+    if (cars.some(c => c.isAI && c.id === me.id && c.number === livery.num)) {
+      livery.num = String(30 + me.gridPos);
+    }
     me.customLivery = livery;
     me.color = livery.color || me.color;
     me.number = livery.num;
@@ -321,9 +315,7 @@ async function loadRaceScene(targetCars, online = false, spectator = false) {
   const raceId = online ? netrace.raceId : null;
   const current = () => started && cars === targetCars && (!online || (netrace.active && netrace.raceId === raceId));
   preparingGrid = true;
-  hideStartLights();
-  startLitShown = -1;
-  goFxShown = false;
+  lastLitCount = 0;
   audio.silenceAudio();
   audio.prepareCarAudio(targetCars);
   let lastPct = -1;
@@ -631,7 +623,7 @@ window.addEventListener("keydown", (e) => {
   }
   const startModalOpen = document.getElementById("startModal")?.classList.contains("open");
   if (startModalOpen) {
-    if (document.querySelector(".race-picker[open], #autopilotModal.open")) return;
+    if (document.querySelector(".race-picker[open], .starting-grid[open], #autopilotModal.open")) return;
     if (e.key === "Escape" && currentStep() !== "mode") {
       e.preventDefault();
       handleMenuBack(currentStep());
@@ -758,32 +750,12 @@ function simulateRemainingToEnd(maxSimMs = 300000) {
   // 兜底：极少数卡死/出界的车保持未完赛，结算里按里程排在后段
 }
 
-/* ================= 发车灯（F1 灯灭起步） =================
-   灯组数只从 race.lights 读：
-     · 单机 / 对战 AI：tickCountdown() 每帧写入
-     · 在线对战：服务端快照的 lights 字段（同一套常量算出来的）
-   这里只负责渲染、每组灯一声提示音，以及灯灭瞬间的 GO 反馈。 */
-let startLitShown = -1;
-let goFxShown = false;
-function updateStartLights() {
-  if (race.state === "loading") return;
-  if (race.state === "countdown") {
-    goFxShown = false;
-    const lit = race.lights | 0;
-    if (lit !== startLitShown) {
-      if (lit > startLitShown) audio.beep(620 + lit * 46, 0.1);   // 每组红灯亮起 = 一声
-      startLitShown = lit;
-    }
-    showStartLights(lit);
-    return;
-  }
-  if (!goFxShown) {
-    goFxShown = true;
-    startLitShown = -1;
-    // 灯灭：先把五组灯全部熄掉并保留灯架 0.45s（"熄灭"这一下才是发车信号），再收起
-    showStartLights(0);
-    setTimeout(() => { if (goFxShown) hideStartLights(); }, 450);
-  }
+// 提示音和赛道龙门架共用同一份灯组状态。
+let lastLitCount = 0;
+function updateStartBeeps() {
+  const lit = race.state === "countdown" ? race.lights : 0;
+  if (lit > lastLitCount) audio.beep(620 + lit * 46, 0.1);
+  lastLitCount = lit;
 }
 
 function update(dt, finalStep = true, simNowMs = 0) {
@@ -800,13 +772,12 @@ function update(dt, finalStep = true, simNowMs = 0) {
 
   // ---- 在线竞速（幽灵模式）：自车本地物理，远端车幽灵插值 ----
   if (mode === "onlinerace") {
-    // 发车灯：灯数来自服务端快照（与单机同一套 F1 灯灭规则）。
-    // 必须"先跑 updateNetRace 再渲染"：状态翻转就发生在它内部的快照处理里。
+    // 先处理服务端快照，再根据本帧的灯组状态播放提示音。
     const wasCountdown = race.state === "countdown";
     const netCtrl = (isModalOpen && !onlineQuitConfirmOpen) ? NO_INPUT : input;
     const ev = updateNetRace(dt, netCtrl, simNowMs || performance.now(), fx, finalStep);
     if (!preparingGrid && race.state !== "loading") hideRaceLoading();
-    updateStartLights();
+    updateStartBeeps();
     if (wasCountdown && race.state !== "countdown") {
       audio.beep(1200, 0.35, 0.2);
     }
@@ -829,7 +800,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
 
   if (race.state === "countdown") {
     const r = tickCountdown(dt);
-    updateStartLights();   // 灯架渲染 + 每组一声 + 灯灭（tickCountdown 已把 lights 清零）
+    updateStartBeeps();
     if (r === "go") {
       // 灯灭即发车：只给声音提示，不弹 "GO!" 字样
       audio.beep(1200, 0.35, 0.2);
@@ -1005,8 +976,9 @@ function backToModeStep() {
 }
 
 // 只在发车时一次提交房间配置。浏览车库和赛道不会切换物理场景。
-function startRoomRace({ carId, trackId, laps }) {
+function startRoomRace({ carId, trackId, laps, grid }) {
   playerCarId = carId;
+  prixGrid = grid;
   setRaceLaps(laps);
   if (trackId && trackId !== currentTrackId) {
     switchTrack(trackId);
@@ -1056,29 +1028,13 @@ function startGame() {
 // ================= 控制面板顶栏与退出管理 =================
 function updateTopControls() {
   const reopenBtn = document.getElementById("reopenStartBtn");
-  const quitOnlineBtn = document.getElementById("quitOnlineBtn");
   const online = mode === "onlinerace";
-
-  if (online) {
-    if (reopenBtn) reopenBtn.classList.add("hidden");
-    if (quitOnlineBtn) {
-      quitOnlineBtn.classList.remove("hidden");
-      // 观赛没有"认输"这回事：同一个按钮直接退出观赛
-      if (isSpectating()) {
-        quitOnlineBtn.textContent = "👀 退出观赛";
-        quitOnlineBtn.title = "离开观赛画面返回房间（房间成员身份保留，可参加下一局）";
-      } else {
-        quitOnlineBtn.textContent = "🏳️ 退出比赛";
-        quitOnlineBtn.title = "退出在线比赛（多人对战将判定为认输，返回房间）";
-      }
-    }
-  } else {
-    if (reopenBtn) {
-      reopenBtn.classList.remove("hidden");
-      reopenBtn.textContent = "⏏ 退出比赛";
-      reopenBtn.title = "退出比赛并返回上一层";
-    }
-    if (quitOnlineBtn) quitOnlineBtn.classList.add("hidden");
+  if (reopenBtn) {
+    const watching = isSpectating() || mode === "spectate";
+    reopenBtn.querySelector("span").textContent = watching ? "退出观赛" : "退出比赛";
+    reopenBtn.title = isSpectating() ? "退出观赛并返回房间"
+      : online ? "退出在线比赛（多人对战将判定为认输，返回房间）"
+      : watching ? "退出观赛并返回主菜单" : "退出比赛并返回上一层";
   }
 
   // 联机专属裁剪：这些入口在在线对战里要么无效、要么有害，直接不出现
@@ -1316,7 +1272,7 @@ function quitOnlineRaceWithSurrender() {
 function updateHelpText() {
   const help = document.getElementById("helpBody");
   if (!help) return;
-  const pedals = "W/J 油门　空格/K 轻刹　S/↓/L 重刹，停稳后长按倒车";
+  const pedals = "W/J 油门　加按 Shift 轻油门　空格/K 轻刹　S/↓/L 重刹，停稳后长按倒车";
   // 自动驾驶开启时给个明确提示（键盘操作不再作用于你的车）
   const auto = isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶（可在顶栏或按 B 关闭）" : "";
   if (isSpectating()) {
@@ -1366,6 +1322,8 @@ function recoverToTrack() {
   car.reverseHold = 0;
   car.yawRate = 0;
   car.contactYaw = 0;
+  car.crash = null;
+  car.recoveringGrip = false;
   car.slipAngle = 0;
   car.slideV = 0;
   car.shake = 0;
@@ -1373,6 +1331,8 @@ function recoverToTrack() {
   car.lockShake = 0;
   car.skidI = 0;
   car.prevWheels = null;
+  car.wheelSlip = null;
+  car.throttlePress = 0;
   car.surf = 0;
   car.nearIdx = idx;
   car.trackS = near.s;
@@ -1413,13 +1373,6 @@ function initStartFlow() {
 
   // 在线模式退出/认输按钮
   document.getElementById("leaveLoadingBtn")?.addEventListener("click", openOnlineQuitConfirm);
-  const quitBtn = document.getElementById("quitOnlineBtn");
-  if (quitBtn) {
-    quitBtn.addEventListener("click", () => {
-      if (isSpectating()) stopSpectating();
-      else openOnlineQuitConfirm();
-    });
-  }
 
   // 确认弹窗关闭与取消
   document.getElementById("closeConfirmModal")?.addEventListener("click", closeConfirmModal);

@@ -371,32 +371,6 @@
 }
 
 /* ================= 在线模式退出按钮与确认弹窗 ================= */
-.danger-pill {
-  left: 50%;
-  transform: translateX(-50%);
-  top: 60px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #ff8b82;
-  font-size: 11px;
-  font-weight: 800;
-  cursor: pointer;
-  pointer-events: auto;
-  padding: 5px 12px;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 90, 80, 0.38);
-  border-top: 2px solid rgba(225, 6, 0, 0.9);
-  background: rgba(30, 10, 10, 0.85);
-  transition: all 0.15s ease;
-  z-index: 20;
-}
-.danger-pill:hover {
-  color: #fff;
-  border-color: var(--f1-red-hi);
-  background: rgba(225, 6, 0, 0.2);
-  box-shadow: 0 0 14px rgba(225, 6, 0, 0.3);
-}
 .danger-btn {
   background: #b80500 !important;
   color: #fff !important;

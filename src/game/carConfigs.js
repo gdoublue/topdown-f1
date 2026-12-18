@@ -1,6 +1,6 @@
 // 赛车真实性能与算法配置表：车型 / 涂装 / 车号 / 车手 / perf 物理参数
 // 纯数据模块，不依赖 ai.js 的任何逻辑；ai.js 会再导出本表，调用方仍可从 "../game/ai.js" 取。
-import { geminiDriver } from "./geminiDriver.js";
+import { zenithDriver } from "./zenithDriver.js";
 
 export const AI_CONFIGS = [
   {
@@ -22,7 +22,7 @@ export const AI_CONFIGS = [
       driverShort: "塞恩斯",
       driverCode: "SAI"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       maxSpeed: [100.0, 90.0, 33.6],
       latGrip: 48.2,
@@ -50,7 +50,7 @@ export const AI_CONFIGS = [
       driverShort: "佩雷兹",
       driverCode: "PER"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       maxSpeed: [101.5, 92.0, 34.0],
       latGrip: 47.6,
@@ -78,7 +78,7 @@ export const AI_CONFIGS = [
       driverShort: "斯特罗尔",
       driverCode: "STR"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       maxSpeed: [100.3, 87.5, 33.0],
       latGrip: 47.2,
@@ -106,7 +106,7 @@ export const AI_CONFIGS = [
       driverShort: "拉塞尔",
       driverCode: "RUS"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       maxSpeed: [103.2, 92.8, 33.6],
       latGrip: 46.5,
@@ -134,7 +134,7 @@ export const AI_CONFIGS = [
       driverShort: "Ai 二号",
       driverCode: "AI2"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       maxSpeed: [101.5, 91.8, 33.6],
       latGrip: 47.0,
@@ -164,7 +164,7 @@ export const AI_CONFIGS = [
       driverShort: "小米二号",
       driverCode: "XIA2"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       chassis: "roadEV",
       maxSpeed: [97.2, 87.5, 33.6],   // 350 km/h 电子限速；路肩 315；草地同其余车
@@ -198,7 +198,7 @@ export const AI_CONFIGS = [
       driverShort: "仰望二号",
       driverCode: "U9X2"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       chassis: "sportEV",
       // 实车：四电机 3000PS / 2220kW、1200V 平台、整备 2475kg；
@@ -237,7 +237,7 @@ export const AI_CONFIGS = [
       driverShort: "越野二号",
       driverCode: "TRK2"
     },
-    driver: geminiDriver,
+    driver: zenithDriver,
     perf: {
       chassis: "truck",
       maxSpeed: [63.0, 52.0, 38.0],

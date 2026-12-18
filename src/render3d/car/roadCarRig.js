@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { canRollOnWheels } from "../../car/crash.js";
 import { contactFloor } from "../track/props.js";
 
 // 轮心以车模的实际装配位置为准。左右取平均，消除导出网格的毫米级不对称。
@@ -22,8 +23,10 @@ export function rollRoadWheels(spins, car, dt) {
   const lockSlow = (car.braking && (car.skidI || 0) > 0.42)
     ? Math.max(0.18, 1 - (car.skidI - 0.42) * 1.35)
     : 1;
-  const distance = (car.speed || 0) * dt * lockSlow;
   for (const spin of spins) {
+    const p = spin.parent.position;
+    const key = p.x > 0 ? (p.z > 0 ? "fl" : "fr") : (p.z > 0 ? "rl" : "rr");
+    const distance = ((car.speed || 0) * lockSlow + (car.wheelSlip?.[key] || 0)) * dt;
     spin.rotation.z = (spin.rotation.z - distance / spin.parent.userData.radius) % (Math.PI * 2);
   }
 }
@@ -47,6 +50,10 @@ export function syncRoadSuspension(root, car, dt, tune) {
   body.rotation.x += (roll - body.rotation.x) * response;
   body.rotation.z += (pitch - body.rotation.z) * response;
 
+  if (!canRollOnWheels(car)) {
+    for (const hub of hubs) hub.position.y = hub.userData.radius;
+    return;
+  }
   root.updateMatrix();
   const m = root.matrix.elements;
   for (const hub of hubs) {

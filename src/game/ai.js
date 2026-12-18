@@ -13,7 +13,7 @@ import { N, pts, nor, hw, tan, curvS, cumDist, onTrackChange, LAP_LENGTH, isLine
 import { PHYS } from "../config.js";
 import { clamp } from "../utils.js";
 import { CAR_LENGTH, CAR_WIDTH, getCarDistance } from "../car/physics.js";
-// Super Driver Pro（原 geminiDriver）已拆分到独立模块
+import { zenithDriver, prepareZenithPlan } from "./zenithDriver.js";
 import { geminiDriver, getApexReleaseCap, resetApexCapCache } from "./geminiDriver.js";
 // 算法沙箱：driveAI 统一给 driver 传只读视图（玩家改不到游戏数值）
 import { driverCarView, driverCarsView, perfAliasOf, DRIVER_THIS } from "./driverSandbox.js";
@@ -1961,7 +1961,7 @@ export { AI_CONFIGS };
    · heavyModel：小米 SU7 / 仰望 U9X 的真车模（各 ~5MB：glTF + webp 贴图），
      无条件加载会拖慢开局，模型随之不下载；
    · pickOnly：越野卡车（TRAIL RIG），车慢又占发车位，不选它就别让它来凑数。
-   规则一致：玩家没选 → 电脑阵容里也不出现；玩家选了 → 同队 2 台（AI 的车 + 玩家车）。 */
+   仅用于生成默认阵容。大奖赛与联机房都可以在发车表中给电脑明确指定这些车。 */
 export function isHeavyModelCar(cfg) {
   return !!(cfg && cfg.heavyModel);
 }
@@ -2043,7 +2043,8 @@ export function applyCarConfig(car, cfg) {
   car.driverName = cfg.driverName;
   car.driverShort = cfg.driverShort;
   car.driverCode = cfg.driverCode;
-  car.algorithm = cfg.id;
+  car.algorithm = cfg.driverId ?? cfg.id;
+  car.driverId = cfg.driverId;
   car.driver = cfg.driver;
   // 每辆车持有自己的性能副本：调校（TUNE）只作用于本车，不污染全局 AI_CONFIGS，
   // 也不会出现"多辆同款车共享同一份 perf，改一辆全变"的问题
@@ -2055,7 +2056,8 @@ export function applyCarConfig(car, cfg) {
 
 // 发车准备期间只建内置算法需要的速度表，不执行驾驶决策或推进物理。
 export function prepareDriverPlan(car) {
-  if (car.driver === geminiDriver) getApexReleaseCap(car.perf);
+  if (car.driver === zenithDriver) prepareZenithPlan(car.perf);
+  else if (car.driver === geminiDriver) getApexReleaseCap(car.perf);
   else if (car.driver === superDriver) getSuperCornerCap(car.perf);
   else if (car.driver === driveSmoothCruiser) getCruiseCornerCap(car.perf);
 }
@@ -2067,8 +2069,7 @@ const lastDriver = new WeakMap();
 // 内置算法同样走这条路（它们只写 car._xxx），所以玩家代码与内置代码看到的世界完全一致。
 // this 用空对象：裸调用会让非严格模式函数的 this 变成全局对象（= 把 window 递过去）。
 export function driveAI(car, out, dt, otherCars) {
-  // 兜底算法统一为 geminiDriver（AI_CONFIGS 里的所有车都已使用它）
-  const driver = car.driver || (AI_CONFIGS.find(c => c.id === car.algorithm)?.driver) || geminiDriver;
+  const driver = car.driver || (AI_CONFIGS.find(c => c.id === (car.id ?? car.algorithm))?.driver) || zenithDriver;
   const previous = lastDriver.get(out);
   if (previous !== driver) {
     if (previous) {

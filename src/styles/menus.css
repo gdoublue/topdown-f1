@@ -1,9 +1,19 @@
 /* 菜单：转播会话条 / 赛道与赛车选择 / 开局流程 / 弹窗操作栏 */
 /* ================= 顶部赛道会话条 ================= */
-.track-pill {
+.race-header {
+  position: absolute;
+  top: 16px;
   left: 50%;
   transform: translateX(-50%);
-  top: 14px;
+  z-index: 21;
+  display: flex;
+  gap: 8px;
+  width: max-content;
+  white-space: nowrap;
+}
+.track-pill {
+  position: relative;
+  height: 34px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -60,6 +70,69 @@
   font-weight: 800;
   padding-left: 8px;
   border-left: 1px solid var(--line);
+}
+
+.race-actions {
+  display: flex;
+  height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: linear-gradient(#1b222eee, #0b1019f5);
+  box-shadow: 0 4px 14px #0005, inset 0 1px #ffffff0d;
+  pointer-events: auto;
+  overflow: hidden;
+}
+.race-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px;
+  border: 0;
+  background: none;
+  color: #edf2fa;
+  font: 700 12px/1 var(--font-ui);
+  letter-spacing: .035em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background .15s, color .15s;
+}
+.race-actions button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.race-actions svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.race-actions button:hover, .race-actions button:active { background: #ffffff14; }
+#reopenStartBtn svg { color: #ff7269; }
+#reopenStartBtn:is(:hover, :active) { background: #e106003d; }
+#autopilotPill:not(.hidden) + button { border-left: 1px solid #ffffff26; }
+.auto-switch {
+  width: 26px;
+  height: 14px;
+  padding: 2px;
+  border-radius: 10px;
+  background: #566275;
+  transition: background .15s;
+}
+.auto-switch::before {
+  content: "";
+  display: block;
+  width: 10px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px #0005;
+  transition: transform .15s;
+}
+#autopilotPill[aria-pressed="true"] { color: #78f1cb; background: #34d39918; }
+[aria-pressed="true"] .auto-switch { background: #15b981; }
+[aria-pressed="true"] .auto-switch::before { transform: translateX(12px); }
+@media (max-width: 1279px) {
+  .race-header { flex-direction: column; align-items: center; gap: 6px; }
 }
 
 /* ================= 全屏弹窗 ================= */
@@ -303,33 +376,6 @@
 
 
 .hidden { display: none !important; }
-
-/* 比赛中"退出比赛"胶囊（赛道会话条下方） */
-.home-pill {
-  left: 50%;
-  transform: translateX(-50%);
-  top: 60px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #dbe3ec;
-  font-size: 11px;
-  font-weight: 800;
-  cursor: pointer;
-  pointer-events: auto;
-  border: 1px solid var(--line);
-  border-top: 2px solid rgba(225, 6, 0, 0.82);
-  border-radius: 3px;
-  background: rgba(10, 14, 20, 0.82);
-  padding: 5px 12px;
-  transition: all 0.15s ease;
-  z-index: 21;
-}
-.home-pill:hover {
-  color: #fff;
-  border-color: rgba(255, 255, 255, 0.35);
-  background: rgba(255, 255, 255, 0.08);
-}
 
 /* 赛道卡片缩略图 */
 .track-mini {

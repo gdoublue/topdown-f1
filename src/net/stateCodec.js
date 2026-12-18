@@ -1,10 +1,33 @@
-// v1 高频状态帧。大端，按局固定槽位，不因中途离开/观战而重新编号。
+// v2 高频状态帧。普通位姿长度不变，失控时额外发送运动方向、翻滚角和抬升高度。
 // 18 字节头：类型/版本、比赛 UUID、行数。控制消息继续走可靠 JSON。
-export const STATE_CODEC = 1;
+export const STATE_CODEC = 2;
 export const MAX_STATE_QUEUE = 16 * 1024;
 const CAR = 0x11, BUNDLE = 0x12, SNAP = 0x13;
 const HEADER = 18, POSE = 20, INFO = 15, CLOCK = 34;
+const CRASH = 6;
 const phases = ["loading", "countdown", "racing", "finished"];
+
+export function crashPose(car) {
+  const c = car.crash;
+  return c ? [Math.atan2(c.vy, c.vx), Math.atan2(Math.sin(c.roll), Math.cos(c.roll)), c.h] : undefined;
+}
+
+export function readCrash(pose, speed) {
+  if (!Array.isArray(pose) || pose.length !== 3 || !pose.every(Number.isFinite)) return null;
+  const [heading, roll, h] = pose;
+  if (Math.abs(heading) > 3.142 || Math.abs(roll) > 3.142 || h < 0 || h > 6) return null;
+  return { vx: Math.cos(heading) * speed, vy: Math.sin(heading) * speed, roll, h };
+}
+
+function writeCrash(d, p, pose) {
+  d.setInt16(p, Math.round(pose[0] * 10000));
+  d.setInt16(p + 2, Math.round(pose[1] * 10000));
+  d.setUint16(p + 4, Math.round(pose[2] * 1000));
+}
+
+function readAngles(d, p) {
+  return [d.getInt16(p) / 10000, d.getInt16(p + 2) / 10000, d.getUint16(p + 4) / 1000];
+}
 
 function writePose(d, p, st, x, y, a, v) {
   d.setFloat64(p, st);
@@ -26,7 +49,9 @@ function writeInfo(d, p, c, pose = true) {
   d.setInt32(p + 1, c.rd);
   d.setUint32(p + 5, c.tot);
   d.setUint32(p + 9, c.best);
-  d.setUint8(p + 13, (c.b & 3) | (c.u ? 4 : 0) | (c.fin ? 8 : 0) | (pose ? 16 : 0));
+  // 高三位按 4 m/s 一档传递草地轮速差，普通状态及旧版解码器不受影响。
+  const spin = Math.min(7, Math.max(0, Math.round((c.ws || 0) / 4)));
+  d.setUint8(p + 13, (c.b & 3) | (c.u ? 4 : 0) | (c.fin ? 8 : 0) | (pose ? 16 : 0) | (spin << 5));
   d.setInt8(p + 14, Math.round(c.s * 100));
 }
 
@@ -35,6 +60,7 @@ function readInfo(d, p) {
   return {
     lap: d.getUint8(p), rd: d.getInt32(p + 1), tot: d.getUint32(p + 5), best: d.getUint32(p + 9),
     b: bits & 3, u: (bits >> 2) & 1, fin: (bits >> 3) & 1, s: d.getInt8(p + 14) / 100,
+    ...(bits >> 5 ? { ws: (bits >> 5) * 4 } : {}),
   };
 }
 
@@ -55,18 +81,21 @@ export function createStateCodec(raceId, ids) {
   function encode(msg) {
     if (msg.raceId !== raceId) throw new Error("Wrong race");
     if (msg.t === "car_state") {
-      const d = frame(CAR, 1, POSE + INFO);
+      const d = frame(CAR, 1, POSE + INFO + (msg.cr ? CRASH : 0));
       writePose(d, HEADER, msg.st, msg.x, msg.y, msg.angle, msg.speed);
       writeInfo(d, HEADER + POSE, msg);
+      if (msg.cr) writeCrash(d, HEADER + POSE + INFO, msg.cr);
       return d.buffer;
     }
     if (msg.t === "peers_bundle") {
-      const d = frame(BUNDLE, msg.c.length, msg.c.length * (1 + POSE));
+      const size = msg.c.reduce((n, row) => n + 1 + POSE + (row[6] ? CRASH : 0), 0);
+      const d = frame(BUNDLE, msg.c.length, size);
       let p = HEADER;
-      for (const [id, st, x, y, a, v] of msg.c) {
-        d.setUint8(p++, slots.get(id));
+      for (const [id, st, x, y, a, v, cr] of msg.c) {
+        d.setUint8(p++, slots.get(id) | (cr ? 128 : 0));
         writePose(d, p, st, x, y, a, v);
         p += POSE;
+        if (cr) { writeCrash(d, p, cr); p += CRASH; }
       }
       return d.buffer;
     }
@@ -74,7 +103,7 @@ export function createStateCodec(raceId, ids) {
     const full = msg.tick % 5 === 0;
     const hasPose = c => full || c.i.startsWith("ai:");
     let size = CLOCK;
-    for (const c of msg.cars) size += 1 + INFO + (hasPose(c) ? POSE : 0);
+    for (const c of msg.cars) size += 1 + INFO + (hasPose(c) ? POSE + (c.cr ? CRASH : 0) : 0);
     const d = frame(SNAP, msg.cars.length, size);
     d.setUint32(HEADER, msg.tick);
     d.setFloat64(HEADER + 4, msg.ts);
@@ -85,12 +114,13 @@ export function createStateCodec(raceId, ids) {
     d.setUint8(HEADER + 33, msg.lights);
     let p = HEADER + CLOCK;
     for (const c of msg.cars) {
-      d.setUint8(p++, slots.get(c.i));
+      d.setUint8(p++, slots.get(c.i) | (hasPose(c) && c.cr ? 128 : 0));
       writeInfo(d, p, c, hasPose(c));
       p += INFO;
       if (hasPose(c)) {
         writePose(d, p, c.st, c.x, c.y, c.a, c.v);
         p += POSE;
+        if (c.cr) { writeCrash(d, p, c.cr); p += CRASH; }
       }
     }
     return d.buffer;
@@ -103,24 +133,32 @@ export function createStateCodec(raceId, ids) {
     const type = d.getUint8(0), n = d.getUint8(17);
     for (let k = 0; k < key.length; k++) if (d.getUint8(k + 1) !== key[k]) return null;
     if (uplink) {
-      if (type !== CAR || n !== 1 || d.byteLength !== HEADER + POSE + INFO) return null;
+      const extra = d.byteLength - HEADER - POSE - INFO;
+      if (type !== CAR || n !== 1 || (extra !== 0 && extra !== CRASH)) return null;
       const { st, x, y, a, v } = readPose(d, HEADER);
       if (!Number.isFinite(st) || st <= 0) return null;
-      return { t: "car_state", raceId, st, x, y, angle: a, speed: v, ...readInfo(d, HEADER + POSE) };
+      const msg = { t: "car_state", raceId, st, x, y, angle: a, speed: v, ...readInfo(d, HEADER + POSE) };
+      if (extra) msg.cr = readAngles(d, HEADER + POSE + INFO);
+      return msg;
     }
     if (n > ids.length) return null;
     let p = HEADER;
     if (type === BUNDLE) {
-      if (d.byteLength !== HEADER + n * (1 + POSE)) return null;
       const c = [];
       for (let i = 0; i < n; i++) {
-        const id = ids[d.getUint8(p++)];
+        if (p + 1 + POSE > d.byteLength) return null;
+        const slot = d.getUint8(p++), id = ids[slot & 127];
         if (!id) return null;
         const { st, x, y, a, v } = readPose(d, p);
         c.push([id, st, x, y, a, v]);
         p += POSE;
+        if (slot & 128) {
+          if (p + CRASH > d.byteLength) return null;
+          c[i].push(readAngles(d, p));
+          p += CRASH;
+        }
       }
-      return { t: "peers_bundle", raceId, c };
+      return p === d.byteLength ? { t: "peers_bundle", raceId, c } : null;
     }
     if (type !== SNAP || d.byteLength < HEADER + CLOCK) return null;
     const msg = {
@@ -131,7 +169,7 @@ export function createStateCodec(raceId, ids) {
     p += CLOCK;
     for (let i = 0; i < n; i++) {
       if (p + 1 + INFO > d.byteLength) return null;
-      const id = ids[d.getUint8(p++)];
+      const slot = d.getUint8(p++), id = ids[slot & 127];
       if (!id) return null;
       const c = { i: id, ...readInfo(d, p) };
       const pose = d.getUint8(p + 13) & 16;
@@ -140,6 +178,11 @@ export function createStateCodec(raceId, ids) {
         if (p + POSE > d.byteLength) return null;
         Object.assign(c, readPose(d, p));
         p += POSE;
+        if (slot & 128) {
+          if (p + CRASH > d.byteLength) return null;
+          c.cr = readAngles(d, p);
+          p += CRASH;
+        }
       }
       msg.cars.push(c);
     }

@@ -1,6 +1,8 @@
-import { DEFAULT_KERB_COLORS, KERB_WIDTH, EDGE_LINE_WIDTH } from "../../track/surface.js";
-import { pitLocal, pitSection, pitOpening } from "../../track/pitLane.js";
+import { DEFAULT_KERB_COLORS, EDGE_LINE_WIDTH } from "../../track/surface.js";
+import { GRID_CAPACITY } from "../../config.js";
+import { pitLocal, pitSection } from "../../track/pitLane.js";
 import { kerbGeometry } from "./kerbs.js";
+import { vergeGeometry } from "./verge.js";
 import { astraPlan, sample as sampleLine } from "../../game/astraLine.js";
 import { plannedDecel } from "../../car/braking.js";
 // 赛道通用景物构建器：沥青/边线/路牙/起终点线/地面/树木/看台/龙门架/维修区/广告牌/桥墩/云。
@@ -90,9 +92,21 @@ export function kerbLiftAt(x, z, roadY) {
   return rise < 0.12 ? rise : 0;
 }
 
-// 仅在碰撞碎屑附近查询，落到横坡、路肩或缓冲区时继承实际落点的高度。
+function floorBelowKerb(x, z) {
+  return surfaceHeight(x, z, sampleGroundMeshY(x, z), road);
+}
+
+// 车轮和碎屑取同一落点，包含横坡、路缘、缓冲区和草肩。
 export function contactFloor(x, z) {
-  return surfaceHeight(x, z, surfaceHeight(x, z, sampleGroundMeshY(x, z), road), kerb);
+  return surfaceHeight(x, z, floorBelowKerb(x, z), kerb);
+}
+
+// 轮胎的支点使用可见表面。场景还未建好或采到立交上层时，沿用本层物理剖面。
+export function wheelSurface(x, z, profileY) {
+  let base = _nearGridY ? floorBelowKerb(x, z) - 0.05 : profileY;
+  if (bridges.length && base > profileY + 1.5) base = profileY;
+  const lift = kerbLiftAt(x, z, base);
+  return { y: base + lift, lift };
 }
 
 // 从最上层的标线开始，同一个面可能横跨多格，只需裁剪一次。
@@ -158,7 +172,7 @@ export function sampleGroundMeshY(x, z) {
 
 // 放坡场地的维修区有独立地坪。仅削去高于地坪的草地，保留赛道侧的路肩和横坡。
 // 与 sampleGroundMeshY 使用同一组顶点，避免地面采样仍返回开挖前的高度。
-export function cutPitFoundation(ground, pit) {
+function cutPitFoundation(ground, pit) {
   const patch = ground.children[0], geo = patch.geometry;
   const pos = geo.attributes.position;
   const cell = _nearSpan/_nearSeg;
@@ -175,7 +189,7 @@ export function cutPitFoundation(ground, pit) {
   geo.computeVertexNormals();
 }
 
-export function buildGround() {
+export function buildGround(tex = grassTexture()) {
   let minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
   for (const p of pts) {
     minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
@@ -194,7 +208,6 @@ export function buildGround() {
 
   const farSize = span + 6800;
   const strip = (farSize - near) / 2;   // 远景四条带，与精细网格拼成整块草地（不重叠）
-  const tex = grassTexture();           // 同一张草皮：UV 按世界尺寸 9m 一格
   const mat = new THREE.MeshLambertMaterial({ map: tex });
   const group = new THREE.Group();
   const addPatch = (w, d, x, z, segX, segY, isNear = false) => {
@@ -221,41 +234,14 @@ export function buildGround() {
   addPatch(farSize, strip, cx, cz + (near + strip) / 2, 40, 12);
   addPatch(strip, near, cx - (near + strip) / 2, cz, 12, 40);
   addPatch(strip, near, cx + (near + strip) / 2, cz, 12, 40);
-  if (currentTrack.kerbs) group.add(buildVerge(mat));
-  return group;
-}
-
-// 底层地形为防穿模向下留了 35 cm。靠赛道的一圈草肩沿横坡托住路缘，
-// 再用数米宽的斜面接回实际草地网格，避免从弯道内侧看见路面悬空。
-function buildVerge(material) {
-  const positions = [], uv = [], indices = [];
-  const shelf = currentTrack.edgeProfile ? 2 : KERB_WIDTH;
-  for (const side of [-1, 1]) {
-    const start = positions.length / 3;
-    for (let i = 0; i < N; i++) {
-      const opening = side === pitLane?.side && pitOpening(pitLane, cumDist[i]);
-      for (const [j, distance] of [0, shelf, 5.8].entries()) {
-        const off = side * (hw[i] + distance);
-        const x = pts[i].x + off * nor[i].x, z = pts[i].y + off * nor[i].y;
-        const y = j === 2 ? sampleGroundMeshY(x, z) - 0.015 : roadElev(i, off) + 0.032;
-        positions.push(x, y, z);
-        uv.push(x / 24, z / 24);
-        if (!j || opening) continue;
-        const a = start + i * 3 + j, b = start + ((i + 1) % N) * 3 + j;
-        if (side > 0) indices.push(a - 1, a, b, a - 1, b, b - 1);
-        else indices.push(a - 1, b, a, a - 1, b - 1, b);
-      }
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
+  // 先开挖地基，再让草肩的末端落到实际的地形三角面上。
+  if (pitLane) cutPitFoundation(group, pitLane);
+  const geo = vergeGeometry(sampleGroundMeshY);
   indexSurface(verge, geo);
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.receiveShadow = true;
-  return mesh;
+  const shoulder = new THREE.Mesh(geo, mat);
+  shoulder.receiveShadow = true;
+  group.add(shoulder);
+  return group;
 }
 
 // 与 AI 共用赛车线。两组 UV 独立，闭环各取整圈数，起终点没有接缝。
@@ -421,7 +407,7 @@ export function buildStartLine() {
   makeLine(0, "#f2f3f5");
   if (isLinear) makeLine(N - 1, "#ffd166");   // 直线竞速终点线（黄白格）
 
-  // 环形赛道绘制 10 个交错 FIA F1 发车格（与 physics.js 中 POLE_OFFSET_M=12, GRID_INTERVAL_M=8, lateral=±1.7 完全对齐）
+  // 环形赛道画出全部可选格位，位置与 physics.js 的交错发车点对齐。
   if (!isLinear && LAP_LENGTH > 200) {
     const gridPosArr = [];
     const gridColArr = [];
@@ -457,7 +443,7 @@ export function buildStartLine() {
       vCount += 4;
     };
 
-    for (let g = 0; g < 10; g++) {
+    for (let g = 0; g < GRID_CAPACITY; g++) {
       const sSlot = (LAP_LENGTH - (12 + g * 8) + LAP_LENGTH) % LAP_LENGTH;
       const lat = g % 2 === 0 ? 1.7 : -1.7;
       const bw = 1.18, frontX = 2.95, sideLen = 2.6, lineW = 0.14;
@@ -582,8 +568,10 @@ export function buildGrandstands() {
    修复在上海赛道（起点路面 +2.38m）等带高程赛道中龙门架下沉 2.38m 的问题。 */
 export function buildGantry() {
   const group = new THREE.Group();
-  const p = pts[0], n0 = nor[0];
-  const wSpan = hw[0] + 2.4;
+  // 直线冲刺赛道发车格在起点线前方（s=12m），龙门架要架在车头前方才看得到发车灯。
+  const i0 = isLinear ? indexAtDistance(20) : 0;
+  const p = pts[i0], n0 = nor[i0];
+  const wSpan = hw[i0] + 2.4;
   const dark = new THREE.MeshStandardMaterial({ color: 0x252830, metalness: 0.55, roughness: 0.45 });
   const beam = new THREE.Mesh(new THREE.BoxGeometry(wSpan * 2 + 0.8, 0.9, 0.7), dark);
   beam.position.y = 7.1;
@@ -630,7 +618,7 @@ export function buildGantry() {
     h.position.set((k - 2) * 0.95, 6.55, -0.05);
     group.add(h);
   }
-  group.position.set(p.x, roadElev(0, 0), p.y);
+  group.position.set(p.x, roadElev(i0, 0), p.y);
   group.rotation.y = Math.atan2(-n0.y, n0.x);   // 局部 +x 对准赛道横向
   return group;
 }

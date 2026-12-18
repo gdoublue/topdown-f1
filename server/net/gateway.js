@@ -3,9 +3,10 @@
 //   C→S  { t: "hello", fingerprint, nickname }
 //   C→S  { t: "room_create" | "room_join", roomId } | { t: "room_leave" }
 //   C→S  { t: "room_set", carId?, ready?, sameCar? }   (房主可改 sameCar/trackId)
+//   C→S  { t: "room_set", gridPos } 自己换位，或 { t: "room_set", aiSlot: { gridPos, carId, driverId } } 房主安排电脑
 //   C→S  { t: "ping" }
 //   S→C  { t: "welcome", ... } | { t: "room_update", ... } | { t: "error", code, msg }
-import { createStateCodec, STATE_CODEC, MAX_STATE_QUEUE } from "../../src/net/stateCodec.js";
+import { createStateCodec, STATE_CODEC, MAX_STATE_QUEUE, crashPose } from "../../src/net/stateCodec.js";
 import { createBundleEncoder } from "./peerBundle.js";
 import { WebSocketServer } from "ws";
 import crypto from "node:crypto";
@@ -129,11 +130,17 @@ function raceStartPayload(room, spectate = false) {
   for (const g of sim.ghosts.values()) {
     if (g.gone) continue;
     const cfg = AI_CONFIGS.find(c => c.id === g.carId) || AI_CONFIGS[0];
-    rows.push({ id: g.sid, nickname: g.nickname, shortName: cfg.shortName, color: cfg.color, number: cfg.number });
+    rows.push({ id: g.sid, gridPos: g.car.gridPos, carId: g.carId, nickname: g.nickname, shortName: cfg.shortName, color: cfg.color, number: g.number });
   }
   for (const e of sim.aiEntries) {
     rows.push({
-      id: "ai:" + e.car.algorithm,
+      id: e.id,
+      gridPos: e.car.gridPos,
+      carId: e.car.id,
+      driverId: e.car.driverId,
+      driverShort: e.car.driverShort,
+      driverCode: e.car.driverCode,
+      seat: e.car.seat,
       nickname: e.car.nickname,
       shortName: e.car.shortName,
       color: e.car.color,
@@ -212,13 +219,15 @@ function startRaceCore(room, lapsOpt) {
       sid: m.session.id,
       nickname: m.session.player?.nickname || "Pilot",
       carId: m.carId,
+      gridPos: m.gridPos,
     }));
     room.sim = new RaceSim(room, humans);
     const sim = room.sim;
-    sim.wireIds = [...sim.ghosts.keys(), ...sim.aiEntries.map(e => "ai:" + e.car.algorithm)];
+    sim.wireIds = [...sim.ghosts.keys(), ...sim.aiEntries.map(e => e.id)];
     sim.codec = createStateCodec(sim.raceId, sim.wireIds);
     room._peersDirty = false;
     room.state = "loading";
+    room.editingGrid = false;
     room.loadProgress.clear();
     for (const h of humans) room.loadProgress.set(h.sid, 0);
     room.autoStartAt = 0;          // 已经开了：自动开赛倒计时作废
@@ -370,6 +379,7 @@ function flushPeerBundle(room, now) {
       Math.round(c.y * 100) / 100,
       Math.round(c.angle * 10000) / 10000,
       Math.round(c.speed * 10) / 10,
+      ...(c.crash ? [crashPose(c)] : []),
     ]);
   }
   if (!rows.length) return;
@@ -731,7 +741,7 @@ function route(session, msg) {
       if (!room.allowAutopilot && !session.manualRules) {
         return send(ws, { t: "error", code: "client_update", msg: "该房间仅限手动驾驶，请刷新客户端" });
       }
-      room.setSpectating(session.id, false);
+      if (!room.setSpectating(session.id, false)) return send(ws, { t: "error", code: "room_full" });
       broadcastRoom(room, "room_update", { room: room.view() });
       announceWatch(room, session, false);
       broadcastLobby();
@@ -805,6 +815,15 @@ function route(session, msg) {
       const room = findRoomOf(session.id);
       if (!room) return send(ws, { t: "error", code: "not_in_room" });
       const isHost = session.id === room.hostId;
+      if (msg.gridPos !== undefined || msg.aiSlot !== undefined || msg.editingGrid !== undefined) {
+        const code = room.editGrid(session.id, msg);
+        if (code) return send(ws, { t: "error", code });
+        broadcastRoom(room, "room_update", { room: room.view() });
+        break;
+      }
+      if (room.isRacing() && (msg.fillAI !== undefined || msg.sameCar !== undefined || msg.carId !== undefined)) {
+        return send(ws, { t: "error", code: "already_racing" });
+      }
       let nextTrack = null;
       if (isHost && msg.trackId !== undefined) {
         nextTrack = normalizeTrackId(msg.trackId);

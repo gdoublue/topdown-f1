@@ -26,6 +26,7 @@
   #speedBig { font-size: 54px; font-weight: 800; color: #ffd166; line-height: 1;
               font-variant-numeric: tabular-nums; text-shadow: 0 0 18px rgba(255,200,80,.35); }
   #speedBox small { color: #8aa2ba; letter-spacing: .14em; }
+  #tread { color: #ffac60; font-size: 14px; margin-top: 8px; }
   #accelBox { color: #9fd0ff; font-size: 22px; font-weight: 700; margin-top: 8px; }
   #marks { font-size: 11px; letter-spacing: .1em; margin-top: 6px; color: #ff8a8a; }
   #marks.off { color: #6d8299; }
@@ -53,6 +54,7 @@
   <div class="panel" id="speedBox">
     <div id="speedBig">0.0</div>
     <small>KM/H</small>
+    <div id="tread" hidden></div>
     <div id="accelBox">0.00 g</div>
     <div id="marks" class="off">轮胎印：无</div>
   </div>
@@ -67,7 +69,8 @@
     </table>
   </div>
   <div class="panel" id="btns">
-    <button id="bJ">J · 油门（按住）</button>
+    <button id="bJ">J · 全油门</button>
+    <button id="bLight">Shift + J · 轻油门</button>
     <button id="bK">K · 轻刹车</button>
     <button id="bL">L · 重刹车</button>
     <button id="bSurf">路面：沥青</button>
@@ -75,8 +78,8 @@
   </div>
 </div>
 <div id="tip">
-  按住 J（或点住按钮）起步，观察 0-100 km/h 计时与速度-时间曲线；|加速度| 超过 1g 会在路面留下轮胎印（红字提示）。
-  键盘：J 油门 · K 轻刹 · L 重刹 · R 重置。
+  切换到草地，按住 Shift + J 轻踩油门，按 R 重置后再用 J 全油门起步。橙线高出绿线越多，后轮空转越快。<br>
+  J 油门 · Shift + J 轻油门 · K 轻刹 · L 重刹 · R 重置
 </div>
 <script type="module" src="./src/test/speedtest.js"></script>
 </body>

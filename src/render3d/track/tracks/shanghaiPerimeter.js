@@ -56,7 +56,7 @@ function apronMap(hash01) {
 }
 
 export function buildPerimeter(ctx, sponsor) {
-  const { group, pts, nor, N, roadElev, cumDist, hw, groundAt } = ctx;
+  const { group, pts, nor, N, roadElev, cumDist, hw } = ctx;
   const concrete = new T.MeshStandardMaterial({ map: concreteMap(ctx.hash01), side: T.DoubleSide });
   const steel = new T.MeshStandardMaterial({ color: 0x777f80, roughness: 0.63, metalness: 0.34 });
   const posts = [];
@@ -87,7 +87,7 @@ export function buildPerimeter(ctx, sponsor) {
   for (const side of [-1, 1]) {
     // 由里程拟合围墙退距。起点左右分别衔接看台和维修墙，紧弯内侧收窄以避免折返。
     const edge = barrierLine(side).map(({ x, y: z, main, bend, width, open }, i) => {
-      const y = T.MathUtils.lerp(groundAt(x, z), roadElev(i, 0), main);
+      const y = T.MathUtils.lerp(sampleGroundMeshY(x, z), roadElev(i, 0), main);
       return { x, y, z, main, bend, width, open };
     });
     const layers = new Map();
@@ -136,8 +136,7 @@ export function buildPerimeter(ctx, sponsor) {
         const beyond = k === 0 ? 0 : base + frac * (width - base);
         const offset = side * (hw[i] + beyond);
         const x = pts[i].x + nor[i].x * offset, z = pts[i].y + nor[i].y * offset;
-        const y = T.MathUtils.lerp(roadElev(i, offset) + 0.045, sampleGroundMeshY(x, z) + 0.013,
-          T.MathUtils.smoothstep(frac, 0, 1) * (1 - a.main));
+        const y = k < 2 ? roadElev(i, offset) + 0.045 : sampleGroundMeshY(x, z) + 0.007;
         apron.pos.push(x, y, z);
         apron.uv.push(x / 6, z / 6);
         const col = apronColors[0].clone().lerp(apronColors[k >> 1], a.bend);

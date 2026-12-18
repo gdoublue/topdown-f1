@@ -28,7 +28,8 @@ export function sampleRemote(buf, tMs, maxExtrapMs = 250) {
   const last = buf[n - 1];
 
   if (n === 1 || tMs <= first.t) {
-    return { x: first.x, y: first.y, a: first.a, v: first.v, extrapolated: false };
+    return { x: first.x, y: first.y, a: first.a, v: first.v, extrapolated: false,
+      ...(first.crash && { crash: first.crash }) };
   }
   if (tMs >= last.t) {
     const dtSec = Math.min(maxExtrapMs / 1000, (tMs - last.t) / 1000);
@@ -44,8 +45,9 @@ export function sampleRemote(buf, tMs, maxExtrapMs = 250) {
       omega = Math.max(-3, Math.min(3, dA / dtp));
     }
     return {
-      x: last.x + Math.cos(last.a) * last.v * dtSec,
-      y: last.y + Math.sin(last.a) * last.v * dtSec,
+      x: last.x + (last.crash?.vx ?? Math.cos(last.a) * last.v) * dtSec,
+      y: last.y + (last.crash?.vy ?? Math.sin(last.a) * last.v) * dtSec,
+      ...(last.crash && { crash: last.crash }),
       a: last.a + omega * dtSec,
       v: last.v,
       extrapolated: true,
@@ -66,10 +68,10 @@ export function sampleRemote(buf, tMs, maxExtrapMs = 250) {
   const spanSec = span / 1000;
   let m0x, m0y, m1x, m1y;
   if (Math.abs(s0.v) > 0.5 && Math.abs(s1.v) > 0.5) {
-    m0x = Math.cos(s0.a) * s0.v * spanSec;
-    m0y = Math.sin(s0.a) * s0.v * spanSec;
-    m1x = Math.cos(s1.a) * s1.v * spanSec;
-    m1y = Math.sin(s1.a) * s1.v * spanSec;
+    m0x = (s0.crash?.vx ?? Math.cos(s0.a) * s0.v) * spanSec;
+    m0y = (s0.crash?.vy ?? Math.sin(s0.a) * s0.v) * spanSec;
+    m1x = (s1.crash?.vx ?? Math.cos(s1.a) * s1.v) * spanSec;
+    m1y = (s1.crash?.vy ?? Math.sin(s1.a) * s1.v) * spanSec;
     // 与弦长对齐限幅：个别样本速率异常时不许把曲线拉飞（正常加速远到不了 2.2 倍弦长）
     const chordX = s1.x - s0.x, chordY = s1.y - s0.y;
     const cl = Math.hypot(chordX, chordY);
@@ -101,7 +103,18 @@ export function sampleRemote(buf, tMs, maxExtrapMs = 250) {
   while (dA > Math.PI) dA -= Math.PI * 2;
   while (dA < -Math.PI) dA += Math.PI * 2;
 
+  let crash = s0.crash;
+  if (crash && s1.crash) {
+    const next = s1.crash, dr = next.roll - crash.roll;
+    crash = {
+      roll: crash.roll + Math.atan2(Math.sin(dr), Math.cos(dr)) * u,
+      h: crash.h + (next.h - crash.h) * u,
+      vx: crash.vx + (next.vx - crash.vx) * u,
+      vy: crash.vy + (next.vy - crash.vy) * u,
+    };
+  }
   return {
+    ...(crash && { crash }),
     x: h00 * s0.x + h10 * m0x + h01 * s1.x + h11 * m1x,
     y: h00 * s0.y + h10 * m0y + h01 * s1.y + h11 * m1y,
     a: s0.a + dA * u,
@@ -129,8 +142,9 @@ export function predictContact(buf, nowMs) {
   const speed = Math.sign(last.v) * Math.max(0, Math.abs(last.v) + Math.sign(last.v) * accel * dt);
   const travel = (last.v + speed) * 0.5 * dt;
   return {
-    x: last.x + Math.cos(last.a + turn * 0.5) * travel,
-    y: last.y + Math.sin(last.a + turn * 0.5) * travel,
+    x: last.x + (last.crash ? last.crash.vx * dt : Math.cos(last.a + turn * 0.5) * travel),
+    y: last.y + (last.crash ? last.crash.vy * dt : Math.sin(last.a + turn * 0.5) * travel),
+    ...(last.crash && { crash: last.crash }),
     angle: last.a + turn,
     speed,
   };
