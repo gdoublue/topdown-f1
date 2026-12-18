@@ -1,5 +1,6 @@
 import { clamp } from "../utils.js";
 import { chassisFor, FORMULA, TRUCK, SPORT_EV } from "./handling.js";
+import { resetAxleGrip } from "./axleGrip.js";
 
 // 翻滚围绕车体中线，h 是中线相对正常行驶时抬高的米数。
 export function rollPivot(car) {
@@ -20,16 +21,27 @@ export function planarVelocity(car) {
   };
 }
 
-// 重撞才脱离单轨模型。惯性速度留在世界坐标，车头旋转不会把动量一起扭过去。
+// 重撞和失稳后的打转共用惯性滑行。只接管已有速度与横摆，不额外施加冲量。
+export function beginSpin(car) {
+  car.crash = {
+    ...planarVelocity(car), spin: (car.yawRate || 0) + (car.contactYaw || 0),
+    roll: 0, omega: 0, h: 0, vh: 0, age: 0,
+  };
+  resetAxleGrip(car);
+  car.yawRate = car.contactYaw = car.slideV = car.slipAngle = 0;
+  car.brakeLock = car.lockShake = car.accel = car.gLat = car.gLon = car.gTotal = 0;
+  car.steer = car.steerCmd = car.wheelAngle = car.throttlePress = car.brakePress = 0;
+  car.wheelSlip = null;
+  car.braking = false;
+}
+
 export function crashImpulse(car, hit, j) {
   if (!car.crash && Math.abs(j) < 15) return false;
   const { nx, ny } = hit;
   const arm = (hit.x - car.x) * ny - (hit.y - car.y) * nx;
   const side = Math.cos(car.angle) * ny - Math.sin(car.angle) * nx;
-  const c = car.crash ??= {
-    ...planarVelocity(car), spin: (car.yawRate || 0) + (car.contactYaw || 0),
-    roll: 0, omega: 0, h: 0, vh: 0, age: 0,
-  };
+  if (!car.crash) beginSpin(car);
+  const c = car.crash;
   // 接触点的旋转分量不能反复把质心推离墙面。保留沿墙速度，只消耗有限切向摩擦。
   const normal = c.vx * nx + c.vy * ny;
   const tangent = c.vy * nx - c.vx * ny;
@@ -52,11 +64,6 @@ export function crashImpulse(car, hit, j) {
   }
   car.speed = Math.hypot(c.vx, c.vy);
   if (car.speed < 1e-6) car.speed = 0;
-  car.yawRate = car.contactYaw = car.slideV = car.slipAngle = 0;
-  car.brakeLock = car.lockShake = car.accel = car.gLat = car.gLon = car.gTotal = 0;
-  car.steer = car.steerCmd = car.wheelAngle = car.throttlePress = car.brakePress = 0;
-  car.wheelSlip = null;
-  car.braking = false;
   if (!canRollOnWheels(car)) {
     car.prevWheels = car.wheelPos = car.wSkid = null;
     car.skidI = 0;

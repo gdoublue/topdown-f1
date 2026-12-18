@@ -8,7 +8,7 @@ import * as track from "../src/track/geometry.js";
 import { prepareGroundSampler, sampleGroundMeshY } from "../src/render3d/track/props.js";
 import {
   CAMERA_MODES, init3DCamera, update3DCamera, setCameraModeById, cycleCameraMode,
-  getCamera3DId, getFirstPersonBlend, setLookRight, setLookLeft, resetLookDirection,
+  getCamera3DId, getFirstPersonBlend, getAudioView3D, setLookRight, setLookLeft, resetLookDirection,
 } from "../src/render3d/camera3d.js";
 import { aimMirror, mirrorMounts, createRearMirrors } from "../src/render3d/mirrors.js";
 import { F1_EYE, HALO_FRONT, HALO_REAR, haloSections } from "../src/render3d/car/formulaCockpit.js";
@@ -58,6 +58,25 @@ test("300 km/h 追尾切近景无首帧前窜，切远景后不重新积累世�
 });
 
 const exterior = CAMERA_MODES.filter(m => m.id !== "first");
+
+test("跟车声场在进出座舱时连续过渡，Q/E 侧看时跟随镜头向左或向右旋转", () => {
+  const { frame } = drive("chase");
+  assert.equal(getAudioView3D().cabin, 0);
+  setCameraModeById("first");
+  for (let i = 0; i < 15; i++) frame();
+  assert.ok(getAudioView3D().cabin > .1 && getAudioView3D().cabin < .95);
+  setLookLeft(true);
+  for (let i = 0; i < 75; i++) frame();
+  assert.ok(getAudioView3D().cabin > .99 && getAudioView3D().angle < -.4);
+  setLookLeft(false);
+  setLookRight(true);
+  for (let i = 0; i < 60; i++) frame();
+  assert.ok(getAudioView3D().angle > .4);
+  resetLookDirection(true);
+  setCameraModeById("chase");
+  for (let i = 0; i < 80; i++) frame();
+  assert.ok(getAudioView3D().cabin < .01 && Math.abs(getAudioView3D().angle) < .01);
+});
 
 test("四个车外机位双向切换全程保持赛车在画面内，弯道跨过 ±π 也不翻转", () => {
   for (const a of exterior) {

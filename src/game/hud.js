@@ -3,6 +3,7 @@ function escapeHtml(s) {
 }
 import { M, effectiveLaps } from "../config.js";
 import { brakeDecel } from "../car/braking.js";
+import { trainingCue } from "./training.js";
 import { N, currentTrack, pitLane } from "../track/geometry.js";
 import { PIT_KMH, bayAt, pitDistance } from "../track/pitLane.js";
 import { race, simClock } from "./race.js";
@@ -178,8 +179,18 @@ export function updateSpeedHUD(car) {
     if (loss > 0) warning = `尾流 · 制动 −${loss}%`;
   }
   label?.classList.toggle("brake-warning", !!warning);
-  const normal = isAI ? (reduction && !braking ? `尾流减阻 ${reduction}%` : "") : "SPEED";
-  setText(label, warning || normal);
+  if (car.training && !car.finished && !warning && !car.pit) {
+    const { plan, limit, ahead, state } = trainingCue(car);
+    if (label.dataset.cue !== state) label.dataset.cue = state;
+    const action = state === "brake" ? "刹车" : state === "lift" ? "收油" : "跟线";
+    const target = state === "lift" ? ahead : limit;
+    setText(label, target >= plan.top - .01 && state === "follow"
+      ? "跟线 · 加速" : `${action} · 建议 ≤ ${Math.round(target * 3.6)}`);
+  } else {
+    if (label?.dataset.cue) delete label.dataset.cue;
+    const normal = isAI ? (reduction && !braking ? `尾流减阻 ${reduction}%` : "") : "SPEED";
+    setText(label, warning || normal);
+  }
 }
 
 // 单人模式 HUD
@@ -187,7 +198,8 @@ export function updateHUD(car) {
   if (!car) return;
   updateSpeedHUD(car);
   const maxLaps = effectiveLaps(currentTrack?.laps);
-  setText(el.lap, Math.min(car.lap || race.lap, maxLaps) + "/" + maxLaps);
+  setText(el.lap, car.training ? (currentTrack.linear ? "单程" : car.lap + " / ∞")
+    : Math.min(car.lap || race.lap, maxLaps) + "/" + maxLaps);
   let t = 0;
   // 与圈速同源：用模拟时钟，倍速下也显示真实比赛用时
   if (race.state === "racing") t = Math.max(0, simClock - (car.raceStart || race.raceStart || 0));
@@ -212,7 +224,8 @@ function gapText(ahead, car, rank) {
   if (car.retired) return "OUT";
   if (rank === 0) return car.finished ? "WINNER" : "LEADER";
   if (car.finished && ahead.finished) {
-    return `+${fmt(Math.max(0, (car.total || 0) - (ahead.total || 0)))}`;
+    if (!car.total || !ahead.total) return "—";
+    return `+${fmt(Math.max(0, car.total - ahead.total))}`;
   }
   if (car.finished || ahead.finished) return "—";
   const dist = (ahead.raceDist ?? 0) - (car.raceDist ?? 0);
@@ -224,16 +237,19 @@ function gapText(ahead, car, rank) {
 }
 
 // 稳定 DOM：只在数量不匹配或结构过期时初始化，避免每帧 innerHTML 导致点击事件断触
-function ensureStandingRows(count) {
-  if (!el.standingsList) return [];
-  let rows = Array.from(el.standingsList.children);
+function ensureStandingRows(list, count, interactive) {
+  let rows = Array.from(list.children);
   const needsRebuild = rows.length !== count || rows.some(r => !r.querySelector(".standing-main"));
   if (needsRebuild) {
-    el.standingsList.innerHTML = "";
+    list.replaceChildren();
     rows = [];
     for (let i = 0; i < count; i++) {
       const row = document.createElement("div");
       row.className = "standing-row";
+      if (interactive) {
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+      }
       row.innerHTML = `
         <span class="standing-rank">P1</span>
         <span class="standing-color-bar"></span>
@@ -253,30 +269,34 @@ function ensureStandingRows(count) {
           </div>
         </div>
       `;
-      el.standingsList.appendChild(row);
+      list.appendChild(row);
       rows.push(row);
     }
   }
   return rows;
 }
 
+// 比赛和回放共用排名规则。旧回放缺少完赛用时，改用首次冲线的帧号判定先后。
+export function rankCars(cars) {
+  return cars.map((car, originalIdx) => ({ car, originalIdx })).sort((a, b) => {
+    const x = a.car, y = b.car;
+    if (!!x.retired !== !!y.retired) return x.retired ? 1 : -1;
+    if (!!x.finished !== !!y.finished) return x.finished ? -1 : 1;
+    const diff = x.finished
+      ? (x.total && y.total ? x.total - y.total : x.finishFrame - y.finishFrame)
+      : (y.raceDist ?? -9999) - (x.raceDist ?? -9999);
+    return Math.abs(diff) > 0.001 ? diff : a.originalIdx - b.originalIdx;
+  });
+}
+
 // AI 模式多车计时塔与选中赛车遥测更新
-export function updateAIHUD(cars, focusIndex, onSelectCar) {
+export function updateAIHUD(cars, focusIndex, onSelectCar, fixed = false) {
   if (!isAI || !cars || cars.length === 0) return;
   if (onSelectCar) onSelectCarCallback = onSelectCar;
 
   const activeCar = cars[focusIndex] || cars[0];
 
-  // 按赛道连续里程排序（完赛按总用时，未完赛按里程）
-  const getScore = (c) => {
-    if (c.finished) return 10000000 - (c.total || 0);
-    return c.raceDist != null ? c.raceDist : -9999;
-  };
-  const sorted = [...cars].map((car, originalIdx) => ({ car, originalIdx })).sort((a, b) => {
-    const diff = getScore(b.car) - getScore(a.car);
-    if (Math.abs(diff) > 0.001) return diff;
-    return a.originalIdx - b.originalIdx;
-  });
+  const sorted = rankCars(cars);
   const focusRank = sorted.findIndex(x => x.originalIdx === focusIndex);
 
   // 1. 更新当前赛车遥测状态与 G 值
@@ -305,31 +325,34 @@ export function updateAIHUD(cars, focusIndex, onSelectCar) {
   setText(el.statusLast, fmt(activeCar.last));
 
   // 2. 更新右上角 F1 计时塔
-  if (!el.standingsList) return;
+  if (el.standingsList) renderStandings(el.standingsList, el.standingsHint, sorted, focusIndex, maxLaps, { fixed });
+}
 
+export function renderStandings(list, hint, sorted, focusIndex, maxLaps, { replay, fixed } = {}) {
   const leader = sorted[0]?.car;
-  if (leader && el.standingsHint) {
+  if (leader && hint) {
     const lapNo = Math.min(leader.lap || 1, maxLaps);
-    setText(el.standingsHint, `LAP ${lapNo}/${maxLaps}`);
+    setText(hint, `LAP ${lapNo}/${maxLaps}`);
   }
 
   // 找出全场最快圈速（紫色高亮显示）
   let overallBest = Infinity;
-  for (const c of cars) {
+  for (const { car: c } of sorted) {
     if (c.best && c.best < overallBest) overallBest = c.best;
   }
 
-  const rows = ensureStandingRows(sorted.length);
+  const rows = ensureStandingRows(list, sorted.length, !!replay);
   for (let rank = 0; rank < sorted.length; rank++) {
     const item = sorted[rank];
     const c = item.car;
     const isFocus = item.originalIdx === focusIndex;
+    const isPlayer = replay ? item.originalIdx === replay.player : !!c.isPlayer;
     const row = rows[rank];
     const r = rowRefs(row);
 
     setAttr(row, "data-idx", String(item.originalIdx));
     row.classList.toggle("active", isFocus);
-    row.classList.toggle("is-player", !!c.isPlayer);
+    row.classList.toggle("is-player", isPlayer);
     row.classList.toggle("out", !!c.retired);
     row.classList.toggle("pos-1", rank === 0);
     row.classList.toggle("pos-2", rank === 1);
@@ -352,8 +375,13 @@ export function updateAIHUD(cars, focusIndex, onSelectCar) {
     // 显示时清空行内 display，让窄屏媒体查询能把它藏掉（行内样式会盖过 CSS）
     setDisplay(r.seat, seatText ? "" : "none");
     if (seatText) setAttr(r.seat, "title", c.seat === 1 ? "一号车（车队主将）" : "二号车（同队队友）");
-    setText(r.code, c.retired ? "OUT" : (driverCode(c) || carNumberLabel(c)));
-    setDisplay(r.you, c.isPlayer ? "inline-block" : "none");
+    if (replay) {
+      setAttr(row, "aria-pressed", String(isFocus));
+      setText(r.you, replay.imported ? "主车" : "YOU");
+    }
+    if (isFocus) setText(r.cam, fixed ? "数据" : "● CAM");
+    setText(r.code, c.retired ? "OUT" : (replay ? carNumberLabel(c) : driverCode(c) || carNumberLabel(c)));
+    setDisplay(r.you, isPlayer ? "inline-block" : "none");
     setDisplay(r.cam, isFocus ? "inline-block" : "none");
     setText(r.car, model);
 

@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { controlPrintMap, driverDisplay, updateDriverDisplay } from "./driver.js";
 import { createSteeringWheelGeometry } from "./steeringWheel.js";
+import { frontUpright, createFrontSuspension, syncFrontSuspension } from "./frontSuspension.js";
 import { createGloves, createSleeve, createGloveMaterial, poseSleeves } from "./driverGloves.js";
 import { mirrorMounts, mirrorHeight, mirrorWidth } from "../mirrors.js";
 import { HALO_FRONT, HALO_REAR, HELMET, haloSections } from "./formulaCockpit.js";
@@ -106,63 +107,48 @@ function createAeroWheelCoverGeometry(R, W) {
   return new THREE.LatheGeometry(recess, 48).rotateX(Math.PI / 2);
 }
 
-// 刹车通风盘 + 卡钳 + 碳纤维刹车鼓 + 前轮眉导流翼（挂在转向节 steer 组上，随前轮转向但不随轮胎自转）
-function createUprightBrakeGeometry(R, W, isFront, zSgn = 1) {
-  const carbonParts = [];
-  const discParts = [];
-  const caliperParts = [];
-
-  // 内部碳纤维刹车鼓（Cake-tin）封闭轮腔
-  const drum = new THREE.CylinderGeometry(R * 0.52, R * 0.50, W * 0.78, 22);
-  drum.rotateX(Math.PI / 2);
-  drum.translate(0, 0, -zSgn * 0.01);
-  carbonParts.push(drum);
-
-  // 刹车通风盘（位于轮毂内侧间隙，重刹时发红光）
-  const disc = new THREE.CylinderGeometry(R * 0.46, R * 0.46, 0.032, 24);
-  disc.rotateX(Math.PI / 2);
-  disc.translate(0, 0, -zSgn * W * 0.24);
-  discParts.push(disc);
-
-  // 六活塞制动卡钳
-  const cal = new THREE.BoxGeometry(0.13, 0.22, 0.075);
-  cal.translate(isFront ? -R * 0.34 : R * 0.34, 0.03, -zSgn * W * 0.24);
-  caliperParts.push(cal);
-
-  if (isFront) {
-    // 2022–2026 F1 标志性前轮上方导流眉翼（Wheel Wake Deflector / Wheel Brow）
-    const browPts = [];
-    for (let i = 0; i <= 16; i++) {
-      const t = i / 16;
-      const ang = 0.34 + t * 1.4;
-      const point = (offset, lateral) => {
-        const rad = R + 0.021 + offset;
-        return [Math.cos(ang) * rad, Math.sin(ang) * rad, -zSgn * W * lateral];
-      };
-      browPts.push([
-        point(0, 0.54), point(0.013, 0.54),
-        point(0.018, 0.29 - t * 0.04), point(0.011, 0.29 - t * 0.04),
-      ]);
-    }
-    carbonParts.push(loftRings(browPts, true, true, true));
-    const strut = new THREE.BoxGeometry(0.068, 0.215, 0.018);
-    strut.translate(-0.022, R * 0.77, -zSgn * W * 0.51);
-    carbonParts.push(strut);
-  } else {
-    // 后轮内侧紧凑刹车导管小翼（收纳于轮毂内侧，不超出轮胎后缘）
-    for (let k = 0; k < 2; k++) {
-      const fin = new THREE.BoxGeometry(0.085, 0.010, 0.065);
-      fin.rotateZ(-0.18);
-      fin.translate(-0.04, -0.03 + k * 0.055, -zSgn * W * 0.40);
-      carbonParts.push(fin);
+function carbonGeometry(parts) {
+  // 合并后按每个三角形的主平面投影，圆角顶点不能各自切换投影方向。
+  const carbonGeo = mergeBucket(parts);
+  const { position, normal } = carbonGeo.attributes;
+  const weaveUV = new THREE.BufferAttribute(new Float32Array(position.count * 2), 2);
+  for (let i = 0; i < position.count; i += 3) {
+    const nx = Math.abs(normal.getX(i) + normal.getX(i + 1) + normal.getX(i + 2));
+    const ny = Math.abs(normal.getY(i) + normal.getY(i + 1) + normal.getY(i + 2));
+    const nz = Math.abs(normal.getZ(i) + normal.getZ(i + 1) + normal.getZ(i + 2));
+    for (let j = i; j < i + 3; j++) {
+      const u = nx > ny && nx > nz ? position.getY(j) : position.getX(j);
+      const v = nz > ny && nz >= nx ? position.getY(j) : position.getZ(j);
+      weaveUV.setXY(j, u, v);
     }
   }
+  return carbonGeo.setAttribute("uv", weaveUV);
+}
 
-  return {
-    carbon: mergeBucket(carbonParts),
-    disc: mergeBucket(discParts),
-    caliper: mergeBucket(caliperParts),
-  };
+// 转向节组件随轮子转向，不参与轮胎自转。
+function createUprightBrakeGeometry(R, W, isFront, zSgn) {
+  const disc = new THREE.CylinderGeometry(R * 0.46, R * 0.46, 0.032, 24)
+    .rotateX(Math.PI / 2).translate(0, 0, -zSgn * W * 0.24);
+  if (isFront) {
+    const { carbon, distant, details } = frontUpright(R, zSgn);
+    // 卡钳贴着制动盘外弧布置，避免方形边角穿过鼓罩和轮辋。
+    const caliper = loftRings(Array.from({ length: 9 }, (_, i) => {
+      const a = -0.52 + i * 0.16;
+      const point = (r, z) => [-r * Math.cos(a), r * Math.sin(a), -zSgn * W * 0.24 + z];
+      return [point(0.122, -0.038), point(0.181, -0.038), point(0.181, 0.038), point(0.122, 0.038)];
+    }), true, true, true);
+    return { carbon: carbonGeometry(carbon), distant: carbonGeometry(distant), details, disc, caliper };
+  }
+
+  // 后轮刹车鼓及紧凑导管小翼。
+  const caliper = new THREE.BoxGeometry(0.13, 0.22, 0.075).translate(R * 0.34, 0.03, -zSgn * W * 0.24);
+  const carbonParts = [new THREE.CylinderGeometry(R * 0.52, R * 0.50, W * 0.78, 22)
+    .rotateX(Math.PI / 2).translate(0, 0, -zSgn * 0.01)];
+  for (let k = 0; k < 2; k++) {
+    carbonParts.push(new THREE.BoxGeometry(0.085, 0.010, 0.065)
+      .rotateZ(-0.18).translate(-0.04, -0.03 + k * 0.055, -zSgn * W * 0.40));
+  }
+  return { carbon: mergeBucket(carbonParts), disc, caliper };
 }
 
 // 头盔、面罩和胶边采用同一组水平截面。下巴前伸，后脑收进头枕，避免球壳穿出面罩。
@@ -970,34 +956,23 @@ function f1PartGeometry() {
     }
   }
 
-  /* ---- 8. 翼型截面双叉臂悬挂（Aero Wishbones）+ 推拉杆 + 转向横拉杆 + 后传动半轴 ---- */
-  const buildCornerSuspension = (zSgn, front) => {
+  /* ---- 8. 后双叉臂、拉杆和传动半轴。前悬架独立随转向和车身姿态更新。 ---- */
+  for (const zSgn of [1, -1]) {
     const r = WHEEL_R;
-    const hubZ = (front ? WHEEL_FRONT_Z : WHEEL_REAR_Z) - (front ? 0.13 : 0.16);
-    const ax = front ? WHEEL_FRONT_X : WHEEL_REAR_X;
-    // 前叉臂内端嵌入鼻锥两侧，前端截面比前轴处更低、更窄。
-    const ziUp = zSgn * (front ? 0.084 : 0.145);
-    const ziLo = zSgn * (front ? 0.104 : 0.165);
-    const upY = front ? 0.365 : 0.415;
-    const loY = front ? 0.235 : 0.185;
+    const hubZ = WHEEL_REAR_Z - 0.16;
+    const ax = WHEEL_REAR_X;
+    const ziUp = zSgn * 0.145;
+    const ziLo = zSgn * 0.165;
+    const upY = 0.415;
+    const loY = 0.185;
 
     rod("susp", ax + 0.18, upY, ziUp, ax + 0.02, r + 0.085, zSgn * hubZ, 0.017, 1.85, 0.48);
     rod("susp", ax - 0.18, upY - 0.01, ziUp, ax - 0.02, r + 0.085, zSgn * hubZ, 0.017, 1.85, 0.48);
     rod("susp", ax + 0.17, loY, ziLo, ax + 0.02, r - 0.095, zSgn * hubZ, 0.018, 1.85, 0.48);
     rod("susp", ax - 0.19, loY, ziLo, ax - 0.02, r - 0.095, zSgn * hubZ, 0.018, 1.85, 0.48);
-
-    if (front) {
-      rod("susp", ax + 0.08, upY + 0.035, ziUp * 0.92, ax, r - 0.065, zSgn * (hubZ - 0.02), 0.013);
-      rod("metal", ax + 0.09, loY + 0.08, ziLo, ax + 0.06, r - 0.02, zSgn * hubZ, 0.011);
-    } else {
-      rod("susp", ax - 0.12, loY + 0.02, ziLo * 0.90, ax, r + 0.07, zSgn * (hubZ - 0.02), 0.013);
-      rod("metal", ax - 0.03, r - 0.01, zSgn * 0.13, ax, r, zSgn * hubZ, 0.022);
-    }
-  };
-  buildCornerSuspension(1, true);
-  buildCornerSuspension(-1, true);
-  buildCornerSuspension(1, false);
-  buildCornerSuspension(-1, false);
+    rod("susp", ax - 0.12, loY + 0.02, ziLo * 0.90, ax, r + 0.07, zSgn * (hubZ - 0.02), 0.013);
+    rod("metal", ax - 0.03, r - 0.01, zSgn * 0.13, ax, r, zSgn * hubZ, 0.022);
+  }
 
   /* ---- 9. 鼻锥曲面车号贴片（精确贴合 3D 放样鼻锥上表面） ---- */
   const numberGeo = (() => {
@@ -1027,26 +1002,11 @@ function f1PartGeometry() {
     }
   }
 
-  // 合并后按每个三角形的主平面投影，圆角顶点不能各自切换投影方向。
-  const carbonGeo = mergeBucket(B.carbon);
-  const { position, normal } = carbonGeo.attributes;
-  const weaveUV = new THREE.BufferAttribute(new Float32Array(position.count * 2), 2);
-  for (let i = 0; i < position.count; i += 3) {
-    const nx = Math.abs(normal.getX(i) + normal.getX(i + 1) + normal.getX(i + 2));
-    const ny = Math.abs(normal.getY(i) + normal.getY(i + 1) + normal.getY(i + 2));
-    const nz = Math.abs(normal.getZ(i) + normal.getZ(i + 1) + normal.getZ(i + 2));
-    for (let j = i; j < i + 3; j++) {
-      const u = nx > ny && nx > nz ? position.getY(j) : position.getX(j);
-      const v = nz > ny && nz >= nx ? position.getY(j) : position.getZ(j);
-      weaveUV.setXY(j, u, v);
-    }
-  }
-  carbonGeo.setAttribute("uv", weaveUV);
   f1GeoCache = {
     livery: shadeBody(mergeBucket(B.livery)),
     dark: mergeBucket(B.dark),
     accent: mergeBucket(B.accent),
-    carbon: carbonGeo,
+    carbon: carbonGeometry(B.carbon),
     susp: mergeBucket(B.susp),
     metal: mergeBucket(B.metal),
     glass: mergeBucket(B.glass),
@@ -1473,11 +1433,12 @@ export function create(car) {
   tireMat.onBeforeCompile = wallMat.onBeforeCompile = tireContactShading;
   const coverMat = new THREE.MeshStandardMaterial({ color: 0x222328, metalness: 0.65, roughness: 0.37 });
   const nutMat = new THREE.MeshStandardMaterial({ color: 0x928675, metalness: 0.85, roughness: 0.28 });
+  const uprightTrim = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.46, roughness: 0.38 });
 
   const allMats = [
     livery, liveryDark, accentMat, carbon, suspMat, metalMat, flapMat,
     brakeMat, brakeCoreMat, discMat, helmetMat, visorMat, steerScreenMat, numMat,
-    tireMat, wallMat, coverMat, nutMat, aoMat, glassMat, gloveMat, controlMat,
+    tireMat, wallMat, coverMat, nutMat, uprightTrim, aoMat, glassMat, gloveMat, controlMat,
   ];
   if (finMat !== numMat) allMats.push(finMat);
 
@@ -1499,6 +1460,13 @@ export function create(car) {
     const uDisc = new THREE.Mesh(uprightGeo.disc, discMat);
     const uCal = new THREE.Mesh(uprightGeo.caliper, accentMat);
     upright.add(uCarbon, uDisc, uCal);
+    if (front) {
+      const trim = new THREE.Mesh(uprightGeo.details, uprightTrim);
+      uCarbon.receiveShadow = trim.receiveShadow = true;
+      upright.add(trim);
+      fineParts.push(trim);
+      wheelDetails.push({ mesh: uCarbon, near: uprightGeo.carbon, far: uprightGeo.distant });
+    }
     steer.add(upright);
 
     // 旋转车轮组件
@@ -1538,8 +1506,10 @@ export function create(car) {
   mkWheel(WHEEL_REAR_X, WHEEL_REAR_Z, false);
   mkWheel(WHEEL_REAR_X, -WHEEL_REAR_Z, false);
 
+  const frontSuspension = createFrontSuspension(chassis, wheels, carbon);
+  root.add(frontSuspension);
   root.userData = {
-    wheels,
+    wheels, frontSuspension,
     fineParts, wheelDetails, distant: false,
     wheelR: WHEEL_R,
     brakeMat,
@@ -1629,6 +1599,7 @@ export function sync(root, car, ctx) {
     // 大直道极速（如上海 1.17km 大直道 300+km/h）文丘里底板吸地压缩（最高下沉 6.5mm）
     const aeroSquat = Math.min(0.0065, (spd / 90) * (spd / 90) * 0.0065);
     u.chassis.position.y = -aeroSquat - Math.abs(u.f1Roll) * 0.06;
+    syncFrontSuspension(u.frontSuspension, u.chassis, u.wheels);
 
     const steerKick = kerbKick * 0.045;
     u.steerWheelGroup.rotation.x = THREE.MathUtils.clamp(u.steerVis * 9, -1.35, 1.35) + steerKick;
@@ -1642,6 +1613,7 @@ export function sync(root, car, ctx) {
 
 /* 释放一辆车的独立材质（共享几何、贴图与模板不释放） */
 export function dispose(root) {
+  root.userData.frontSuspension.dispose();
   (root.userData.allMats || []).forEach(m => m && m.dispose());
   root.userData.flameMat.dispose();
   disposeBrakeGlow(root.userData.brakeGlowObj);

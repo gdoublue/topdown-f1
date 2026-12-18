@@ -4,6 +4,7 @@ import { TOTAL_LAPS, effectiveLaps, setRaceLaps, RACE_LAPS } from "./config.js";
 import { TRACKS, getTrack } from "./track/tracks.js";
 import { pts, tan, N, switchTrack, currentTrack, currentTrackId } from "./track/geometry.js";
 import { createCar, stepCar, resolveCarCollisions, finishedCarInput, nearestIndex, updateRoadProfile } from "./car/physics.js";
+import { resetAxleGrip } from "./car/axleGrip.js";
 import { updateSlipstreams } from "./car/slipstream.js";
 import { getRandomPartLivery } from "./car/render.js";
 import { resetCamera, updateCamera, setZoomScale, cam } from "./game/camera.js";
@@ -41,13 +42,16 @@ import { buildShareLink, readShareInvite, decodeShareToken } from "./net/share.j
 import { getFingerprint } from "./net/fingerprint.js";
 import { startNetRace, stopNetRace, updateNetRace, bindNetRaceHandlers, netrace, forfeitNetRace, setNetAutopilot } from "./net/netrace.js";
 import { driverLabel, driverCode, carModelLabel, carNumberLabel } from "./ui/labels.js";
+import { createRecorder } from "./replay/recorder.js";
+import { initReplayUI } from "./replay/ui.js";
+import { bindStationPicker } from "./replay/stationMap.js";
 import {
   onQualityChange, setQualityMode, getQualityMode,
   computeBackingSize, noteViewport, sampleFrameQuality, getQualityStats, getQualityInfo
 } from "./game/renderQuality.js";
 import {
-  cycleCameraMode as cycleCamera3D, getCamera3DLabel, getCamera3DId,
-  setCameraModeById as setCameraMode3D, CAMERA_MODES,
+  currentCameraMode, setCameraModeById as setCameraMode3D,
+  CAMERA_MODES, SPECTATOR_CAMERAS, TRACKSIDE_MODE,
 } from "./render3d/cameraModes.js";
 
 function escapeHtml(s) {
@@ -103,11 +107,22 @@ let fpsWindowStart = 0;
 // 大厅只依赖机位列表，进入比赛才为选中的赛道建立 WebGL 场景。
 let graphics = null;
 const loadGraphics = () => import("./render3d/renderer.js");
+let recorder = null, replays;
+
+function ensureGraphics(backend) {
+  if (!graphics) {
+    backend.init3D(canvas);
+    graphics = backend;
+    graphics.applyQuality3D(getQualityMode());
+    resize();
+  }
+  return graphics;
+}
 let qualityInfoEl = null;
 
 initMinimap();
 
-// 玩法模式：null(未选择) | "solo"(单人计时) | "vs"(与 AI 同场竞速) | "spectate"(全 AI 观战)
+// 玩法模式：null(未选择) | "solo"(单人计时) | "training"(教学) | "vs"(与 AI 同场竞速) | "spectate"(全 AI 观战)
 let mode = SPECTATE ? "spectate" : null;
 let playerCarId = null;   // 玩家选择的赛车 id（solo / vs）
 let prixGrid = null;
@@ -134,7 +149,13 @@ let onlinePractice = false; // 在线单人练习：成绩自动上传服务器�
 // 只渲染插值出来的实时画面，可以任意切换观看的赛车，不参与排名/碰撞。
 let netSpectating = false;
 function isSpectating() { return mode === "onlinerace" && netSpectating; }
-function manualRace() { return mode === "onlinerace" && !netrace.allowAutopilot; }
+function canUseTrackside() {
+  return started && !resultsShown && (mode === "spectate" || isSpectating());
+}
+const liveStations = bindStationPicker(document.getElementById("liveStationPanel"), canvas,
+  (el, type, fn) => el.addEventListener(type, fn));
+function singlePlayer() { return mode === "solo" || mode === "training"; }
+function manualRace() { return mode === "training" || (mode === "onlinerace" && !netrace.allowAutopilot); }
 function isAutopilotOn() { return !manualRace() && autopilotPreference(); }
 let showAILine = false; // 是否绘制焦点赛车的 AI 前瞻目标点与引线（默认关闭，可在视图面板开启）
 let speedMult = 1;      // 比赛倍速（观战/单人/对战 AI 快进；在线对战为服务器实时，不生效）
@@ -189,12 +210,13 @@ function setupCars() {
   aiInputs = [];
   playerIndex = 0;
 
-  // 单人计时：只放玩家选中的赛车
-  if (mode === "solo") {
+  // 计时和教学只放玩家选中的赛车
+  if (singlePlayer()) {
     const cfg = AI_CONFIGS.find(c => c.id === playerCarId) || AI_CONFIGS[0];
     const car = applyCarConfig(createCar(0), cfg);
     car.isPlayer = true;
     car.isAI = false;
+    car.training = mode === "training";
     initCarRaceState(car);
     cars.push(car);
     aiInputs.push(createAIInput());
@@ -245,6 +267,8 @@ function switchFocusCar(idx) {
   if (idx < 0 || idx >= cars.length) return;
   const target = cars[idx];
   focusIndex = idx;
+  // 固定机位下计时塔只选择遥测车手，镜头与收音点都留在场边。
+  if (canUseTrackside() && liveStations.current) return;
   resetCamera(target);
   audio.syncCarAudio(target);
 
@@ -275,6 +299,7 @@ function switchFocusCar(idx) {
 
 // 页面上的自动驾驶开关：顶栏胶囊点击 / 快捷键 B 都走这里，开不开由玩家决定
 function toggleAutopilotQuick() {
+  if (mode === "training") return showMsg("教学模式 · 手动驾驶", "跟随悬浮箭头，变红时刹车", 1400);
   if (manualRace()) return showMsg("本场仅限手动驾驶", "房主已关闭智驾", 1400);
   if (mode === "spectate") return;   // 全 AI 观战没有"自己的车"可交出去
   if (isSpectating()) return;        // 在线观赛同理：没有自己的车要驾驶
@@ -335,12 +360,7 @@ async function loadRaceScene(targetCars, online = false, spectator = false) {
     if (!current()) return;
     const models = backend.preloadCars(targetCars, p => progress(10 + Math.round(p * 55), "加载赛车模型…"),
       { requireModels: online && !spectator });
-    if (!graphics) {
-      backend.init3D(canvas);
-      graphics = backend;
-      graphics.applyQuality3D(getQualityMode());
-      resize();
-    }
+    ensureGraphics(backend);
     // 中途观赛直接跟随服务器。大车模在后台替换占位车，不阻塞在线模拟。
     if (spectator) {
       models.catch(err => console.warn("[main] spectate preload:", err));
@@ -546,6 +566,7 @@ function rebuildTrackVisuals() {
   visualTrackId = currentTrackId;
   pendingTrackId = currentTrackId;
   initMinimap();
+  if (canUseTrackside() && liveStations.current) liveStations.show(true);
 }
 
 export function applyTrack(trackId) {
@@ -607,11 +628,12 @@ function initTrackSelector() {
 
 // 键盘按键：T/t 切换赛道面板，Esc 关闭面板，1~4 或 Tab 切换跟随赛车
 window.addEventListener("keydown", (e) => {
-  if (resultsShown) return;   // 结算大屏展示中屏蔽比赛快捷键
+  if (resultsShown || replays.active) return;
   // 正在输入（聊天 / 昵称 / 分享链接 / 算法代码）：一个快捷键都不要响应
   const typingTag = (e.target && e.target.tagName) || "";
   if (typingTag === "INPUT" || typingTag === "TEXTAREA" || e.target?.isContentEditable) return;
-  if (typingTag === "SELECT" && !(e.key === "Escape" && e.target.closest("#startModal"))) return;
+  if (typingTag === "SELECT" && !(e.key === "Escape" && e.target.closest("#startModal"))
+    && !(e.target.id === "liveStation" && /^(q|e|v|Escape)$/i.test(e.key))) return;
   // 昵称 / 分享弹窗：Esc 关闭，其他键屏蔽
   if (document.getElementById("nickModal")?.classList.contains("open")) {
     if (e.key === "Escape") { e.preventDefault(); closeNickModal(); }
@@ -657,7 +679,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "t" || e.key === "T") {
     e.preventDefault();
     // 在线对战：赛道由房间统一决定，客户端不提供切换入口（否则本地赛道会和服务端错位）
-    if (mode === "onlinerace") return;
+    if (mode === "onlinerace" || mode === "training") return;
     if (isModalOpen) closeTrackModal();
     else openTrackModal();
     return;
@@ -693,21 +715,16 @@ window.addEventListener("keydown", (e) => {
     cycleSpeed(-1);
     return;
   }
-  // V：切换 3D 机位（追尾 / 低机位 / 转播远景 / 俯瞰）
+  // 观赛的 V 循环比驾驶多一档场边固定机位。
   if ((e.key === "v" || e.key === "V") && !isModalOpen) {
     e.preventDefault();
     if (!e.repeat) cycleCameraWithToast(false);
     return;
   }
-  // Q / E：按住左右看车（松开自动回正）
-  if (!isModalOpen && (e.key === "q" || e.key === "Q")) {
+  // Q / E：跟车按住左右看，场边每次按下只换一台。
+  if (!isModalOpen && /^[qe]$/i.test(e.key) && !e.altKey && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
-    setLookDirectionUi("left", true);
-    return;
-  }
-  if (!isModalOpen && (e.key === "e" || e.key === "E")) {
-    e.preventDefault();
-    setLookDirectionUi("right", true);
+    if (!e.repeat) setLookDirectionUi(e.key.toLowerCase() === "q" ? "left" : "right", true);
     return;
   }
   // 换视角：对战/观战/在线都支持（在线换走会自动开自动驾驶，见 switchFocusCar）
@@ -776,6 +793,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
     const wasCountdown = race.state === "countdown";
     const netCtrl = (isModalOpen && !onlineQuitConfirmOpen) ? NO_INPUT : input;
     const ev = updateNetRace(dt, netCtrl, simNowMs || performance.now(), fx, finalStep);
+    if (recorder && race.state === "racing") recorder.sample(dt);
     if (!preparingGrid && race.state !== "loading") hideRaceLoading();
     updateStartBeeps();
     if (wasCountdown && race.state !== "countdown") {
@@ -807,6 +825,10 @@ function update(dt, finalStep = true, simNowMs = 0) {
       audio.startSound();
       // 圈速与总时从灯灭起算：否则第 1 圈会把发车灯时间计入（服务端同理）
       for (const c of cars) { c.raceStart = simClock; c.lapStart = simClock; }
+      if (mode === "vs") {
+        recorder = createRecorder(cars, currentTrackId, effectiveLaps(currentTrack?.laps));
+        recorder.sample(0);
+      }
     }
     return;
   }
@@ -836,7 +858,8 @@ function update(dt, finalStep = true, simNowMs = 0) {
 
     const ev = updateCarLap(car, simClock);
     if (i === focusIndex && ev === "lap") {
-      showMsg("LAP " + car.lap + "/" + effectiveLaps(currentTrack?.laps), car.shortName, 1100);
+      if (car.training) showMsg("第 " + (car.lap - 1) + " 圈 · " + fmt(car.last), "最快圈 " + fmt(car.best), 1100);
+      else showMsg("LAP " + car.lap + "/" + effectiveLaps(currentTrack?.laps), car.shortName, 1100);
       audio.lapSound();
     }
   }
@@ -848,7 +871,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
       if (c.finished && (!winner || (c.total || 0) < (winner.total || 0))) winner = c;
     }
     if (winner) {
-      showMsg("WINNER: " + winner.shortName, "总时间 " + fmt(winner.total) + " · 最快圈 " + fmt(winner.best), 0);
+      showMsg(winner.training ? "练习完成" : "WINNER: " + winner.shortName, "总时间 " + fmt(winner.total) + " · 最快圈 " + fmt(winner.best), 0);
       audio.finishSound();
     }
   }
@@ -861,6 +884,8 @@ function update(dt, finalStep = true, simNowMs = 0) {
   // 单人局：自己冲线后直接把剩余 AI 无渲染快进到终局，立刻出成绩
   // （观战模式除外——那是全 AI 表演赛，要一直看着跑）
   const myCar = cars[playerIndex];
+  // 大奖赛录到玩家冲线的物理步，跳过后台推算 AI 名次和等候结算的时间。
+  if (mode === "vs" && !finishAt) recorder?.sample(dt, myCar.finished);
   if (!finishAt && mode !== "spectate" && myCar && myCar.finished && !cars.every(c => c.finished)) {
     simulateRemainingToEnd();
     // 快进跑完后重新判定冠军（可能有人比你先冲线）
@@ -875,7 +900,7 @@ function update(dt, finalStep = true, simNowMs = 0) {
   // vs 模式：AI 先冲线不能结束比赛 —— 玩家自己的车还没冲线时，20s 掉队兜底与
   // 硬上限一律不生效，必须等玩家完赛（玩家冲线后由上面的快进把剩余 AI 跑完）。
   const allFinished = cars.every(c => c.finished);
-  const waitPlayerFinish = mode === "vs" && myCar && !myCar.finished;
+  const waitPlayerFinish = (mode === "vs" || mode === "training") && myCar && !myCar.finished;
   if (allFinished && !finishAt) {
     finishAt = performance.now();
   } else if (!finishAt && !waitPlayerFinish) {
@@ -898,20 +923,22 @@ function markSection(key, ms) {
   secAvg[key] = secAvg[key] ? secAvg[key] * 0.92 + ms * 0.08 : ms;
 }
 
-function draw(viewDt) {
+function draw(viewDt, station) {
   if (!graphics || preparingGrid) return;
   // 【3D】车辆网格同步 + 追尾镜头 + 刹车痕/尘土 + 场景渲染，一次调用完成
   const start = performance.now();
   graphics.render3D(cars, focusIndex, lastVisualDt > 0 ? lastVisualDt : 1 / 60, {
     viewDt,
-    showAILine,
+    trackside: station,
+    showAILine: showAILine && mode !== "training",
     aiTarget: aiInputs[focusIndex],
   });
 
   // 小地图仍是 2D DOM 画布（左上角仪表）
   const tMini0 = performance.now();
   markSection("render3D", tMini0 - start);
-  drawMinimap(cars, focusIndex);
+  if (station) liveStations.draw(cars, focusIndex, tMini0);
+  else drawMinimap(cars, focusIndex);
   markSection("minimap", performance.now() - tMini0);
 }
 
@@ -943,6 +970,7 @@ function selectMode(m) {
     return;
   }
   mode = m;
+  onlinePractice = false;
   try { setHashRoute("#/" + m); } catch (e) {}
   showChat(false);               // 单机 / 对战 AI：不显示在线聊天
   showRaceRoom(m);
@@ -979,7 +1007,7 @@ function backToModeStep() {
 function startRoomRace({ carId, trackId, laps, grid }) {
   playerCarId = carId;
   prixGrid = grid;
-  setRaceLaps(laps);
+  if (mode !== "training") setRaceLaps(laps);
   if (trackId && trackId !== currentTrackId) {
     switchTrack(trackId);
     rebuildTrackVisuals();
@@ -1010,7 +1038,8 @@ function startGame() {
   resetSimClock(0);
   firstFinishAt = 0;
   setTunerEnabled(mode !== "onlinerace");
-  initHud(mode !== "solo", switchFocusCar);
+  initHud(!singlePlayer(), switchFocusCar);
+  document.querySelector("#stats .panel-header small").textContent = mode === "training" ? "ASTRA" : "TIME ATTACK";
   setupCars();
   resetRace();
   switchFocusCar(playerIndex);
@@ -1027,11 +1056,12 @@ function startGame() {
 
 // ================= 控制面板顶栏与退出管理 =================
 function updateTopControls() {
+  syncCameraChoices();
   const reopenBtn = document.getElementById("reopenStartBtn");
   const online = mode === "onlinerace";
   if (reopenBtn) {
     const watching = isSpectating() || mode === "spectate";
-    reopenBtn.querySelector("span").textContent = watching ? "退出观赛" : "退出比赛";
+    reopenBtn.querySelector("span").textContent = mode === "training" ? "退出练习" : watching ? "退出观赛" : "退出比赛";
     reopenBtn.title = isSpectating() ? "退出观赛并返回房间"
       : online ? "退出在线比赛（多人对战将判定为认输，返回房间）"
       : watching ? "退出观赛并返回主菜单" : "退出比赛并返回上一层";
@@ -1042,7 +1072,7 @@ function updateTopControls() {
   //  · 比赛倍速：本地快进对服务器实时比赛无效（快捷键 +/- 也已屏蔽）
   //  · AI 探测线：调试用的 AI 前瞻引线，联机里属于额外信息
   for (const id of ["trackSwitcherPill", "speedRow", "aiLineRow"]) {
-    document.getElementById(id)?.classList.toggle("hidden", online);
+    document.getElementById(id)?.classList.toggle("hidden", online || (mode === "training" && id !== "speedRow"));
   }
 
   // 全 AI 观战 / 在线观赛都没有"自己的车可交给算法"，这个开关没有意义
@@ -1254,6 +1284,8 @@ function returnToOnlineRoom() {
 // 主动离开在线流程：终止/认输在线比赛 + 退出房间。
 // 必须在切回主菜单前调用，否则服务端仍把你留在房间里，房主一开赛会被拽回对局。
 function leaveOnlineSession() {
+  recorder = null;
+  replays.reset();
   hideRaceLoading();
   forfeitNetRace();   // 内部判断是否在比赛中；服务端同帧判负并移除
   stopNetRace();
@@ -1275,8 +1307,12 @@ function updateHelpText() {
   const pedals = "W/J 油门　加按 Shift 轻油门　空格/K 轻刹　S/↓/L 重刹，停稳后长按倒车";
   // 自动驾驶开启时给个明确提示（键盘操作不再作用于你的车）
   const auto = isAutopilotOn() ? "<br>🤖 自动驾驶中：你的赛车由算法驾驶（可在顶栏或按 B 关闭）" : "";
-  if (isSpectating()) {
-    help.innerHTML = "👀 观赛模式 · 实时画面 · 1-7 / Tab 或点击计时塔切换观看的赛车 · Esc 退出观赛";
+  if (liveStations.current) {
+    help.textContent = "左右拖动画面转动镜头 · Q/E 或点击地图换机位 · 计时塔查看车手数据 · V 返回跟车 · Esc 退出观赛";
+  } else if (isSpectating()) {
+    help.textContent = "实时观赛 · 1-9 / Tab 切换赛车 · V 切换镜头 · 小地图可选固定机位 · Esc 退出观赛";
+  } else if (mode === "training") {
+    help.innerHTML = "AstraDriver · 青色跟线，黄色收油，红色刹车<br>" + pedals + " · A D 转向 · R 重开 · Esc 返回练习";
   } else if (manualRace()) {
     help.innerHTML = "仅限手动驾驶 · " + pedals + " · ← → / A D 转向 · Q/E 左右看车 · Esc 退出 (认输)";
   } else if (mode === "onlinerace") {
@@ -1322,8 +1358,8 @@ function recoverToTrack() {
   car.reverseHold = 0;
   car.yawRate = 0;
   car.contactYaw = 0;
+  resetAxleGrip(car);
   car.crash = null;
-  car.recoveringGrip = false;
   car.slipAngle = 0;
   car.slideV = 0;
   car.shake = 0;
@@ -1418,6 +1454,12 @@ function initStartFlow() {
     onDisconnected: () => {
       // 在线比赛中掉线：终止比赛退回主菜单
       if (mode === "onlinerace") {
+        if (resultsShown) {
+          clearOnlineResultsTimer();
+          document.getElementById("resultsUpload").textContent = "已断开连接 · 本场回放仍可下载";
+          document.getElementById("resultsHomeBtn").textContent = "返回大厅";
+          return;
+        }
         stopNetRace();
         backToMainMenu();
         showMsg("与服务器断开连接", "本局比赛已终止", 2500);
@@ -1483,6 +1525,7 @@ function startOnlineRace(msg) {
   // 先判定是否为观赛身份（比赛中途进房 / 观赛席）：观赛者绝不弹出"等待所有车手加载完毕"遮罩，
   // 因为场上车手已经在比赛中，3D 车模在后台异步静默预热并热替换即可，0 阻塞直入实时画面！
   netSpectating = msg.spectate === true || !cars.some(c => c.isPlayer);
+  recorder = createRecorder(cars, currentTrackId, effectiveLaps(currentTrack?.laps));
   loadRaceScene(cars, true, netSpectating);
   // startNetRace 内部按服务端下发的 trackId 切了赛道上下文（房间里换赛道后可能和上一局不同）：
   // 贴图与小地图必须同步重建，否则这一局画面还停在旧赛道
@@ -1498,7 +1541,7 @@ function startOnlineRace(msg) {
   winner = null;
   updateTrackUI();
   updateHelpText();
-  if (netSpectating) showMsg("👀 观赛模式", "实时画面 · 按 1-7 / Tab 切换任意赛车观看", 2600);
+  if (netSpectating) showMsg("👀 观赛模式", "点排位切换赛车 · 点小地图上方的固定机位观看场边画面", 2600);
   else showMsg("在线对战", manualRace() ? "仅限手动驾驶 · 等待发车" : "即时碰撞 · 等待发车", 1500);
   updateTopControls();
   try { setHashRoute("#/online/race"); } catch (e) {}
@@ -1562,6 +1605,7 @@ function setHashRoute(hash) {
 
 // ================= 规范 Hash 路由调度器 =================
 function handleRoute() {
+  if (replays.active) replays.reset();
   const hash = (location.hash || "").replace(/^#\/?/, "");
   // 邀请链接形如 #/join?h=..&k=..：query 要剥掉才能取到路由名
   const route = (hash.split("/")[0] || "").split("?")[0];
@@ -1582,7 +1626,7 @@ function handleRoute() {
       isModalOpen = false;
       startGame();
     }
-  } else if (route === "solo" || route === "vs") {
+  } else if (route === "solo" || route === "vs" || route === "training") {
     // 已经在对应模式里就不要再打断（否则每次 hash 变化都会重开）
     if (mode !== route) selectMode(route);
   } else if (route === "online") {
@@ -1643,7 +1687,7 @@ function startOnlineResultsTimer() {
   const uploadEl = document.getElementById("resultsUpload");
   const tick = () => {
     const left = Math.max(0, Math.ceil((onlineReturnAt - performance.now()) / 1000));
-    if (uploadEl) uploadEl.textContent = `⏱ ${left} 秒后自动返回房间 · 也可点击下方按钮立即返回`;
+    if (uploadEl) uploadEl.textContent = `⏱ ${left} 秒后返回房间 · 操作回放可暂停倒计时`;
     if (left <= 0) returnToOnlineRoom();
   };
   onlineReturnAt = performance.now() + ONLINE_RESULTS_RETURN_MS;
@@ -1652,6 +1696,8 @@ function startOnlineResultsTimer() {
 }
 
 function hideResults() {
+  recorder = null;
+  replays.reset();
   clearOnlineResultsTimer();
   const homeBtn = document.getElementById("resultsHomeBtn");
   if (homeBtn) {
@@ -1673,7 +1719,9 @@ function showResults() {
   if (onlineQuitConfirmOpen) closeConfirmModal();
   clearOnlineResultsTimer();
   resultsShown = true;
+  syncCameraChoices();
   isModalOpen = true;   // 冻结比赛
+  syncTouchControlsVisibility(false);  // 后台节拍也能触发结算，此时可能没有下一次 HUD 更新
 
   const online = mode === "onlinerace";
   const spectating = online && netSpectating;
@@ -1686,7 +1734,7 @@ function showResults() {
     homeBtn.classList.toggle("primary", online || practice);   // 在线/练习只剩一个主要动作
   }
 
-  const maxLaps = effectiveLaps(currentTrack?.laps);
+  const maxLaps = mode === "training" ? 1 : effectiveLaps(currentTrack?.laps);
   const trackName = `${currentTrack.flag} ${currentTrack.name}`;
   const title = document.getElementById("resultsTitle");
   const desc = document.getElementById("resultsDesc");
@@ -1705,7 +1753,7 @@ function showResults() {
 
   const champ = order[0]?.car;
   if (title) {
-    title.textContent = mode === "solo"
+    title.textContent = mode === "training" ? "🏁 练习完成" : mode === "solo"
       ? "🏁 计时结束"
       : `🏁 ${champ ? driverLabel(champ) : ""} 夺得冠军`;
   }
@@ -1733,7 +1781,7 @@ function showResults() {
       ? `<span class="rr-out">退赛</span>`
       : c.finished ? fmt(c.total) : `<span class="rr-out">未完赛</span>`;
     const gapText = rank === 0
-      ? (mode === "solo" ? "—" : "WINNER")
+      ? (singlePlayer() ? "—" : "WINNER")
       : c.retired ? "OUT"
         : (c.finished && prevTotal != null ? "+" + fmt(c.total - prevTotal) : "—");
     if (c.finished && !c.retired) prevTotal = c.total;
@@ -1799,6 +1847,8 @@ function showResults() {
     }
   }
 
+  replays.results(recorder?.finish());
+  recorder = null;
   if (online) startOnlineResultsTimer();
 }
 
@@ -1823,6 +1873,21 @@ async function uploadResult(car) {
 
 // 结算大屏按钮：非在线为再来一局；在线只保留"返回房间"
 function initResultsModal() {
+  replays = initReplayUI({
+    renderer: async () => ensureGraphics(await loadGraphics()),
+    resize,
+    holdResults() {
+      if (mode !== "onlinerace") return;
+      clearOnlineResultsTimer();
+      if (conn.isOpen()) {
+        conn.send({ t: "room_set", replaying: true });
+        document.getElementById("resultsUpload").textContent = "保留房间席位 · 返回房间前不参加下一场发车";
+      }
+    },
+    releaseResults() {
+      if (mode === "onlinerace" && conn.isOpen()) conn.send({ t: "room_set", replaying: false });
+    },
+  });
   const restartBtn = document.getElementById("resultsRestartBtn");
   if (restartBtn) {
     restartBtn.addEventListener("click", () => {
@@ -1834,7 +1899,7 @@ function initResultsModal() {
   const homeBtn = document.getElementById("resultsHomeBtn");
   if (homeBtn) {
     homeBtn.addEventListener("click", () => {
-      if (mode === "onlinerace") returnToOnlineRoom();
+      if (mode === "onlinerace" && conn.isOpen()) returnToOnlineRoom();
       else if (onlinePractice) returnToPracticeRoom();
       else backToMainMenu();
     });
@@ -1901,24 +1966,19 @@ function initViewTools() {
     applyZoom();
   }
 
-  // 固定机位（与移动端「视角」按钮一致）：机位按钮直选，只保留视野缩放的拉近拉远。
-  const camToastDots = document.getElementById("camToastDots");
-  if (camToastDots) camToastDots.innerHTML = CAMERA_MODES.map(() => "<i></i>").join("");
+  // 小地图上方一键进入场边，也可以还原进入前的跟车视角。
+  document.getElementById("tracksideToggle").addEventListener("click", () => {
+    selectLiveCamera(liveStations.current ? currentCameraMode() : TRACKSIDE_MODE, isMobileRaceUI());
+  });
   const camChips = document.getElementById("camChips");
   if (camChips) {
-    camChips.innerHTML = CAMERA_MODES.map(m =>
-      `<button class="speed-chip" data-cam="${m.id}" title="${m.label}（固定机位）">${m.short || m.label}</button>`).join("");
     camChips.addEventListener("click", (e) => {
       const chip = e.target.closest("[data-cam]");
       if (!chip) return;
-      const id = chip.getAttribute("data-cam");
-      if (id === getCamera3DId()) return;
-      const label = setCameraMode3D(id);
-      syncCamChips();
-      showCamToast(label, "固定机位 · 视野缩放可拉近拉远");
+      const next = cameraChoices.find(m => m.id === chip.dataset.cam);
+      if (next && next !== liveCameraMode()) selectLiveCamera(next);
     });
   }
-  syncCamChips();
 
   // 左右看车按钮：按住生效，松开/移出立即回正
   const bindLookBtn = (btn, side) => {
@@ -1926,6 +1986,9 @@ function initViewTools() {
     const down = (e) => { e.preventDefault(); setLookDirectionUi(side, true); };
     const up = () => setLookDirectionUi(side, false);
     btn.addEventListener("pointerdown", down);
+    btn.addEventListener("click", e => {
+      if (liveStations.current && !e.detail) setLookDirectionUi(side, true);
+    });
     btn.addEventListener("pointerup", up);
     btn.addEventListener("pointerleave", up);
     btn.addEventListener("pointercancel", up);
@@ -2039,7 +2102,7 @@ function advanceNetSim(nowMs) {
 function startNetFallback() {
   if (netFallbackTimer) return;
   netFallbackTimer = setInterval(() => {
-    if (mode !== "onlinerace" || !started) return;
+    if (mode !== "onlinerace" || !started || resultsShown || replays.active) return;
     const now = performance.now();
     if (now - lastRafAt < NET_FALLBACK_GAP_MS) return;   // rAF 正常 → 完全让位
     advanceNetSim(now);
@@ -2056,6 +2119,14 @@ function frame(ts) {
   lastRafAt = now;
   const rawDt = (ts - prevTs) / 1000;
   prevTs = ts;
+  if (replays.active) {
+    replays.render(ts);
+    return;
+  }
+  if (resultsShown && (mode === "onlinerace" || mode === "vs")) {
+    audio.silenceAudio();
+    return;
+  }
   if (started && !preparingGrid) recordFrameGap(rawDt * 1000);
   // 自动画质：只在真正跑比赛、无弹窗、页面可见时采样真实帧间隔。
   // 降档会立刻重建后备画布；升档有长冷却，避免在 60Hz 边界来回抖。
@@ -2119,9 +2190,10 @@ function frame(ts) {
   lastVisualDt = visualDt;
   syncTuner(cars[focusIndex]);   // 切车时把调校面板同步到当前焦点赛车
 
-  // 冲出正常路线（草地或铺装缓冲区）提示：不依赖背景明暗，直接闪红警告
-  const offTrack = !isModalOpen && cars[focusIndex]?.surf >= 2;
-  updatePitNotice(!isModalOpen && !offTrack && started && !resultsShown && !isAIDriven(focusIndex)
+  // 场边机位不显示画外车手的冲出赛道警告或进站操作提示。
+  const station = liveStations.current;
+  const offTrack = !station && !isModalOpen && cars[focusIndex]?.surf >= 2;
+  updatePitNotice(!station && !isModalOpen && !offTrack && started && !resultsShown && !isAIDriven(focusIndex)
     ? cars[focusIndex] : null);
   offTrackWarnEl?.classList.toggle("hidden", !offTrack);
   const canRecover = !isModalOpen && canRecoverToTrack();
@@ -2139,7 +2211,7 @@ function frame(ts) {
   // 车辆以 N 倍速前进，若镜头仍按真实时间慢慢追（时间常数 ~0.24s），
   // 4× 时稳态滞后就会被放大 4 倍，车会被甩到画面边缘甚至屏幕外。
   // 在线模式同理（见上方 visualDt）：镜头与自车必须走同一个时钟，否则掉帧时车会"窜一下再被追回"。
-  updateCamera(activeCar, visualDt);
+  if (!station) updateCamera(activeCar, visualDt);
   fx.updateEffects(visualDt);
   // 弹窗（赛道选择 / 开局重选 / 结算大屏）打开时引擎声回落怠速；
   // 在线退出确认是例外：自动驾驶仍在跑，引擎声继续
@@ -2157,26 +2229,29 @@ function frame(ts) {
     isAutopilotOn: isAutopilotOn(),
     cars,
     focusIndex,
-    camLabel: getCamera3DLabel(),
+    camLabel: liveCameraMode().label,
+    fixed: !!station,
     speedMult,
     qualityMode: getQualityMode(),
   });
-  const raceAudible = started && race.state === "racing" && !resultsShown && (!anyModalOpen || onlineQuitConfirmOpen);
-  audio.updateAudio(activeCar, activeCtrl, dt, raceAudible);
-  if (raceAudible) audio.playImpacts(activeCar, fx.impacts);
+  draw(dt, station);
+  const raceAudible = started && !document.hidden && !resultsShown && (!anyModalOpen || onlineQuitConfirmOpen)
+    && (race.state === "racing" || (!!station && race.state === "countdown"));
+  if (station && raceAudible) audio.updateTracksideAudio(cars, station, visualDt);
+  else audio.updateAudio(activeCar, activeCtrl, visualDt, raceAudible, cars, graphics?.getAudioView3D());
+  if (raceAudible) audio.playImpacts(station?.listener ?? activeCar, fx.impacts);
   tickMsg(performance.now());
-  draw(dt);
 
   // 刷新 HUD（对战/观战模式刷新多车排位与实时 G 值遥测；单人模式刷新单人 HUD）
   // 计时塔属于低频信息：10~12Hz 肉眼完全够用。144Hz 屏上每帧刷 8 行 DOM（约 160 次写操作）
   // 会把 6.9ms 的单帧预算吃掉一大块，这是双人联机掉到 30fps 的主要来源之一。
   const tHud0 = performance.now();
   // 方向盘和 HUD 同帧显示相同的车速，不提高整座计时塔的刷新频率。
-  if (getCamera3DId() === "first") updateSpeedHUD(activeCar);
-  if (mode !== "solo") {
+  if (!station && currentCameraMode().id === "first") updateSpeedHUD(activeCar);
+  if (!singlePlayer()) {
     if (now - lastAiHudAt >= AI_HUD_INTERVAL_MS) {
       lastAiHudAt = now;
-      updateAIHUD(cars, focusIndex, switchFocusCar);
+      updateAIHUD(cars, focusIndex, switchFocusCar, !!station);
     }
   } else if (now - lastSoloHudAt >= SOLO_HUD_INTERVAL_MS) {
     lastSoloHudAt = now;
@@ -2186,8 +2261,12 @@ function frame(ts) {
 }
 
 resize();
-// 左右看车：键盘 Q/E 与 VIEW 面板按钮共用（按住生效，松开回正）
+// 键盘 Q/E 与 VIEW 面板按钮共用。
 function setLookDirectionUi(side, on) {
+  if (liveStations.current) {
+    if (on) liveStations.step(side === "left" ? -1 : 1);
+    return;
+  }
   const active = !!on;
   if (side === "left") graphics?.setLookLeft3D(active);
   else graphics?.setLookRight3D(active);
@@ -2204,9 +2283,44 @@ window.addEventListener("blur", () => {
   setLookDirectionUi("right", false);
 });
 
+// 只为真正的观众扩展机位。参赛车手切去看其他车时仍是原来的五个视角。
+let cameraChoices;
+function liveCameraMode() {
+  return liveStations.current ? TRACKSIDE_MODE : currentCameraMode();
+}
+
+function syncCameraChoices() {
+  const watching = canUseTrackside();
+  const choices = watching ? SPECTATOR_CAMERAS : CAMERA_MODES;
+  if (choices === cameraChoices) return;
+  cameraChoices = choices;
+  if (!watching) liveStations.dispose();
+  document.body.classList.toggle("spectating", watching);
+  document.getElementById("tracksideToggle").hidden = !watching;
+  document.getElementById("camToast").classList.remove("show");
+  document.getElementById("camToastDots").innerHTML = choices.map(() => "<i></i>").join("");
+  document.getElementById("camChips").innerHTML = choices.map(m =>
+    `<button type="button" class="speed-chip" data-cam="${m.id}" title="${m.label}">${m.short || m.label}</button>`).join("");
+  syncCamChips();
+}
+
 function syncCamChips() {
-  const id = getCamera3DId();
+  const { id } = liveCameraMode();
+  const fixed = !!liveStations.current;
   document.body.classList.toggle("driver-view", id === "first");
+  document.body.classList.toggle("trackside-active", fixed);
+  const toggle = document.getElementById("tracksideToggle");
+  toggle.setAttribute("aria-expanded", String(fixed));
+  toggle.querySelector("span").textContent = fixed ? "返回跟车" : "固定机位";
+  document.getElementById("camIndicator").textContent = fixed ? "遥测" : "● CAM";
+  document.getElementById("liveFocusLabel").textContent = fixed ? "选中车手" : "当前镜头";
+  document.querySelector("#standingsPanel .legend-hint").textContent = fixed ? "点击查看车手数据" : "点击行切换车手";
+  document.querySelector("#lookRow .vt-name").textContent = fixed ? "切换机位" : "左右看车";
+  for (const [side, key, label, step] of [["Left", "Q", "左", "上一台"], ["Right", "E", "右", "下一台"]]) {
+    const button = document.getElementById("look" + side + "Btn");
+    button.textContent = key + " " + (fixed ? step : label + "看");
+    button.title = (fixed ? step + "摄像机" : "按住向" + label + "看车") + "（快捷键 " + key + "）";
+  }
   document.querySelectorAll("#camChips .speed-chip").forEach(chip => {
     chip.classList.toggle("active", chip.getAttribute("data-cam") === id);
   });
@@ -2222,8 +2336,8 @@ function showCamToast(label, sub = "") {
   const nameEl = document.getElementById("camToastName");
   const subEl = document.getElementById("camToastSub");
   if (nameEl) nameEl.textContent = label;
-  if (subEl) subEl.textContent = sub || "固定机位";
-  const idx = CAMERA_MODES.findIndex(m => m.id === getCamera3DId());
+  if (subEl) subEl.textContent = sub;
+  const idx = cameraChoices.indexOf(liveCameraMode());
   toast.querySelectorAll("#camToastDots i").forEach((dot, i) => dot.classList.toggle("active", i === idx));
   // 连续切换只更新文字和指示条，沿用正在播放的动画，避免键盘事件强制布局。
   toast.classList.add("show");
@@ -2231,12 +2345,28 @@ function showCamToast(label, sub = "") {
   camToastTimer = setTimeout(() => toast.classList.remove("show"), 1400);
 }
 
-function cycleCameraWithToast(fromTouch = false) {
-  const label = cycleCamera3D();
+function selectLiveCamera(next, fromTouch = false) {
+  const fixed = next === TRACKSIDE_MODE;
+  if (fixed && !canUseTrackside()) return;
+  if (fixed !== !!liveStations.current) {
+    setLookDirectionUi("left", false);
+    setLookDirectionUi("right", false);
+    graphics?.resetLookDirection3D(true);
+    liveStations.show(fixed);
+    if (!fixed && cars[focusIndex]) resetCamera(cars[focusIndex]);
+    updateHelpText();
+  }
+  if (!fixed) setCameraMode3D(next.id);
   syncCamChips();
-  const sub = fromTouch ? `点击「视角」继续切换 ${CAMERA_MODES.length} 种机位` : "按 V 继续切换 · VIEW 面板可选机位";
-  showCamToast(label, sub);
-  return label;
+  const sub = fixed ? (fromTouch ? "左右拖动画面 · 点地图或箭头换机位" : "按住左键拖动画面 · Q / E 换机位")
+    : fromTouch ? `点击「视角」继续切换 ${cameraChoices.length} 种机位` : "按 V 继续切换 · VIEW 面板可选机位";
+  showCamToast(next.label, sub);
+  return next.label;
+}
+
+function cycleCameraWithToast(fromTouch = false) {
+  const index = cameraChoices.indexOf(liveCameraMode());
+  return selectLiveCamera(cameraChoices[(index + 1) % cameraChoices.length], fromTouch);
 }
 
 const mobileRaceControls = new MobileRaceControls({
@@ -2251,6 +2381,7 @@ const mobileRaceControls = new MobileRaceControls({
     showMsg("⏩ 观战倍速 " + next + "×", "", 850);
   },
   onStepCar: (dir) => {
+    if (liveStations.current) return liveStations.step(dir);
     if (mode !== "vs" && mode !== "spectate" && mode !== "onlinerace") return;
     const nextIdx = stepCarByRank(cars, focusIndex, dir);
     if (nextIdx !== focusIndex) switchFocusCar(nextIdx);
@@ -2339,8 +2470,8 @@ window.__gp = {
   },
   race, input, aiInputs, pts,
   get mode() { return mode; },
-  get camera3d() { return getCamera3DLabel(); },
-  get ai() { return mode !== "solo"; },
+  get camera3d() { return liveCameraMode().label; },
+  get ai() { return !singlePlayer(); },
   get started() { return started; },
   get speedMult() { return speedMult; },
   audio: audio.audioState

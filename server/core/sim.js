@@ -1,18 +1,20 @@
-// 房间竞速协调器（QQ飞车式幽灵竞速模型）
+// 房间竞速协调器
 //
 // 职责划分：
 //   - 每个玩家：自己的车在【自己的客户端】以完整帧率本地模拟（零网络延迟），
 //     以 60Hz 上报位置/圈数状态（30fps 客户端退化为逐帧）；服务器只做中继展示与合理性校验
 //   - AI 补位车：服务器 30Hz 权威模拟（复用单机物理）
 //   - 服务器：比赛时钟（倒计时/开赛/结束）、状态广播、成绩收集与排名
-//   - 车辆间不发生实体碰撞（幽灵竞速）——在线竞速没有必须实时对撞的交互
+//   - 碰撞只改变本端模拟的车辆，服务器不回写玩家的驾驶状态
 import { randomUUID } from "node:crypto";
 import { activateContext, createTrackContext, pts, pitLane } from "../../src/track/geometry.js";
 import { surfaceAt } from "../../src/track/surface.js";
 import { pitAt } from "../../src/track/pitLane.js";
 import { updateSlipstreams } from "../../src/car/slipstream.js";
 import { maxWheelSlip } from "../../src/car/grassTraction.js";
-import { createCar, stepCar, nearestIndex, finishedCarInput, resolveCarCollisions, getCarDistance } from "../../src/car/physics.js";
+import { createCar, stepCar, nearestIndex, finishedCarInput, resolveCarCollisions, separateCar } from "../../src/car/physics.js";
+import { carContact, applyCarContact } from "../../src/car/contact.js";
+import { contactMotion } from "../../src/net/remoteSync.js";
 import { crashPose, readCrash } from "../../src/net/stateCodec.js";
 import { applyCarConfig, createAIInput, driveAI, prepareDriverPlan, AI_CONFIGS } from "../../src/game/ai.js";
 import { activeRoomBots, botConfig } from "../../src/game/startingGrid.js";
@@ -65,6 +67,8 @@ export class RaceSim {
   addPlayer(sid, nickname, carId, gridPos = this.ghosts.size) {
     const cfg = AI_CONFIGS.find(c => c.id === carId) || AI_CONFIGS[0];
     const car = createCar(gridPos);
+    // 按玩家所选底盘计算接触面，保持原有的上报速度校验范围。
+    car.perf = { chassis: cfg.perf.chassis };
     car.isPlayer = true;
     const numList = ["1", "16", "44", "55", "11", "81", "4", "63", "7", "9", "23", "77"];
     const slotIdx = this.ghosts.size;
@@ -118,6 +122,7 @@ export class RaceSim {
       : 0.5;
     const stepLimit = vMax * dt * 1.5 + 2;
 
+    const oldX = c.x, oldY = c.y, oldAngle = c.angle;
     const nx = Number(s.x);
     const ny = Number(s.y);
     if (Number.isFinite(nx) && Number.isFinite(ny)) {
@@ -133,8 +138,11 @@ export class RaceSim {
       }
     }
 
-    c.angle = Number(s.angle) || 0;
+    c.angle = Number.isFinite(Number(s.angle)) ? Number(s.angle) : 0;
     c.speed = Math.max(-vMax, Math.min(vMax, Number(s.speed) || 0));
+    const motion = contactMotion(oldAngle, c.angle, c.x - oldX, c.y - oldY, c.speed, g.lastAt ? stDt || arrivalDt : 0);
+    c.yawRate = motion.yawRate;
+    c.slipAngle = motion.slipAngle;
     c.crash = readCrash(s.cr, c.speed);
 
     // 里程：按物理上限推进 + 不回退（发车格为负里程，允许停留在负值）
@@ -280,7 +288,7 @@ export class RaceSim {
     }
     if (this.race.state !== "racing") return;
 
-    // AI 车本地模拟；人类幽灵作为感知对象参与避让（无实体碰撞）
+    // AI 车由服务器模拟，玩家上报的位姿用于避让、尾流与接触解算。
     // 完赛车辆已幽灵化：不再作为避让/跟车目标，避免堵住仍在比赛的车
     const carList = this._carList;
     carList.length = 0;
@@ -306,36 +314,17 @@ export class RaceSim {
       resolveCarCollisions(this.aiEntries.map(e => e.car));
     }
 
-    // AI 车对人类玩家进行单向防穿透处理（保护人类先行权：AI 作为后车追尾时减速并推开，人类坐标与速度严格不修改）
-    if (this.ghosts.size > 0 && this.aiEntries.length > 0) {
-      for (const e of this.aiEntries) {
-        const aiCar = e.car;
-        for (const g of this.ghosts.values()) {
-          const humanCar = g.car;
-          // 完赛车辆幽灵化：已冲线的车不再参与碰撞
-          if (aiCar.finished || humanCar.finished) continue;
-          const geo = getCarDistance(aiCar, humanCar);
-          if (geo.gapFrontRear >= 0 || geo.gapLateral >= 0) continue;
-
-          const dx = humanCar.x - aiCar.x;
-          const dy = humanCar.y - aiCar.y;
-          const dist = Math.hypot(dx, dy) || 1;
-          const nx = dx / dist, ny = dy / dist;
-
-          const pen = Math.min(-geo.gapFrontRear, -geo.gapLateral);
-          const push = Math.min(0.6, Math.max(0.04, pen * 0.6));
-          aiCar.x -= nx * push;
-          aiCar.y -= ny * push;
-
-          // 若 AI 是后车且追尾人类，AI 承担动量损失减速
-          if (Math.abs(geo.sLon) >= Math.abs(geo.dLat) && geo.sLon > 0) {
-            if (aiCar.speed > humanCar.speed) {
-              aiCar.speed -= (aiCar.speed - humanCar.speed) * 0.45;
-            }
-          } else {
-            aiCar.speed *= 0.995;
-          }
-        }
+    // 与客户端共用接触点和冲量，只积分服务器负责的 AI，避免回写玩家状态。
+    for (const { car: ai } of this.aiEntries) {
+      if (ai.finished || ai.retired) continue;
+      for (const g of this.ghosts.values()) {
+        const human = g.car;
+        if (human.finished || g.gone || g.forfeited || human.netAge > 120) continue;
+        const hit = carContact(ai, human);
+        if (!hit) continue;
+        applyCarContact(ai, human, hit, true);
+        const push = Math.min(0.6, Math.max(0.04, hit.depth * 0.6));
+        separateCar(ai, -hit.nx * push, -hit.ny * push);
       }
     }
 

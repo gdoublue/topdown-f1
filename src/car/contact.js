@@ -1,6 +1,7 @@
 import { clamp } from "../utils.js";
 import { chassisFor, FORMULA } from "./handling.js";
 import { crashImpulse, planarVelocity } from "./crash.js";
+import { disturbAxles } from "./axleGrip.js";
 
 export const CAR_LENGTH = 5.6;
 export const CAR_WIDTH = 2;
@@ -74,22 +75,16 @@ export function carContact(a, b) {
   return hit;
 }
 
-// 冲量投影到车身纵横轴，偏心撞击产生短暂横摆。保留车轮抓地和转向系统的恢复力。
 function impulse(car, hit, magnitude) {
   if (crashImpulse(car, hit, magnitude)) return;
   const ca = Math.cos(car.angle), sa = Math.sin(car.angle);
   const along = magnitude * (ca * hit.nx + sa * hit.ny);
-  const side = magnitude * (ca * hit.ny - sa * hit.nx);
   const speed = car.speed;
   // 碰撞不能给车沿行驶方向加速，也不把静止车弹入倒挡。
   const loss = Math.max(0, Math.sign(speed) * along);
   const friction = Math.min(hit.slip * 0.10, Math.abs(magnitude) * 0.12);
   car.speed = Math.sign(speed) * Math.max(0, Math.abs(speed) - loss - friction);
-  car.slideV = clamp((car.slideV || 0) - side, -5, 5);
-  const arm = (hit.x - car.x) * hit.ny - (hit.y - car.y) * hit.nx;
-  // I/m 约为 3 m²。碰撞引起的横摆独立于方向盘限幅，随后由轮胎抓地衰减。
-  const change = -arm * magnitude / (3 + arm * arm);
-  car.contactYaw = clamp((car.contactYaw || 0) + change, -2.5, 2.5);
+  disturbAxles(car, hit, magnitude);
 }
 
 export function applyCarContact(a, b, hit, localOnly = false) {
@@ -99,10 +94,18 @@ export function applyCarContact(a, b, hit, localOnly = false) {
     // 倒车时由前方车辆承担追尾损失。相向行驶时则继续按迎面碰撞处理。
     if (front.speed >= 0 || rear.speed <= 0) {
       const striker = front.speed < 0 ? front : rear;
-      if (localOnly && striker !== a) return;
       const diff = Math.max(0, rear.speed - front.speed);
       const loss = Math.min(diff, hit.closing) * 0.78;
-      if (!crashImpulse(striker, hit, striker === a ? loss : -loss)) striker.speed -= Math.sign(striker.speed) * loss;
+      if (!localOnly || striker === a) {
+        const j = striker === a ? loss : -loss;
+        if (!crashImpulse(striker, hit, j)) {
+          striker.speed -= Math.sign(striker.speed) * loss;
+          disturbAxles(striker, hit, j);
+        }
+      }
+      // 不给前车加速，但偏置追尾仍有转矩，正中追尾的力臂为零。
+      const struck = striker === a ? b : a;
+      if (!localOnly || struck === a) disturbAxles(struck, hit, struck === a ? loss : -loss);
       return;
     }
   }
@@ -116,5 +119,5 @@ export function applyWallContact(car, hit) {
   if (hit.closing <= 0) return;
   const bounce = hit.material === "padding" ? 0.12 : 0.045;
   impulse(car, hit, hit.closing * (1 + bounce));
-  car.slipAngle = 0;
+  if (car.axleSlipRef == null) car.slipAngle = 0;
 }

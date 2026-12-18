@@ -7,9 +7,9 @@ import { superDriver } from "./ai.js";
 import { astraPlan, sample } from "./astraLine.js";
 import { aimPoint, pursuitK, planTraffic, safetyBrake } from "./astraTraffic.js";
 
-const states = new WeakMap();
+const classic = { states: new WeakMap(), pedals, draft: false };
 
-function controls(out, steer, throttle, brake) {
+export function controls(out, steer, throttle, brake) {
   out.steer = clamp(steer, -1, 1);
   out.left = out.steer < -0.05;
   out.right = out.steer > 0.05;
@@ -20,8 +20,13 @@ function controls(out, steer, throttle, brake) {
 }
 
 // 用赛车线上的速度平方差作前馈，反馈补偿液压建压延迟。
-function pedals(car, out, plan, ref, slow, steer) {
+function pedals(car, out, plan, ref, slow, steer, state) {
   const v = car.speed;
+  const extra = extraBrakeDistance(car.perf, Math.max(0, v), car.slipstream);
+  if (extra > 0) {
+    const ahead = sample(plan, car.trackS + extra, state.ahead);
+    if (ahead.limit < ref.limit) ref = ahead;
+  }
   const brake = brakeDecel(car.perf, v, car.slipstream);
   const a = clamp(ref.accel, -brake, 12) + 12 * (ref.limit - v);
   const demand = Math.max(slow, -a / brake);
@@ -47,20 +52,31 @@ function pursuit(car, plan, aim, dt) {
 }
 
 export function astraDriver(car, out, dt, otherCars) {
+  return driveAstra(car, out, dt, otherCars, classic);
+}
+
+// 两版共用转向、逆向接管和避碰。策略分别持有每辆车的状态，切换时互不继承。
+export function driveAstra(car, out, dt, otherCars, strategy) {
   if (chassisFor(car) !== FORMULA) {
     out.throttle = undefined;
     out.brakeAnalog = 0;
     return superDriver(car, out, dt, otherCars);
   }
   const traffic = car.finished ? null : otherCars;
-  const plan = astraPlan(car);
+  const plan = astraPlan(car, strategy.draft);
   const s = car.trackS, v = Math.max(0, car.speed);
-  let state = states.get(car);
+  let state = strategy.states.get(car);
   if (state?.plan !== plan) {
-    state = { plan, bias: 0, slow: 0, timer: 0, ref: {}, aim: {}, ahead: {} };
-    states.set(car, state);
+    state = { plan, bias: 0, slow: 0, timer: 0, ref: {}, aim: {}, ahead: {}, grass: {} };
+    strategy.states.set(car, state);
   }
-  const ref = sample(plan, s, state.ref);
+  if (strategy.recover?.(car, out, dt, state.grass)) {
+    state.timer = state.turn = state.bias = state.slow = 0;
+    const slow = v > 1 ? safetyBrake(car, traffic, dt, strategy.draft) : 0;
+    if (slow > out.brakeAnalog) controls(out, out.steer, 0, slow);
+    return;
+  }
+  const ref = sample(plan, s, state.ref, strategy.draft ? car.slipstream : 0, state.clear);
   // 中途接管逆向车辆时，目标在车尾正后方，纯追踪可能给出接近零的转向。
   // 按赛道中心选择空间宽的一侧。压草后以小油门转到朝向场内，避免全油门推向护栏。
   const heading = Math.cos(car.angle) * ref.nx + Math.sin(car.angle) * ref.ny;
@@ -85,8 +101,6 @@ export function astraDriver(car, out, dt, otherCars) {
   out.targetX = state.aim.x;
   out.targetY = state.aim.y;
   const steer = pursuit(car, plan, state.aim, dt);
-  const slow = Math.max(state.slow, safetyBrake(car, traffic, dt));
-  const extra = extraBrakeDistance(car.perf, v, car.slipstream);
-  const ahead = extra > 0 ? sample(plan, s + extra, state.ahead) : ref;
-  pedals(car, out, plan, ahead.limit < ref.limit ? ahead : ref, slow, steer);
+  const slow = Math.max(state.slow, safetyBrake(car, traffic, dt, strategy.draft));
+  strategy.pedals(car, out, plan, ref, slow, steer, state);
 }

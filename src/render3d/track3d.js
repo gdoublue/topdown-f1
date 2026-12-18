@@ -67,12 +67,13 @@ const overhead = [];
 const sightLine = new THREE.Ray();
 const target = new THREE.Vector3(), hit = new THREE.Vector3();
 
-// 当俯瞰镜头与焦点车之间有跨线建筑时，临时隐藏挡住视线的这一座。
-export function updateTrackVisibility(camera, car) {
+// 只隐藏挡住当前视线的跨线建筑。场边镜头转动后仍按原来的取景距离检查。
+export function updateTrackVisibility(camera, car, trackside = false) {
   if (!overhead.length) return;
   target.set(car.x, (car.visY ?? car.roadY ?? 0) + 0.55, car.y);
   sightLine.origin.copy(camera.position);
-  sightLine.lookAt(target);
+  if (trackside) camera.getWorldDirection(sightLine.direction);
+  else sightLine.lookAt(target);
   const distance = camera.position.distanceToSquared(target);
   for (const { object, bounds } of overhead) {
     object.visible = !sightLine.intersectBox(bounds, hit) || camera.position.distanceToSquared(hit) >= distance;

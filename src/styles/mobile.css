@@ -461,6 +461,24 @@ body.is-mobile textarea {
   #miniWrap .panel-header {
     display: none !important;
   }
+  body.spectating #miniWrap .panel-header {
+    display: flex !important;
+    margin: 0 0 3px;
+    padding: 0;
+    border: none;
+  }
+  body.spectating #miniTrackName { display: none; }
+  #tracksideToggle:not([hidden]) { width: 100%; min-height: 32px; }
+  #liveStationPanel { width: 140px; }
+  #liveStation { height: 32px; font-size: 11px; padding: 0 4px; }
+  body.trackside-active #fpsCounter { left: calc(var(--safe-l) + 156px); }
+  body.trackside-active .mrc-car-arrow::after {
+    content: "机位";
+    font: 700 10px var(--font-ui);
+    transform: skewX(10deg);
+  }
+  body.trackside-active .mrc-car-next { flex-direction: row-reverse; }
+  body.trackside-active .mrc-car-arrow { width: 62px; background: #0a2235c9; }
   #mini {
     width: 108px !important;
     height: 68px !important;
@@ -708,7 +726,7 @@ body.is-mobile textarea {
   }
   #speedo > * { transform: skewX(10deg); }
   #speedo .speedo-label { display: none; }
-  #speedo .speedo-label.brake-warning {
+  #speedo .speedo-label.brake-warning, #speedo .speedo-label[data-cue] {
     display: block;
     top: auto;
     bottom: calc(100% + 5px);
@@ -762,6 +780,13 @@ body.is-mobile textarea {
     left: var(--safe-l) !important;
     right: auto !important;
     bottom: auto !important;
+  }
+  /* 观赛多一行机位入口，固定模式还要给机位列表和可点选的地图留出空间。 */
+  body.spectating #startModal:not(.open) ~ #chatPanel.collapsed {
+    top: calc(var(--safe-t) + 118px) !important;
+  }
+  body.trackside-active #startModal:not(.open) ~ #chatPanel.collapsed {
+    top: calc(var(--safe-t) + 164px) !important;
   }
   /* 在线大厅 / 对战房间收起态：嵌入顶部导航栏「智驾」按钮左侧，零遮挡下方任何列表或操作键 */
   #startModal.open ~ #chatPanel.collapsed {

@@ -3,6 +3,7 @@ import { superDriver, driveApexHunter, driveVectorPursuit, driveClassicBaseline,
 import { geminiDriver } from "./geminiDriver.js";
 import { zenithDriver } from "./zenithDriver.js";
 import { astraDriver } from "./astraDriver.js";
+import { astraDriverV2 } from "./astraDriverV2.js";
 
 // 内置算法元数据表
 export const BUILTIN_DRIVERS = {
@@ -34,6 +35,21 @@ export const BUILTIN_DRIVERS = {
       "// 内置 astraDriver 混战算法",
       "const driver = (car, out, dt, otherCars) => {",
       "  astraDriver(car, out, dt, otherCars);",
+      "};"
+    ].join("\n")
+  },
+  astraDriverV2: {
+    id: "astraDriverV2",
+    name: "astraDriverV2",
+    label: "🌠 astraDriverV2 (内置·尾流超车 / 草地防滑)",
+    badge: "方程式混战",
+    style: "尾流超车",
+    desc: "方程式混战中利用前车尾流加速，判断抽头超车时机。驶上草地时收油防滑，回到赛道后恢复加速。",
+    fn: astraDriverV2,
+    template: [
+      "// 内置 astraDriverV2 方程式混战算法",
+      "const driver = (car, out, dt, otherCars) => {",
+      "  astraDriverV2(car, out, dt, otherCars);",
       "};"
     ].join("\n")
   },

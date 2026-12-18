@@ -129,7 +129,7 @@ function driver(car, out, dt) {
 ### 方程式混战对比
 
 ```powershell
-node scripts/autopilot-bench.mjs --mode=teams --random-grid --seed=17 --algo=astraDriver --algo=zenithDriver --track=all --car=apex-hunter,vector-pursuit,classic-baseline,mercedes-w15,AiMotor --laps=2 --json=accept-teams.json
+node scripts/autopilot-bench.mjs --mode=teams --random-grid --seed=17 --algo=astraDriverV2 --algo=astraDriver --algo=zenithDriver --track=all --car=apex-hunter,vector-pursuit,classic-baseline,mercedes-w15,AiMotor --laps=2 --json=accept-teams.json
 ```
 
 `teams` 复用游戏的选车过滤与二号车配置。上述五款车各跑一场，场上共十台车，玩家开本队二号车。台架每场用相同的种子重新排列发车位，并独立生成帧间隔抖动，便于比较不同算法。换 `--seed` 可以覆盖不同的发车位置。直线赛仅跑单程。
@@ -150,7 +150,7 @@ JSON 中的 `me.gridPos` 从 0 开始，`me.rank` 从 1 开始。`collisionLoss`
 | 各圈 | 每圈用时；**第 1 圈含发车**（从发车位起步），通常比后面慢 2~4s |
 | 平均 | 最快圈的平均速度 = 赛道长度 / 最快圈 |
 | 极速 | 本场最高速度（km/h） |
-| 草地 | 车轮在草地上（`car.surf === 2`）的帧占比，> 5% 基本就是跑飞了 |
+| 草地 | 完赛前车身中心位于草地（`car.surf === 2`）的帧占比。单轮压草另计 |
 | 违规/异常 | `⚠N` = N 类越权写入（引擎已拦截，明细在下面）；`✗N` = 异常次数；正常应为 `0 / 0` |
 | Δ | 只有 `--baseline` 时出现：相对基线的**最快圈差值**，负数 = 变快 |
 
@@ -165,11 +165,19 @@ JSON 中的 `me.gridPos` 从 0 开始，`me.rank` 从 1 开始。`collisionLoss`
 
 | 指标 | 含义 | 怎么看 |
 |---|---|---|
-| 车辆接触 N 次 | 与自己有关的碰撞事件数（进入接触算 1 次，脱离清零） | 侧面擦碰也算；正常应为 0 |
-| 其中我追尾 M 次 | 判定为「前后接触」且**我在后面**的次数 | 追尾 = 后车承担 45% 速度差，圈速直接掉一截 |
+| 车辆接触 N 次 | 物理引擎分离车身前记录的自车与其他赛车接触次数 | 与同一车连续接触计一次，含侧擦 |
+| 其中我追尾 M 次 | 物理引擎判定为同向追尾且自车在后的次数 | 配合 `collisionLoss` 查看碰撞造成的累计掉速 |
 | 最近跟车净空 | 全场最近一次「同车道正前方」的**保险杠净空**（米，用赛道切向/法向坐标算，弯中并排不会误判） | 负数 = 车头已经压进前车；越小越危险 |
 
-> 单车（`--mode=solo`）没有别的车，这两个指标不出现。
+`--json` 的 `me` 与各车 `rows` 还提供以下赛中计时，单位为毫秒，截止各自冲线。
+
+| 字段 | 计时条件 |
+|---|---|
+| `slipstreamMs` | 尾流减阻达到 1% |
+| `grassWheelMs` | 至少一个车轮在草地上 |
+| `wheelSpinMs` | 压草期间发生驱动轮空转 |
+
+> 单车（`--mode=solo`）没有其他赛车，不显示车辆接触和跟车净空。
 > **交通回归**建议这样跑（压力最大：让最慢的车去追最快的车）：
 > ```powershell
 > # 所有车 × 所有赛道 × 混战，逐个 seed 跑
@@ -316,6 +324,7 @@ npm run algo:bench -- --algo=superDriver --track=all --car=all --laps=1 --baseli
 | `getCarDistance(a, b)` | `{ sLon, dLat, gapFrontRear, gapLateral, distCenter }` |
 | `superDriver(car, out, dt, otherCars)` | 内置完整算法，可先调用再覆盖个别字段 |
 | `astraDriver(car, out, dt, otherCars)` | 方程式混战算法，会写入模拟油门与刹车 |
+| `astraDriverV2(car, out, dt, otherCars)` | 方程式混战第二版，支持尾流超车与草地收油防滑 |
 | `track.idxAt(米)` / `track.isLinear` / `track.length` / `track.kerbFlag[i]` … | 赛道元信息（实时读取） |
 | `CAR_LENGTH` / `CAR_WIDTH` | 车身包围盒 5.6m × 2.0m |
 

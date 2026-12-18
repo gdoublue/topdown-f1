@@ -123,6 +123,23 @@ export function sampleRemote(buf, tMs, maxExtrapMs = 250) {
   };
 }
 
+// 从两帧位姿还原轴端速度所需的横摆和侧偏。弯中并排同向滑行时，不能把车头方向当速度方向。
+export function contactMotion(prevAngle, angle, dx, dy, speed, span) {
+  if (span < 0.001 || span > 0.12) return { yawRate: 0, slipAngle: 0 };
+  const da = angle - prevAngle;
+  const turn = Math.atan2(Math.sin(da), Math.cos(da));
+  const yawRate = Math.max(-3, Math.min(3, turn / span));
+  const dist = Math.hypot(dx, dy);
+  // 排除低速量化噪声、复位和明显的穿透修正。
+  if (speed <= 10 || dist < 0.4 || Math.abs(dist - speed * span) > 0.25 * dist) {
+    return { yawRate, slipAngle: 0 };
+  }
+  const mid = angle - turn / 2;
+  const cos = Math.cos(mid), sin = Math.sin(mid);
+  const slip = Math.atan2(dx * sin - dy * cos, dx * cos + dy * sin);
+  return { yawRate, slipAngle: Math.abs(slip) <= 0.55 ? slip : 0 };
+}
+
 // 碰撞使用未叠加视觉推开的最新样本。只补本地等待和短时抖动，不把 RTT 当单程时延。
 // 以两帧估计转向和加速度，用中点航向积分。过旧、断层或复位的样本不产生实体阻挡。
 export function predictContact(buf, nowMs) {
@@ -134,19 +151,19 @@ export function predictContact(buf, nowMs) {
   if (distance > Math.max(Math.abs(last.v), Math.abs(prev.v)) * span + 2) return null;
 
   const dt = Math.min(0.075, Math.max(0, nowMs - last.t) / 1000);
-  const da = last.a - prev.a;
-  const yaw = Math.atan2(Math.sin(da), Math.cos(da)) / span;
-  const turn = Math.max(-3, Math.min(3, yaw)) * dt;
+  const { yawRate, slipAngle } = contactMotion(prev.a, last.a, last.x - prev.x, last.y - prev.y, last.v, span);
+  const turn = yawRate * dt;
   const accel = Math.max(-45, Math.min(20, (last.v - prev.v) / span));
   // 刹停时不能因外推加速度而把对手倒推回赛道。
   const speed = Math.sign(last.v) * Math.max(0, Math.abs(last.v) + Math.sign(last.v) * accel * dt);
   const travel = (last.v + speed) * 0.5 * dt;
+  const heading = last.a - slipAngle + turn * 0.5;
   return {
-    x: last.x + (last.crash ? last.crash.vx * dt : Math.cos(last.a + turn * 0.5) * travel),
-    y: last.y + (last.crash ? last.crash.vy * dt : Math.sin(last.a + turn * 0.5) * travel),
+    x: last.x + (last.crash ? last.crash.vx * dt : Math.cos(heading) * travel),
+    y: last.y + (last.crash ? last.crash.vy * dt : Math.sin(heading) * travel),
     ...(last.crash && { crash: last.crash }),
     angle: last.a + turn,
-    speed,
+    speed, yawRate, slipAngle,
   };
 }
 

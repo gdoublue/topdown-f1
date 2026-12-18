@@ -102,33 +102,35 @@ function buildLine() {
   return { nodes, n, ds, source: pts };
 }
 
-function speedPlan(line, grip, omega, top, perf) {
+function speedPlan(line, grip, omega, top, perf, useGrip, slipstream = 0) {
   const { nodes, n } = line;
   const v2 = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const { k, bank } = nodes[i];
     const radius = 1 / Math.max(1e-6, Math.abs(k));
     const lateral = grip / Math.sqrt(1 + bank * bank) - Math.sign(k) * 9.81 * bank;
-    v2[i] = Math.min(top * top, lateral * PLAN.grip * radius, (omega * radius) ** 2);
+    v2[i] = Math.min(top * top, lateral * useGrip * radius, (omega * radius) ** 2);
   }
   // v² 反向传播两遍，让跨起终点的刹车区闭合。满刹仍有部分横向抓地。
   for (let m = 2 * n - 1; m >= 0; m--) {
     const i = m % n, j = (i + 1) % n, a = nodes[i];
     const q = Math.abs(a.k) * v2[j] / grip;
     const use = q * q <= PHYS.frictionLatFloor ? 1 : Math.sqrt(Math.max(0.04, 1 - q * q));
-    const decel = plannedDecel(perf, Math.sqrt(v2[j])) * PLAN.brake * use + 9.81 * a.grade;
+    const decel = plannedDecel(perf, Math.sqrt(v2[j]), slipstream) * PLAN.brake * use + 9.81 * a.grade;
     v2[i] = Math.min(v2[i], v2[j] + 2 * a.length * decel);
   }
-  return { line, v2, grip, omega, top };
+  return v2;
 }
 
 let line;
 const profiles = new WeakMap();
-export function astraPlan(car) {
+const draftProfiles = new WeakMap();
+export function astraPlan(car, draft = false) {
   const perf = car.perf || {};
   const grip = perf.latGrip ?? PHYS.latGrip, omega = perf.maxOmega ?? PHYS.maxOmega;
   const top = planningTopSpeed(perf);
-  let plan = profiles.get(car);
+  const cache = draft ? draftProfiles : profiles;
+  let plan = cache.get(car);
   if (plan?.source !== pts || plan.grip !== grip || plan.omega !== omega || plan.top !== top || plan.brakeMult !== perf.brakeMult) {
     if (isLinear) {
       // 直线赛沿用接管时的车道，避免并排发车后所有车向中心合流。
@@ -136,16 +138,23 @@ export function astraPlan(car) {
       plan = { lane, grip, omega, top };
     } else {
       if (line?.source !== pts) line = buildLine();
-      plan = speedPlan(line, grip, omega, top, perf);
+      const v2 = speedPlan(line, grip, omega, top, perf, PLAN.grip);
+      plan = { line, v2, grip, omega, top };
+      if (draft) {
+        // 有车时留出横向机动余量，并按最强尾流反算另一条制动包络。
+        plan.wakeV2 = speedPlan(line, grip, omega, top, perf, PLAN.grip, PHYS.maxSlipstream);
+        plan.clearV2 = speedPlan(line, grip, omega, top, perf, 0.99);
+      }
     }
+    plan.draft = draft;
     plan.source = pts;
     plan.brakeMult = perf.brakeMult;
-    profiles.set(car, plan);
+    cache.set(car, plan);
   }
   return plan;
 }
 
-export function sample(plan, s, point = {}) {
+export function sample(plan, s, point = {}, slipstream = 0, clear = false) {
   if (isLinear) {
     const { x: nx, y: ny } = nor[0];
     point.x = pts[0].x + s * ny + plan.lane * nx;
@@ -158,7 +167,8 @@ export function sample(plan, s, point = {}) {
     point.limit = plan.top;
     return point;
   }
-  const { line, v2 } = plan;
+  const { line } = plan;
+  const v2 = clear && !slipstream && plan.clearV2 ? plan.clearV2 : plan.v2;
   const { nodes, n, ds } = line;
   const u = ((s % LAP_LENGTH + LAP_LENGTH) % LAP_LENGTH) / ds;
   const i = Math.floor(u), t = u - i, j = (i + 1) % n;
@@ -171,7 +181,13 @@ export function sample(plan, s, point = {}) {
   point.width = a.width + t * (b.width - a.width);
   point.k = a.k + t * (b.k - a.k);
   point.bend = a.bend + t * (b.bend - a.bend);
-  point.limit = Math.sqrt(v2[i] + t * (v2[j] - v2[i]));
-  point.accel = (v2[j] - v2[i]) / (2 * a.length);
+  let from = v2[i], to = v2[j];
+  if (slipstream > 0 && plan.wakeV2) {
+    const weight = Math.min(1, slipstream / PHYS.maxSlipstream);
+    from += weight * (plan.wakeV2[i] - from);
+    to += weight * (plan.wakeV2[j] - to);
+  }
+  point.limit = Math.sqrt(from + t * (to - from));
+  point.accel = (to - from) / (2 * a.length);
   return point;
 }

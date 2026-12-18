@@ -68,7 +68,7 @@ export function impactSample(rate, material, layer) {
 export function createImpactAudio(ctx, master) {
   const buffers = new Map();
   let voices = 0;
-  function play(material, layer, pan, volume, pitch) {
+  function play(material, layer, pan, volume, pitch, output, t) {
     if (volume < .004 || voices >= 24) return;
     const key = material + layer;
     if (!buffers.has(key)) {
@@ -84,9 +84,8 @@ export function createImpactAudio(ctx, master) {
     if (ctx.createStereoPanner) {
       const panner = ctx.createStereoPanner();
       panner.pan.value = pan;
-      gain.connect(panner).connect(master);
-    } else gain.connect(master);
-    const t = ctx.currentTime;
+      gain.connect(panner).connect(output);
+    } else gain.connect(output);
     if (layer === "rub") {
       // 相邻颗粒交叉淡化，松开护栏后立即收尾。
       gain.gain.setValueAtTime(0, t);
@@ -102,21 +101,25 @@ export function createImpactAudio(ctx, master) {
     voices++;
     src.onended = () => { voices--; };
   }
-  return (listener, hits) => {
+  return (listener, hits, field) => {
     if (!hits.length || !listener) return;
     const ca = Math.cos(listener.angle), sa = Math.sin(listener.angle);
     for (const h of hits) {
       const dx = h.x - listener.x, dy = h.y - listener.y;
-      const dist = Math.hypot(dx, dy);
+      const dz = field ? field.height - (h.a?.roadY ?? 0) - .55 : 0;
+      const dist = Math.hypot(dx, dy, dz);
       if (dist > 65) continue;
       const pan = clamp((dy * ca - dx * sa) / Math.max(1.7, dist), -.85, .85);
       const level = 1 / (1 + (dist / 11) ** 2);
       const hit = h.strike, mat = h.material;
-      play(mat, "hit", pan, level * .78 * hit ** .76, 1.14 - .26 * hit);
+      // 实时场边碰撞也从麦克风收音，与过车声共用反射、传播延迟和切台淡出。
+      const output = field?.output ?? master;
+      const t = ctx.currentTime + (field ? dist / field.speedOfSound : 0);
+      play(mat, "hit", pan, level * .78 * hit ** .76, 1.14 - .26 * hit, output, t);
       if (mat !== "padding" && hit > .31) {
-        play(mat, "crack", pan, level * .67 * (hit - .31), 1.06 - .16 * hit);
+        play(mat, "crack", pan, level * .67 * (hit - .31), 1.06 - .16 * hit, output, t);
       }
-      play(mat, "rub", pan, level * h.rub * (mat === "padding" ? .18 : .4), .74 + .47 * h.rub);
+      play(mat, "rub", pan, level * h.rub * (mat === "padding" ? .18 : .4), .74 + .47 * h.rub, output, t);
     }
   };
 }

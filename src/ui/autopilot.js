@@ -16,6 +16,7 @@ import {
 import { getApexReleaseCap, geminiDriver } from "../game/geminiDriver.js";
 import { zenithDriver } from "../game/zenithDriver.js";
 import { astraDriver } from "../game/astraDriver.js";
+import { astraDriverV2 } from "../game/astraDriverV2.js";
 import { BUILTIN_DRIVERS } from "../game/builtinDrivers.js";
 export { BUILTIN_DRIVERS };
 import { PHYS, effectiveLaps } from "../config.js";
@@ -76,7 +77,8 @@ export const API_PARAMS = [
   "clamp", "wrapAngle", "getSuperCornerCap", "evaluateTrafficAndOvertake",
   "CAR_LENGTH", "CAR_WIDTH", "getCarDistance", "superDriver", "zenithDriver", "track",
   "getApexReleaseCap", "geminiDriver", "driveApexHunter", "driveVectorPursuit",
-  "driveClassicBaseline", "driveSmoothCruiser", "astraDriver", "brakeDecel", "meanBrakeDecel", "driveAccel"
+  "driveClassicBaseline", "driveSmoothCruiser", "astraDriver", "brakeDecel", "meanBrakeDecel", "driveAccel",
+  "astraDriverV2"
 ];
 
 Object.freeze(TRACK_API);
@@ -124,6 +126,7 @@ export function createAutopilotApiValues(copy = true) {
     brakeDecel,
     meanBrakeDecel,
     driveAccel,
+    astraDriverV2,
   ];
   for (let i = 0; i < BLOCKED_GLOBALS.length; i++) values.push(undefined);
   return values;

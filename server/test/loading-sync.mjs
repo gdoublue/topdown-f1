@@ -70,6 +70,25 @@ try {
   }));
   assert.ok(Math.abs(times[0] - times[1]) < 1);
   console.log("同步发车通过，灭灯时间差", Math.abs(times[0] - times[1]), "ms");
+  const [host, viewer] = await Promise.all([client("host"), client("replay")]);
+  host.send({ t: "room_create", trackId: "monza", fillAI: false });
+  const nextId = (await host.wait("room_update")).room.id;
+  host.send({ t: "room_set", carId: "apex-hunter" });
+  viewer.send({ t: "room_join", roomId: nextId });
+  await viewer.wait("room_update");
+  viewer.send({ t: "room_set", carId: "vector-pursuit", replaying: true });
+  await host.wait("room_update", m => m.room.players.some(p => p.id === viewer.sid && p.replaying));
+  host.send({ t: "room_start" });
+  const nextRace = await host.wait("race_start");
+  assert.deepEqual(nextRace.cars.map(c => c.id), [host.sid]);
+  host.progress(nextRace.raceId, 100);
+  await host.wait("snapshot", m => m.state === "countdown");
+  assert.ok(!viewer.events.some(m => ["race_start", "snapshot", "peers_bundle"].includes(m.t)));
+  viewer.send({ t: "room_set", replaying: false });
+  await host.wait("room_update", m => m.room.state === "countdown" &&
+    m.room.players.some(p => p.id === viewer.sid && !p.replaying && p.gridPos === 1));
+  console.log("回放不占发车名单、不中断观看，返回时保留原房间位置");
+
   for (const action of ["surrender", "disconnect", "room_spectate"]) {
     const round = await grid(action);
     if (action === "disconnect") round.b.ws.close();

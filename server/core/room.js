@@ -48,6 +48,11 @@ export class Room {
     return [...this.members.values()].filter(m => !m.spectating);
   }
 
+  // 赛后看本机回放的成员保留房间席位，下一次发车只带上已经返回的车手。
+  starters() {
+    return this.racers().filter(m => !m.replaying);
+  }
+
   spectators() {
     return [...this.members.values()].filter(m => m.spectating);
   }
@@ -154,7 +159,7 @@ export class Room {
 
   // 房主免准备就绪：只要求房主选好车、其他人选车 + 就绪（观赛者完全不参与校验）
   isEveryoneReady() {
-    const racers = this.racers();
+    const racers = this.starters();
     return racers.length > 0 && racers
       .every(m => !!m.carId && (m.session.id === this.hostId || m.ready));
   }
@@ -165,7 +170,7 @@ export class Room {
   // 观赛者不是参赛车手，既不占发车位，也不算"准备的人"。
   canAutoStart() {
     if (this.editingGrid) return false;
-    const hasOtherRacer = this.racers().some(m => m.session.id !== this.hostId);
+    const hasOtherRacer = this.starters().some(m => m.session.id !== this.hostId);
     return hasOtherRacer && this.isEveryoneReady();
   }
 
@@ -195,6 +200,7 @@ export class Room {
         gridPos: m.gridPos ?? null,
         ready: m.ready,
         spectating: !!m.spectating,
+        replaying: !!m.replaying,
         hasScript: !!m.scriptId,
       })),
     };

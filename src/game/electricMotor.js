@@ -53,7 +53,7 @@ export function createElectricMotor(ctx, output, noise) {
       previousRatio = null;
       bus.gain.setTargetAtTime(0, t, 0.015);
     },
-    update(t, speed, ratio, load, brake) {
+    update(t, speed, ratio, load, brake, cabin = 0) {
       const reset = previousRatio === null || Math.abs(ratio - previousRatio) > 0.12;
       previousRatio = ratio;
       const moving = clamp((speed - 0.15) / 1.85, 0, 1);
@@ -62,9 +62,10 @@ export function createElectricMotor(ctx, output, noise) {
       // 按游戏内最高车速标定电频率。踏板只影响音量与音色，不改变音高。
       const electricalHz = ratio * 1320;
       const torque = Math.max(load, brake * 0.55);
-      field(t, electricalHz, 0.016 + 0.048 * torque, reset);
-      magnetic(t, electricalHz, 0.010 + 0.032 * torque, reset);
-      mesh(t, electricalHz, 0.006 + 0.017 * load, reset);
+      // 封闭车厢衰减高阶啸叫，保留随负载变化的电机基音。
+      field(t, electricalHz, (0.016 + 0.048 * torque) * (1 - .21 * cabin), reset);
+      magnetic(t, electricalHz, (0.010 + 0.032 * torque) * (1 - .55 * cabin), reset);
+      mesh(t, electricalHz, (0.006 + 0.017 * load) * (1 - .65 * cabin), reset);
       band.frequency.setTargetAtTime(325 + 720 * ratio, t, 0.1);
       texture.setTargetAtTime(0.12 + 0.28 * torque, t, 0.085);
     },

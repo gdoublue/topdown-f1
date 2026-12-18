@@ -176,6 +176,89 @@ canvas#cv {
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+/* 观赛入口留在小地图上，切换到场边后原位展示可点击的机位分布。 */
+body.spectating #miniWrap .panel-header {
+  gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 4px;
+}
+body.spectating #miniWrap .panel-header > span,
+body.trackside-active #mini,
+body.trackside-active #viewTools :is(#zoomRow, #zoomResetRow, #aiLineRow) { display: none; }
+#tracksideToggle:not([hidden]) {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  background: #092435db;
+  color: #adf6ff;
+  border: 1px solid #5fdaed80;
+  border-radius: 4px;
+  font: 700 11px var(--font-ui);
+}
+#tracksideToggle svg { width: 14px; height: 14px; }
+#tracksideToggle:hover, #tracksideToggle[aria-expanded="true"] {
+  color: #032538;
+  background: #68e9ff;
+}
+#tracksideToggle, #liveStationPanel {
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+#liveStation {
+  width: 100%;
+  display: block;
+  height: 25px;
+  border: 1px solid #84d5ef54;
+  border-radius: 4px;
+  padding: 0 5px;
+  background: #071828e0;
+  color: #ebfaff;
+  font: 700 12px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+#liveCircuit { display: block; width: 100%; }
+.station-pan {
+  touch-action: none;
+  cursor: grab;
+  -webkit-touch-callout: none;
+}
+.station-pan.panning { cursor: grabbing; }
+:is(#liveStationPanel, #replayStationPanel) .station-home {
+  display: block;
+  width: 100%;
+  height: 30px;
+  padding: 0 4px;
+  border: 0;
+  border-top: 1px solid #84d5ef42;
+  border-radius: 0;
+  background: #113d59;
+  color: #91f3ff;
+  font: 700 12px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+:is(#liveStationPanel, #replayStationPanel) .station-home:disabled {
+  color: #d3e4f5;
+  background: #081d34aa;
+  cursor: default;
+}
+:is(#liveStationPanel, #replayStationPanel) .station-home:enabled:is(:hover, :focus-visible) {
+  color: #032538;
+  background: #68e9ff;
+}
+body.spectating #viewTools { width: 234px; }
+body.trackside-active #viewTools { top: 255px; }
+body.spectating #camChips {
+  display: grid;
+  grid-template-columns: repeat(3, 46px);
+}
+
 /* 左侧视野工具面板（AI 探测线开关 + 视野缩放系数） */
 #viewTools {
   left: 16px;
@@ -337,6 +420,9 @@ canvas#cv {
   min-width: 2ch; text-align: right;
 }
 #speedo span { font-size: 10px; color: #8fa0b2; letter-spacing: .12em; font-weight: 700; }
+#speedo [data-cue] { color: #44ffea; letter-spacing: .03em; font-size: 12px; white-space: nowrap; }
+#speedo [data-cue="lift"] { color: #ffce52; }
+#speedo [data-cue="brake"] { color: #ff5966; }
 
 #stats {
   right: 16px; top: 96px;

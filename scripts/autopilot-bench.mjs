@@ -31,7 +31,9 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 
-import { createCar, stepCar, resolveCarCollisions, finishedCarInput, getCarDistance, CAR_LENGTH } from "../src/car/physics.js";
+import { createCar, stepCar, resolveCarCollisions, finishedCarInput, CAR_LENGTH } from "../src/car/physics.js";
+import { canRollOnWheels } from "../src/car/crash.js";
+import { maxWheelSlip } from "../src/car/grassTraction.js";
 import { updateSlipstreams } from "../src/car/slipstream.js";
 import {
   AI_CONFIGS, buildGridSlots, rosterForPlayer, secondSeatConfig, applyCarConfig, createAIInput, lineX, lineY,
@@ -375,7 +377,10 @@ function runRace(job) {
       ? rosterForPlayer(AI_CONFIGS, carCfg.id).flatMap(cfg => [{ ...cfg, seat: 1 }, secondSeatConfig(cfg)])
       : AI_CONFIGS;
     const grid = buildGridSlots(roster, randomGrid);
-    for (let i = 0; i < roster.length; i++) {
+    // 单机大奖赛按实际发车位逐车决策和积分，后更新的车能看到前车本步的位置。
+    const order = [...roster.keys()];
+    if (mode === "teams") order.sort((a, b) => grid[a] - grid[b]);
+    for (const i of order) {
       const isMine = roster[i].id === carCfg.id && (mode !== "teams" || i % 2 === 1);
       const idx = pushCar(roster[i], grid[i], isMine);
       if (isMine) meIdx = idx;
@@ -383,7 +388,9 @@ function runRace(job) {
   }
 
   const meCar = cars[meIdx];
-  const stats = cars.map(() => ({ laps: [], top: 0, grass: 0, frames: 0 }));
+  const stats = cars.map(() => ({
+    laps: [], top: 0, grass: 0, frames: 0, slipstreamMs: 0, grassWheelMs: 0, wheelSpinMs: 0,
+  }));
   const trackBase = trackFingerprint();
   const harden = !!job.harden;        // true = 走引擎加固后的只读视图
   const sharedSnap = harden ? null : snapshotShared();
@@ -395,12 +402,25 @@ function runRace(job) {
   let firstError = "";
   const violationKinds = new Map();   // 同一类违规只记一次（附出现次数），避免刷屏
   const sandboxHits = new Map();      // 引擎沙箱拦截的越权写入（加固模式）
-  const touchState = new Map();       // 当前处于接触状态的车辆对（用于去重计数）
+  const lastTouch = new Map();        // 对手 → 最近一次与自车接触的物理步
   let contacts = 0;                   // 与自己有关的接触事件数
   let collisionLoss = 0;              // 自车因碰撞累计损失的速度（m/s）
   let rearEnds = 0;                   // 其中「我撞他」的追尾次数
   let minLeadGap = Infinity;          // 全场最近一次「同车道正前方净空」（米）
   let dead = false;
+
+  // 引擎在分离车身前上报接触，连续多步贴在一起只算一次。挤上墙时 b 为空。
+  const contactFx = {
+    addContact(a, b, hit) {
+      if (!b || (a !== meCar && b !== meCar)) return;
+      const other = a === meCar ? b : a;
+      const last = lastTouch.get(other);
+      lastTouch.set(other, steps);
+      if (last === steps - 1 || last === steps) return;
+      contacts++;
+      if ((hit.rear > 0 && a === meCar) || (hit.rear < 0 && b === meCar)) rearEnds++;
+    },
+  };
 
   const maxMs = (job.maxSeconds > 0 ? job.maxSeconds : laps * 240 + 120) * 1000;
   const live = [];
@@ -414,7 +434,8 @@ function runRace(job) {
 
   while (simMs < maxMs) {
     const stepDt = jitter ? dt * (0.6 + job.jitterRandom() * 0.8) : dt;
-    simMs += stepDt * 1000;
+    const stepMs = stepDt * 1000;
+    simMs += stepMs;
     steps++;
 
     live.length = 0;
@@ -490,12 +511,21 @@ function runRace(job) {
         }
       }
 
+      // 纵向物理使用步初的车轮接地状态，积分后 grassFraction 已经是下一步的值。
+      const onGrass = car.grassFraction > 0 && canRollOnWheels(car);
       stepCar(car, stepDt, car.finished ? finishedCarInput(car, out) : out, FX);
 
       const st = stats[i];
-      st.frames++;
-      st.top = Math.max(st.top, Math.abs(car.speed) * 3.6);
-      if (car.surf === 2) st.grass++;
+      if (!car.finished) {
+        st.frames++;
+        st.top = Math.max(st.top, Math.abs(car.speed) * 3.6);
+        if (car.surf === 2) st.grass++;
+        if (car.slipstream >= 0.01) st.slipstreamMs += stepMs;
+        if (onGrass) {
+          st.grassWheelMs += stepMs;
+          if (maxWheelSlip(car) > 0) st.wheelSpinMs += stepMs;
+        }
+      }
 
       const ev = updateCarLap(car, simMs);
       if (ev === "lap") {
@@ -513,11 +543,10 @@ function runRace(job) {
     }
 
     const beforeContact = meCar.speed;
-    resolveCarCollisions(cars);
+    resolveCarCollisions(cars, contactFx);
     collisionLoss += Math.max(0, beforeContact - meCar.speed);
 
-    // 接触统计：只统计「与自己有关」的接触事件（进入接触的那一帧算 1 次，脱离时清零）
-    if (cars.length > 1) {
+    if (!meCar.finished && cars.length > 1) {
       // 自己所在的赛道切向 / 法向（净空统计用）
       const mi = meCar.nearIdx % N;
       const pPrev = pts[(mi - 1 + N) % N], pNext = pts[(mi + 1) % N];
@@ -535,28 +564,6 @@ function runRace(job) {
         if (dLon > 0 && Math.abs(dLat) < 2.0) {
           const g = dLon - CAR_LENGTH;
           if (g < minLeadGap) minLeadGap = g;
-        }
-      }
-      for (let i = 0; i < cars.length; i++) {
-        for (let j = i + 1; j < cars.length; j++) {
-          const a = cars[i], b = cars[j];
-          if (a.finished || b.finished) { touchState.delete(i * 1000 + j); continue; }
-          const geo = getCarDistance(a, b);
-          const touching = geo.gapFrontRear < 0 && geo.gapLateral < 0;
-          const key = i * 1000 + j;
-          if (touching) {
-            if (!touchState.has(key)) {
-              touchState.set(key, 1);
-              if (i === meIdx || j === meIdx) {
-                contacts++;
-                // sLon > 0：b 在 a 前方 → a 是后车（追尾方）
-                const rear = geo.sLon >= 0 ? a : b;
-                if (rear === meCar) rearEnds++;
-              }
-            }
-          } else if (touchState.has(key)) {
-            touchState.delete(key);
-          }
         }
       }
     }
@@ -580,6 +587,9 @@ function runRace(job) {
       lapTimesMs: st.laps,
       topSpeedKmh: Math.round(st.top * 10) / 10,
       grassPct: st.frames ? Math.round((st.grass / st.frames) * 1000) / 10 : 0,
+      slipstreamMs: Math.round(st.slipstreamMs),
+      grassWheelMs: Math.round(st.grassWheelMs),
+      wheelSpinMs: Math.round(st.wheelSpinMs),
       raceDist: Math.round(car.raceDist || 0),
       driver: i === meIdx ? algo.name : "内置",
     };

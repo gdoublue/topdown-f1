@@ -29,7 +29,8 @@ function send(ws, obj) {
 function broadcastState(room, msg, now) {
   const bundle = msg.t === "peers_bundle" ? createBundleEncoder(room.sim, msg, now) : null;
   let binary, json;
-  for (const { session } of room.members.values()) {
+  for (const { session, replaying } of room.members.values()) {
+    if (replaying) continue;
     const { ws, rtc } = session;
     if (msg.t === "peers_bundle" && msg.c.length === 1 && msg.c[0][0] === session.id) continue;
     if (ws.readyState !== 1) continue;
@@ -49,6 +50,7 @@ function decodeUplink(session, raw) {
 function broadcastRoom(room, type, payload) {
   const msg = JSON.stringify({ t: type, ...payload });
   for (const m of room.members.values()) {
+    if (type === "race_start" && m.replaying) continue;
     if (m.session.ws.readyState === 1) m.session.ws.send(msg);
   }
 }
@@ -198,7 +200,7 @@ function startRaceCore(room, lapsOpt) {
   if (room.state === "racing" || room.state === "countdown" || room.state === "loading") return { ok: false, code: "already_racing" };
   // 校验：观赛者不参与（不在参赛名单里，也不该挡住开赛）；
   //      参赛车手必须已选车，除房主外都必须"准备就绪"（房主随时可开赛）
-  const members = room.racers();
+  const members = room.starters();
   if (!members.length) return { ok: false, code: "not_all_ready", msg: "房间里还没有参赛车手" };
   // 自愈：房主的就绪位可能被旧客户端/异常状态弄脏，开赛前无条件纠正
   const hostMember = room.members.get(room.hostId);
@@ -290,7 +292,7 @@ function maintainRooms() {
     if (now < (room.autoHoldUntil || 0)) continue;   // 结算静默期
     // 1) 非房主车手 15 秒不准备 → 自动就绪
     for (const m of room.members.values()) {
-      if (m.ready || m.spectating || m.session.id === room.hostId) { m.notReadySince = 0; continue; }
+      if (m.ready || m.spectating || m.replaying || m.session.id === room.hostId) { m.notReadySince = 0; continue; }
       if (!m.notReadySince) m.notReadySince = now;
       else if (now - m.notReadySince >= AUTO_READY_MS) autoReadyMember(room, m);
     }
@@ -429,8 +431,8 @@ function simLoop() {
         if (sim.race.state === "racing" && room.state !== "racing") { room.state = "racing"; broadcastLobby(); }
         // 不足 2 名真人的比赛：真人全部冲线后，剩下的 AI 直接无渲染快进到终局，
         // 立刻广播结算，玩家不用再等 AI 跑完剩余圈数。
-        // 用 racerCount 而不是 members.size：观赛者不是参赛车，不能把"单人局"算成双人局。
-        if (!sim.ended && sim.race.state === "racing" && room.racerCount() < 2 && sim.humansAllDone()) {
+        // 使用发车名单，观赛和观看上局回放的成员不算本场真人。
+        if (!sim.ended && sim.race.state === "racing" && sim.ghosts.size < 2 && sim.humansAllDone()) {
           sim.fastForwardToEnd(now);
         }
         checkRaceEnd(room);
@@ -835,6 +837,12 @@ function route(session, msg) {
         patch.carId = (cid && cid !== "null") ? cid : null;   // 防 "null" 字符串污染选车状态
       }
       if (msg.ready !== undefined) patch.ready = !!msg.ready;
+      // 只同步是否在看回放。开赛后不允许在赛车手借此跳过比赛或停止接收快照。
+      if (msg.replaying === false || (msg.replaying === true && !room.isRacing())) {
+        patch.replaying = msg.replaying;
+        patch.notReadySince = 0;
+        if (msg.replaying && !isHost) patch.ready = false;
+      }
       if (msg.scriptId !== undefined) patch.scriptId = String(msg.scriptId).slice(0, 48);
       const member = room.members.get(session.id);
       const memberChanged = !!member && Object.keys(patch).some(k => member[k] !== patch[k]);

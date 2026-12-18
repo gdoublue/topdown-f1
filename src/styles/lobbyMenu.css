@@ -254,7 +254,7 @@
 }
 [data-step="online"] .driving-keys { display: none; }
 
-/* 大厅。整车和三块玩法牌都是按钮，位置随视口高度变化。 */
+/* 大厅。整车和玩法牌都是按钮，位置随视口高度变化。 */
 #modeCards {
   display: grid;
   grid-template-rows: minmax(0, 1fr) clamp(92px, 14.5dvh, 158px);
@@ -313,7 +313,7 @@
 }
 .mode-lineup {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0,1fr));
+  grid-template-columns: repeat(4, minmax(0,1fr));
   gap: clamp(12px, 1.6vw, 30px);
   margin: 0 auto;
   width: min(100%, 1440px);
@@ -337,7 +337,14 @@
   overflow: hidden;
   isolation: isolate;
 }
-#modeCards .mode-card { padding: 0 6%; }
+#modeCards .mode-card { padding: 0 5%; gap: 4%; }
+#modeCards [data-mode="training"] {
+  --from: #03d4bc;
+  --to: #007a86;
+  --shade: #045664;
+  --flare: #97fff2;
+  --text-color: white;
+}
 #modeCards [data-mode="solo"] {
   --from: #13cdfa;
   --to: #1765e6;
@@ -371,7 +378,7 @@
 .mode-art { width: min(22%, 10dvh); flex: none; }
 .mode-card strong {
   display: block;
-  font-size: clamp(21px, 2.28vw, 38px);
+  font-size: clamp(17px, 1.92vw, 31px);
   line-height: 1.25;
   letter-spacing: .018em;
   font-weight: 950;
@@ -530,6 +537,19 @@
 .track-data span + span::before { content: "/"; color: #659cc5; margin-right: .5em; }
 .track-data span:last-child { color: var(--aqua); }
 .room-laps { padding: clamp(10px, 1.8dvh, 20px) 6%; border-top: 1px solid #96caff40; background: #41669e26; }
+.paddock:has(#raceRoom:not(.hidden) .guide-key:not(.hidden)) .auto-key { display: none; }
+.guide-key {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid #96caff40;
+  padding: 2dvh 6%;
+  font-size: clamp(12px, 1.15vw, 18px);
+  font-weight: 750;
+}
+.guide-key span { display: flex; align-items: center; gap: .4em; color: #44ffea; }
+.guide-key span:nth-child(2) { color: #ffce52; }
+.guide-key span:last-child { color: #ff5966; }
+.guide-key svg { transform: rotate(-90deg); filter: drop-shadow(0 0 5px currentColor); }
 .lap-choice { position: relative; }
 .lap-choice select {
   appearance: none;
@@ -636,9 +656,9 @@
   .paddock-nav .nav-btn { height: 34px; }
   .home-name { top: 2%; font-size: 12px; }
   #modeCards .home-car { width: min(96%, 134dvh); }
-  #modeCards .mode-card { gap: 1.5vw; padding: 0 5%; }
-  .mode-card strong { font-size: clamp(17px, 2.55vw, 28px); }
-  .mode-card small { font-size: clamp(10px, 1.45vw, 14px); }
+  #modeCards .mode-card { gap: 4%; padding: 0 5%; }
+  .mode-card strong { font-size: clamp(15px, 2.1vw, 28px); }
+  .mode-card small { font-size: clamp(10px, 1.2vw, 14px); }
   .mode-lineup { width: min(100%, 292dvh); }
   .race-room { padding: 1.6dvh 0 .9dvh; }
   .race-setup { height: 100%; gap: 2.6dvh; }
@@ -667,13 +687,16 @@
   .room-identity small, .room-field { font-size: 11px; }
   .room-car .change-btn .race-icon { display: none; }
 }
+@media (max-width: 1000px) and (orientation: landscape) {
+  .mode-card .race-icon { display: none; }
+  .mode-card small { font-size: clamp(10px, 1.25vw, 12px); letter-spacing: 0; }
+}
 @media (max-width: 650px) and (orientation: landscape) {
   [data-step="mode"] .paddock-nav h1 { display: none; }
   .race-room { grid-template-columns: minmax(0,1fr) 43%; }
   .race-room .room-car { padding-inline: 0; }
-  .mode-card small { letter-spacing: 0; }
+  .mode-card small { display: none; }
   #modeCards .mode-card { gap: 1vw; }
-  .mode-card .race-icon { display: none; }
   .room-car .show-car { width: 104%; left: -3%; }
   .room-car .change-btn { font-size: 12px; }
   .room-car .car-grade { display: none; }

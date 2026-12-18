@@ -16,6 +16,17 @@ export function getFirstPersonBlend() {
   return _rig ? (_rig.firstW || 0) : 0;
 }
 
+// 使用最终画面的右向量，侧看、追尾回正和垂直俯视时声道都与屏幕左右一致。
+const audioRight = new THREE.Vector3();
+const audioView = { angle: 0, cabin: 0 };
+export function getAudioView3D() {
+  if (!camera3D || !_rig) return null;
+  audioRight.set(1, 0, 0).applyQuaternion(camera3D.quaternion);
+  audioView.angle = Math.atan2(-audioRight.x, audioRight.z);
+  audioView.cabin = getFirstPersonBlend();
+  return audioView;
+}
+
 // 俯瞰机位俯视角度（40°~90°，90° = 几乎垂直向下）：玩家在 VIEW 面板自选。
 // 固定轨道半径，按角度解算高度与后撤距离 —— 拖到 90° 就是垂直俯视，40° 接近高空追尾。
 const TOP_ORBIT_DIST = 78;
@@ -202,9 +213,28 @@ export function setLookLeft(on) {
 export function setLookRight(on) {
   _lookRight = !!on;
 }
-export function resetLookDirection() {
+export function resetLookDirection(immediate = false) {
   _lookLeft = false;
   _lookRight = false;
+  if (immediate) _lookYaw = _lookYawTarget = 0;
+}
+
+function lookGoal() {
+  return (Number(_lookRight) - Number(_lookLeft)) * LOOK_YAW_MAX;
+}
+
+// 暂停回放仍可左右看，收敛后停止重绘。
+export function lookInMotion() {
+  return Math.abs(_lookYaw - lookGoal()) + Math.abs(_lookYawTarget - lookGoal()) > .01;
+}
+
+function updateLook(step) {
+  // Q / E 使用独立的快速阻尼，松开和中途反向都保留角速度。
+  const goalYaw = lookGoal();
+  const t = step * 21, decay = Math.exp(-t);
+  const delta = _lookYawTarget - goalYaw;
+  _lookYawTarget = goalYaw + decay * delta;
+  _lookYaw = goalYaw + decay * (_lookYaw - goalYaw + t * delta);
 }
 
 export function init3DCamera(camObj) {
@@ -236,15 +266,36 @@ export function snapCamera3D(car) {
   _rig = null;
 }
 
+function setLens(fov, near) {
+  if (Math.abs(fov - camera3D.fov) > 0.001 || Math.abs(near - camera3D.near) > 0.00001) {
+    camera3D.fov = fov;
+    camera3D.near = near;
+    camera3D.updateProjectionMatrix();
+  }
+}
+
 // dt 是比赛推进量。按键、缩放和左右看使用屏幕帧间隔，不会随观战倍速加速。
-export function update3DCamera(car, dt, viewDt = dt, body = null) {
+export function update3DCamera(car, dt, viewDt = dt, body = null, trackside = null) {
   if (!camera3D) return;
+  if (trackside) {
+    // 云台只转水平角。位置、俯角和焦距不跟车，朝向与场边麦克风共用。
+    _focusCar = _rig = null;
+    const { position, target, halfWidth, listener, reach } = trackside;
+    camera3D.position.copy(position);
+    camera3D.up.set(0, 1, 0);
+    camera3D.lookAt(position.x + Math.cos(listener.angle) * reach, target.roadY + .7,
+      position.z + Math.sin(listener.angle) * reach);
+    const aspect = clamp(camera3D.aspect, .65, 1.7);
+    setLens(Math.atan(halfWidth / aspect) * 360 / Math.PI, .3);
+    return;
+  }
   if (car !== _focusCar || Math.hypot(car.x - _lastX, car.y - _lastY) > 60) snapCamera3D(car);
   _lastX = car.x;
   _lastY = car.y;
 
-  const spec = modeSpec(currentCameraMode());
   const step = clamp(viewDt, 0, 0.05);
+  updateLook(step);
+  const spec = modeSpec(currentCameraMode());
   const rig = followRig(rigOf(spec, car), step, !_rig);
   const { chaseW, closeW, firstW } = rig;
 
@@ -256,12 +307,6 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
   _heading += shortestArc(targetHeading - _heading)
     * (1 - Math.exp(-dt * (6.5 + 0.7 * chaseW + 60 * firstW)));
 
-  // Q / E 使用独立的快速阻尼，松开和中途反向都保留角速度。
-  const goalYaw = (Number(_lookRight) - Number(_lookLeft)) * LOOK_YAW_MAX;
-  const t = step * 21, decay = Math.exp(-t);
-  const delta = _lookYawTarget - goalYaw;
-  _lookYawTarget = goalYaw + decay * delta;
-  _lookYaw = goalYaw + decay * (_lookYaw - goalYaw + t * delta);
   const viewHeading = _heading + (rig.yawDeg + _lookYaw) * Math.PI / 180;
   const hx = Math.cos(viewHeading), hz = Math.sin(viewHeading);
 
@@ -311,10 +356,10 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
     }
   }
   // 在低矮卷帘门外收短跟车距离，保持视线从门洞穿过，倒车沿用车头方向。
+  // 只在泊车的前场/车库启用；维修通道行驶（含压边缘、转向）保持玩家当前机位。
   const facing = car.pit && pitLane
     ? (Math.sin(car.angle)*pitLane.tx-Math.cos(car.angle)*pitLane.ty)*pitLane.side : 0;
-  const docking = car.pit?.zone === "apron" || car.pit?.zone === "garage"
-    || (car.pit?.zone === "lane" && Math.abs(facing)>0.24);
+  const docking = car.pit?.zone === "apron" || car.pit?.zone === "garage";
   if (docking) {
     // 摄像机不退到指挥台内部。空间不足时抬高机位，倒入车库则从门外看车头。
     const sign = facing < -0.24 ? -1 : 1;
@@ -362,11 +407,7 @@ export function update3DCamera(car, dt, viewDt = dt, body = null) {
   // 机位、视角和速度感共用同一过渡进度，避免机位到达后视野再单独收缩。
   const fov = docking ? 57 + (rig.fov - 57) * inside : rig.fov;
   const near = 0.3 - 0.22 * inside;
-  if (Math.abs(fov - camera3D.fov) > 0.001 || Math.abs(near - camera3D.near) > 0.00001) {
-    camera3D.fov = fov;
-    camera3D.near = near;
-    camera3D.updateProjectionMatrix();
-  }
+  setLens(fov, near);
 
   const box = (175 - 45 * rig.topW) / clamp(cam.zoomScale || 1, 0.4, 3);
   cam.view.x = cam.x - box / 2;

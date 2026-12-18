@@ -1,7 +1,7 @@
 // 手机端比赛内「切换镜头视角」与「观赛模式切换赛车视角」专属 HUD 组件（QQ 飞车手游白青通透玻璃风格）
 // 职责：
 //   1. 右上工具条 (#mRaceToolbar)：
-//      · [📷 追尾/近景/远景/俯瞰]：全模式常驻，一键循环切换 4 种 3D 镜头机位（替代电脑端 V 键）
+//      · [📷 视角]：循环切换 3D 镜头，观赛时可选择场边固定机位（替代电脑端 V 键）
 //      · [⏩ 1×/2×/4×/8×]：本地 AI 观战模式专属倍速按钮（替代电脑端 +/- 与 VIEW 面板）
 //      · [🏁 排位]：多车模式一键展开/收起轻量实时排位抽屉，点选任意车手直切视角
 //   2. 底部观赛切车舱 (#mSpectateDock)：
@@ -50,6 +50,7 @@ const SVG_NEXT = `<svg viewBox="0 0 32 32" class="mrc-arrow-svg" aria-hidden="tr
 </svg>`;
 
 function shortCamLabel(fullLabel = "") {
+  if (fullLabel.includes("固定机位")) return "固定";
   if (fullLabel.includes("低机位")) return "近景";
   if (fullLabel.includes("第一人称")) return "车手";
   if (fullLabel.includes("远景")) return "远景";
@@ -312,6 +313,7 @@ export class MobileRaceControls {
     cars,
     focusIndex,
     camLabel,
+    fixed,
     speedMult,
     qualityMode,
   }) {
@@ -338,7 +340,7 @@ export class MobileRaceControls {
     const hasOwnCar = (mode === "vs" || (mode === "onlinerace" && !isSpectating)) && cars.some(c => c.isPlayer);
     const watchingOther = hasOwnCar && !activeCar?.isPlayer;
     // 观赛切车舱显示条件：多车比赛 且 当前非手动触屏驾驶（AI 观战 / 联机观赛 / 开启智驾 / 正在看他人视角）
-    const showSpectateDock = multiCar && (mode === "spectate" || isSpectating || isAutopilotOn || watchingOther);
+    const showSpectateDock = fixed || (multiCar && (mode === "spectate" || isSpectating || isAutopilotOn || watchingOther));
 
     const speedText = `${speedMult || 1}×`;
     if (speedText !== this._lastSpeedText) {
@@ -347,13 +349,16 @@ export class MobileRaceControls {
       if (sNode) sNode.textContent = speedText;
     }
 
-    const sig = `${multiCar ? 1 : 0}|${showSpeed ? 1 : 0}|${showSpectateDock ? 1 : 0}|${watchingOther ? 1 : 0}`;
+    const sig = `${multiCar ? 1 : 0}|${showSpeed ? 1 : 0}|${showSpectateDock ? 1 : 0}|${watchingOther ? 1 : 0}|${fixed ? 1 : 0}`;
     if (sig !== this._lastSig) {
       this._lastSig = sig;
       this.toolbar.querySelector("#mSpeedBtn")?.classList.toggle("hidden", !showSpeed);
       this.toolbar.querySelector("#mStandingsBtn")?.classList.toggle("hidden", !multiCar);
       this.dock.classList.toggle("hidden", !showSpectateDock);
       this.dock.querySelector("#mReturnMyCarBtn")?.classList.toggle("hidden", !watchingOther);
+      this.dock.querySelector("#mPrevCarBtn").setAttribute("aria-label", fixed ? "上一台摄像机" : "切换到前一名赛车");
+      this.dock.querySelector("#mNextCarBtn").setAttribute("aria-label", fixed ? "下一台摄像机" : "切换到后一名赛车");
+      this.dock.querySelector("#mSpecDriverPill").setAttribute("aria-label", fixed ? "选择车手查看数据" : "当前观看赛车，点击展开排位列表");
       document.body.classList.toggle("mobile-spectate-dock", showSpectateDock);
       if (!multiCar && this.standingsOpen) this.setStandingsOpen(false);
     }

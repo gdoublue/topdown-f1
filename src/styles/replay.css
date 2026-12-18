@@ -1,0 +1,310 @@
+/* 大厅入口、结算操作。动作区独立于可滚动的成绩表。 */
+#startModal:not([data-step="mode"]):not([data-step="online"][data-online-view="lobby"]) #replayImport { display: none; }
+#replayActions[hidden], #replayActions [hidden], #replayViewer [hidden] { display: none !important; }
+/* 大奖赛最多 12 台车，缩短成绩表而保留回放、下载和再来一局。 */
+.results-card:has(#replayActions:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+}
+.results-card:has(#replayActions:not([hidden])) > :not(.results-table) { flex-shrink: 0; }
+.results-card:has(#replayActions:not([hidden])) .results-table {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.results-card:has(#replayActions:not([hidden])) .result-row { flex-shrink: 0; }
+#replayActions:not([hidden]) + #resultsUpload:empty { display: none; }
+#replayActions {
+  flex: none;
+  margin: 0 0 8px;
+  padding: 10px 16px 7px;
+  background: linear-gradient(100deg, #07558c55, #1227438c);
+  border-left: 3px solid #32dcff;
+  border-radius: 5px;
+}
+.replay-options, .replay-note { display: flex; gap: 10px; align-items: center; justify-content: center; }
+.replay-options select { flex: 1; max-width: 340px; }
+.replay-options button { flex: none; }
+.replay-note { min-height: 22px; color: #aec6dc; font-size: 12px; padding-top: 4px; }
+.replay-note :is(a, button) {
+  border: 0;
+  color: #72eaff;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  font: inherit;
+}
+.replay-options :is(button,select), #replayViewer :is(button,select) {
+  min-width: 0;
+  height: 40px;
+  border-radius: 7px;
+  border: 1px solid #86c7ff55;
+  padding: 0 15px;
+  font: 700 14px var(--font-ui);
+  background: #112c4c;
+  color: white;
+  cursor: pointer;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  touch-action: manipulation;
+}
+.replay-options select, #replayViewer select { padding-inline: 10px 4px; }
+.replay-options :is(button,select):disabled { opacity: .45; cursor: progress; }
+.replay-options :is(button,select):hover, #replayViewer :is(button,select):hover { border-color: #75eaff; }
+#replayWatch, #replayViewer #replayPlay {
+  background: linear-gradient(115deg, #38f1ff, #1db6ff);
+  color: #021834;
+  border: none;
+  font-weight: 900;
+  min-width: 76px;
+}
+#replaySave { color: #9ef5ff; border-color: #53d7f588; }
+
+/* 一个 WebGL 画布。原有 HUD 在回放时隐藏，原生 dialog 隔离键盘焦点与触控。 */
+#game.replay-active > :not(#cv, #replayViewer) { visibility: hidden !important; }
+#game.replay-active ~ #rotatePrompt { display: none; }
+#replayViewer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: none;
+  padding: max(18px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  overflow: hidden;
+  color: white;
+  background: linear-gradient(#030e2477, transparent 22%, transparent 65%, #01091e77);
+}
+#replayViewer[open] { display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
+#replayViewer::backdrop { background: transparent; }
+#replayPan { display: none; }
+#replayPan.station-pan { display: block; position: absolute; inset: 0; z-index: -1; }
+#replayViewer header, .replay-tools, .replay-timeline, .replay-buttons, .replay-transport, .replay-views {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#replayViewer header { width: 100%; align-items: flex-start; justify-content: space-between; }
+.replay-tools { flex: none; }
+#replayViewer #replayRanking[aria-expanded="true"], #replayViewer .replay-look[aria-pressed="true"] {
+  color: #79efff;
+  background: #103957;
+  border-color: #49ddff;
+}
+#replayRank { font: 800 1em var(--font-num); color: #79efff; }
+#replayRanking::after { content: "▾"; margin-left: 6px; }
+#replayRanking[aria-expanded="true"]::after { content: "▴"; }
+.replay-stage {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  justify-content: flex-end;
+  min-height: 0;
+  width: 100%;
+  padding-block: 8px;
+  pointer-events: none;
+}
+#replayStationPanel {
+  margin-right: auto;
+  width: clamp(166px, 22vw, 232px);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #06152cdb;
+  box-shadow: 0 6px 24px #0004;
+  border: 1px solid #86c7ff55;
+  pointer-events: auto;
+}
+#replayViewer #replayStation {
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  color: #89f1ff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#replayCircuit { display: block; width: 100%; cursor: pointer; touch-action: manipulation; }
+#replayStandings {
+  position: static;
+  display: flex;
+  width: min(330px, 32vw);
+  max-height: 100%;
+  pointer-events: auto;
+}
+#replayStandingsList {
+  max-height: none;
+  min-height: 0;
+  scroll-padding-block: 4px;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+#replayStandings .standing-row:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+#replayStandings .standing-name { display: block; }
+#replayStandings .standing-brand { display: none; }
+.replay-info, #replayControls, #replayLoading {
+  border: 1px solid #b2e1ff47;
+  border-radius: 12px;
+  background: linear-gradient(115deg, #071427f7, #0a2042eb);
+  box-shadow: 0 6px 24px #0004;
+}
+.replay-info {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 10px 18px;
+  border-left: 4px solid #45eeff;
+  font: 700 16px var(--font-num), var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+#replayTitle { color: #79efff; font: 800 13px var(--font-ui); }
+#replaySubject, #replayTitle { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+#replayTitle { display: flex; gap: .45em; }
+#replayTitle > span { overflow: hidden; text-overflow: ellipsis; }
+#replayTitle > small { flex: none; font: inherit; }
+.replay-detail { display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+#replayTelemetry { flex: none; }
+#replaySubject:empty, #replayTelemetry:empty { display: none; }
+#replayExit { flex: none; }
+#replayLoading {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 18px 26px;
+  width: max-content;
+  max-width: 85%;
+  overflow-wrap: anywhere;
+}
+#replayControls { width: min(100%, 1040px); padding: 6px 16px 14px; }
+.replay-timeline { gap: 12px; font: 700 14px var(--font-num); font-variant-numeric: tabular-nums; }
+.replay-rail { position: relative; flex: 1; min-width: 0; }
+#replaySeek { display: block; width: 100%; margin: 0; height: 36px; accent-color: #32defc; touch-action: none; cursor: pointer; }
+#replayMarks { position: absolute; inset: 4px 8px; pointer-events: none; }
+#replayMarks i { position: absolute; background: #ffcf4a; width: 3px; height: 7px; border-radius: 2px; }
+.replay-buttons { justify-content: space-between; }
+.replay-views { min-width: 0; justify-content: flex-end; }
+#replayViewer .replay-look {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  padding-inline: 10px;
+}
+.replay-look kbd {
+  display: inline-block;
+  border: 1px solid #88d9ff77;
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: #aaeaff;
+  font: 700 12px var(--font-num);
+}
+#replayEvent { max-width: 134px; color: #ffda72; }
+#replaySound[aria-pressed="true"] { color: #89fbfc; border-color: #3ee0e9; }
+@media (max-width: 920px), (max-height: 500px) {
+  #replayActions { margin: 0 0 4px; padding: 5px 8px 3px; }
+  .replay-note { font-size: 11px; min-height: 18px; padding-top: 2px; }
+  .replay-options, .replay-transport, .replay-views, .replay-buttons { gap: 5px; }
+  .replay-options :is(button, select), #replayViewer :is(button, select) {
+    font-size: 12px; height: 36px; padding-inline: 8px;
+  }
+  #replayViewer select, .replay-options select { padding-inline: 5px 1px; }
+  #replayWatch, #replayViewer #replayPlay { min-width: 55px; }
+  #replayViewer {
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .replay-info { font-size: 14px; padding: 6px 10px; gap: 1px; }
+  #replayTitle { font-size: 11px; }
+  #replayControls { padding: 0 10px 9px; }
+  #replaySeek { height: 32px; }
+  .replay-transport { flex-shrink: 0; }
+  .replay-views { flex: 1; }
+  .replay-tools { gap: 5px; }
+  #replayViewer .replay-look { padding-inline: 9px; }
+  .replay-look kbd { display: none; }
+  #replayCamera { width: 100px; }
+  #replayEvent { width: 90px; }
+}
+@media (min-width: 1001px) and (min-height: 601px) and (max-height: 820px) {
+  #replayStandings .standing-row { padding-block: 2px; line-height: 1.25; }
+}
+@media (max-width: 1000px), (max-height: 600px) {
+  #replayStandings { width: min(248px, 86vw); }
+  #replayStandings .panel-header { padding: 5px 9px; font-size: 9px; }
+  #replayStandingsList { padding: 3px; }
+  #replayStandings .standing-row {
+    grid-template-columns: 28px 3px minmax(0, 1fr);
+    min-height: 36px;
+    gap: 5px;
+    padding: 4px 6px 4px 2px;
+  }
+  #replayStandings .standing-rank { font-size: 13px; }
+  #replayStandings .standing-name { font-size: 12px; }
+  #replayStandings .standing-top { gap: 4px; }
+  #replayStandings .standing-code { display: block; }
+  #replayStandings :is(.standing-bottom, .standing-seat, .standing-cam-tag, .timing-legend) { display: none !important; }
+}
+@media (max-width: 680px) {
+  .replay-buttons { flex-direction: column-reverse; align-items: stretch; }
+  .replay-transport > * { flex: 1; }
+  .replay-views { justify-content: flex-start; }
+  .replay-views > * { flex: 1 1 auto; }
+  #replayViewer .replay-look { flex-shrink: 0; }
+  .replay-detail { flex-wrap: wrap; gap: 1px 8px; }
+  #replayViewer #replayStation { font-size: 11px; }
+  .replay-stage:has(#replayStandings:not([hidden])) #replayStationPanel { display: none; }
+  #replayViewer .replay-look { padding-inline: 5px; }
+  #replayTelemetry { font-size: 12px; }
+  .paddock-nav #replayImport .race-icon { display: none; }
+}
+@media (max-height: 350px) {
+  #replayCircuit { display: none; }
+}
+@media (max-width: 480px) {
+  [data-step="mode"] .paddock-brand svg, [data-step="mode"] #qqSpectateBtn .race-icon,
+  [data-step="online"][data-online-view="lobby"] #backToModeBtn span { display: none; }
+  #replayActions { padding-inline: 4px; }
+  #replayViewer :is(button, select) { height: 42px; }
+  #replayViewer .replay-views select { padding-inline: 2px 0; }
+  .replay-info { white-space: normal; }
+  #replayViewer header { gap: 5px; }
+  #replayViewer .replay-tools button { padding-inline: 6px; }
+  #replayRanking::after { margin-left: 3px; }
+  .replay-detail { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #replayTelemetry { font-size: 11px; }
+  #replayViewer .replay-views { justify-content: space-between; }
+  #replayCamera { min-width: 88px; }
+}
+@media (max-width: 390px) {
+  #replayViewer .replay-views select { font-size: 11px; }
+  #replayViewer #replayCamera { min-width: 94px; }
+  #replayRate { min-width: 42px; flex-basis: 10px; }
+  [data-step="mode"] .paddock-brand, [data-step="online"][data-online-view="lobby"] .paddock-nav h1 { display: none; }
+  [data-step="mode"] .paddock-tools { margin: auto; }
+}
+/* 横屏可用高度较小，把时间轴放到场景下方，保留近机位的整台车。 */
+@media (orientation: landscape) and (max-height: 540px) {
+  #game.replay-active { --dock: calc(78px + max(6px, env(safe-area-inset-bottom))); }
+  #game.replay-active #cv { height: calc(100% - var(--dock)); }
+  #replayViewer { padding-bottom: 0; }
+  .replay-stage { margin-bottom: var(--dock); padding-block: 4px; }
+  #replayControls {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    height: var(--dock);
+    width: 100%;
+    padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+    border-radius: 0;
+    border-width: 1px 0 0;
+    background: #07182e;
+  }
+  #replayViewer :is(button, select) { height: 38px; }
+}
+@media (orientation: landscape) and (max-height: 540px) and (max-width: 680px) {
+  #game.replay-active { --dock: calc(121px + max(6px, env(safe-area-inset-bottom))); }
+}

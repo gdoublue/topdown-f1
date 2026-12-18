@@ -25,7 +25,7 @@ function driver(car, out, dt, otherCars) {
 
 **函数名不需要、也不应该叫 superDriver** —— 内置算法默认也是用 `const driver = ...` 绑定的；名字写错会在编辑器下方直接报错「没有找到 driver(...)」，不会静默回退。
 
-方程式混战可以在「驾驶算法」里选 **astraDriver**，也可以在自定义 `driver` 中调用 `astraDriver(car, out, dt, otherCars)`。请传入完整的 `otherCars`，让算法看到前车和并排车辆。覆盖踏板时记得同步更新 `out.throttle` 与 `out.brakeAnalog`，这两个模拟量的范围都是 0 到 1。
+方程式混战可以在「驾驶算法」里选 **astraDriverV2** 或原版 **astraDriver**。自定义 `driver` 可直接调用 `astraDriverV2(car, out, dt, otherCars)`。请传入完整的 `otherCars`，让算法看到前车和并排车辆。覆盖踏板时记得同步更新 `out.throttle` 与 `out.brakeAnalog`，这两个模拟量的范围都是 0 到 1。
 
 ### 四个参数速查
 
@@ -310,6 +310,7 @@ if (geo.gapFrontRear < 0 && geo.gapLateral < 0) { /* 已经贴上，赶紧减速
 | `evaluateTrafficAndOvertake(car, otherCars, ti, dt)` | 内置跟车 / 超车决策。返回 `{ targetX, targetY, shouldSlow, speedCap, steerBias, emergencyBrake, isOvertaking }`。 |
 | `getCarDistance(a, b)` | 返回 `{ sLon, dLat, gapFrontRear, gapLateral, distCenter }`。sLon > 0 表示 b 在 a 前方；gap 为净空隙（负值 = 包围盒重叠）。 |
 | `astraDriver(car, out, dt, otherCars)` | 方程式混战算法。预先计算赛车线和弯速，混战中预测未来约 1.26 秒的车距与赛道边界，联合选择超车方向和制动力。电车与越野车沿用 `superDriver`。 |
+| `astraDriverV2(car, out, dt, otherCars)` | 方程式混战第二版。利用尾流加速，结合车距选择抽头超车时机。驶上草地时限制油门，降低驱动轮打滑风险。 |
 | `zenithDriver(car, out, dt, otherCars)` | 默认驾驶算法，按等弧长网格规划速度和转向。 |
 | `superDriver(car, out, dt, otherCars)` | 三点前瞻、`getSuperCornerCap` 弯速表、闭环刹车与超车状态机。编辑器可直接载入它的调用模板。 |
 

@@ -32,32 +32,19 @@ console.log("======================================================");
     e.car.lapStart = performance.now();
   }
 
-  // 设定人类幽灵在前方 (x: 200, y: 470, speed: 50)
-  // 直接写幽灵坐标：本用例验的是"AI 追尾人类时的单向处罚"，
-  // 不走 setPlayerState —— 那里有反作弊位移钳制，会把这个瞬移样本丢掉。
-  const humanGhost = sim.ghosts.get("human-1").car;
-  humanGhost.x = 200;
-  humanGhost.y = 470;
-  humanGhost.angle = 0;
-  humanGhost.speed = 50;
-  humanGhost.lap = 1;
-  humanGhost.raceDist = 200;
-
-  // 设定 AI 在人类正后方，初速更快 (x: 198, y: 470, speed: 120)，产生重叠追尾
+  // 玩家刚上报有效位姿，AI 在本步末与其车尾重叠。速度低于极速上限，避免限速误判为碰撞减速。
   const ai = sim.aiEntries[0].car;
-  ai.x = 198;
-  ai.y = 470;
-  ai.speed = 120;
-  const initialHumanX = humanGhost.x;
+  ai.speed = 70;
+  const now = performance.now();
+  const state = { x: ai.x + 7.5, y: ai.y, speed: 50, angle: 0, st: now };
+  assert.ok(sim.setPlayerState("human-1", state, now));
+  sim.tick(1 / 30, now + 33);
 
-  // 执行一次 tick
-  sim.tick(0.033, performance.now());
-
-  // 验证：人类幽灵坐标没有被服务端篡改
-  assert.strictEqual(sim.ghosts.get("human-1").car.x, initialHumanX, "人类坐标不可被服务端篡改");
-  // 验证：AI 车作为后车受到了阻挡和减速惩罚
-  assert.ok(ai.speed < 120, `AI 追尾人类后必须减速，当前速度: ${ai.speed}`);
-  console.log(`✓ AI 追尾人类防穿透通过: 人类坐标严格锁定在 ${initialHumanX}，AI 速度由 120 降为 ${ai.speed.toFixed(1)}`);
+  const human = sim.ghosts.get("human-1").car;
+  assert.strictEqual(human.x, state.x);
+  assert.strictEqual(human.speed, state.speed);
+  assert.ok(ai.speed >= 50 && ai.speed < 60, "AI 追尾时应消耗大部分相对速度");
+  console.log("✓ AI 追尾人类防穿透通过，AI 速度由 70 降为", ai.speed.toFixed(1));
 }
 
 console.log("\n======================================================");

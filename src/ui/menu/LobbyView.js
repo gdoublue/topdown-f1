@@ -5,6 +5,7 @@ const icons = {
   race: '<path d="m4 5 7 7-7 7m9-14 7 7-7 7" stroke-width="3.6"/>',
   close: '<path d="M5 5l14 14M5 19 19 5"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3.3"/>',
+  replay: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 8v8l6-4Z" fill="currentColor" stroke="none"/>',
   chat: '<path d="M3 5q0-2 2-2h14q2 0 2 2v11q0 2-2 2h-9l-6 4v-4q-1 0-1-2Z"/><path d="M8 9h8m-8 4h4"/>',
   wheel: '<circle cx="12" cy="12" r="9.5"/><path d="M3 10q9-4 18 0m-18 1q7 1 8 10m10-10q-7 1-8 10"/><circle cx="12" cy="12" r="1"/>',
   switch: '<path d="M3 8h17l-4-4M21 16H4l4 4"/>',
@@ -26,6 +27,9 @@ const modes = [
      <path stroke="none" fill="currentColor" d="M17 11q5-3.3 10-3v9q5 0 10 1.7v9q5 1.5 10.5 1.5v9Q42 38 37 36.7v-9Q32 26 27 26v9q-5-.3-10 3v-9q5-3.3 10-3v-9q-5-.3-10 3Zm20-1.3q5 1.5 10.5 1.5v9Q53 20 58 18v9q-5 2-10.5 2.2v-9q-5.5 0-10.5-1.5Z"/>`],
   ["solo", "单人计时赛", "挑战最快单圈",
     `<circle cx="33" cy="35" r="21"/><path d="M27 6h12M33 6v7m17 8 4-4m-2-3 5 5M33 21v2M19 35h2m24 0h2M33 47v2m0-14 8-9"/><circle cx="33" cy="35" r="2.5"/>`],
+  ["training", "教学模式", "跟随悬浮箭头练走线",
+    `<path d="M5 56 18 10M59 56 46 10" stroke-width="3"/>
+     <path fill="currentColor" stroke="none" d="m22 21 10-14 10 14-10-5Zm-4 17 14-18 14 18-14-7Zm-4 21 18-23 18 23-18-9Z"/>`],
   ["online", "联机对战", "好友开房 · 全服排行",
     `<circle cx="25" cy="22" r="10"/><path d="M6 51v-3c0-19 38-19 38 0v3ZM41 12a10 10 0 0 1 0 20m4 4q13 1 13 15h-7"/>`],
 ];
@@ -41,6 +45,7 @@ export function lobbyMarkup(online) {
         <button id="backToModeBtn" class="nav-btn hidden" type="button">${icon("back")}<span id="qqBackLabel">返回大厅</span></button>
         <h1 id="startTitle">竞速大厅</h1>
         <div class="paddock-tools">
+          <button id="replayImport" class="nav-btn" type="button" title="打开本地 .gpr 文件">${icon("replay")}<span>导入回放</span></button>
           <button id="qqSpectateBtn" class="nav-btn" type="button" title="观看 AI 比赛">${icon("eye")} AI 观战</button>
           <button id="lobbyChatBtn" class="nav-btn hidden" type="button" aria-label="车手聊天" aria-controls="chatPanel" aria-expanded="false">
             ${icon("chat")}<span>聊天</span><b hidden></b>
@@ -69,7 +74,7 @@ export function lobbyMarkup(online) {
       <footer class="driving-keys">
         <span><kbd>W / J</kbd> 油门</span><span><kbd>空格</kbd> 轻刹</span>
         <span><kbd>S / ↓</kbd> 重刹 / 倒车</span><span><kbd>A D / ← →</kbd> 转向</span>
-        <span><kbd>V</kbd> 切换视角</span><span><kbd>B</kbd> 自动驾驶</span>
+        <span><kbd>V</kbd> 切换视角</span><span class="auto-key"><kbd>B</kbd> 自动驾驶</span>
         <span><kbd>Enter</kbd> 复位赛道</span><span><kbd>Esc</kbd> 返回</span>
       </footer>
     </div>`;

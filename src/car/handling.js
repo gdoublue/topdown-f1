@@ -3,7 +3,9 @@ import { clamp } from "../utils.js";
 
 // 游戏底盘尺寸（米）。前轮最大等效转角用弧度，yawResponse 用 1/s。
 function chassis(spec) {
-  return Object.freeze({ ...spec, wheelbase: spec.frontX - spec.rearX });
+  const wheelbase = spec.frontX - spec.rearX;
+  // 横摆惯量除以车重（m²），碰撞和两轴轮胎力使用同一标尺，方程式约为 3 m²。
+  return Object.freeze({ ...spec, wheelbase, yawInertia: 0.245 * wheelbase ** 2 });
 }
 
 export const FORMULA = chassis({

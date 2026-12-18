@@ -765,7 +765,7 @@ function renderRoom() {
       <div class="ol-seat-main">
         <div class="ol-seat-top">
           <span class="ol-seat-nick">${escapeHtml(p.nickname || "车手")}${isMe ? '<small class="ol-you">YOU</small>' : ""}</span>
-          <span class="ol-src ${isHostRow ? "tag-race" : (p.ready ? "ready" : "")}">${isHostRow ? "👑 房主" : (p.ready ? "✔ 已就绪" : "⏳ 未就绪")}</span>
+          <span class="ol-src ${isHostRow ? "tag-race" : (p.ready ? "ready" : "")}">${p.replaying ? "回放中" : isHostRow ? "👑 房主" : (p.ready ? "✔ 已就绪" : "⏳ 未就绪")}</span>
         </div>
         <div class="ol-seat-car">${p.carId ? escapeHtml(carLabel(p.carId)) + `<small class="ol-num">${num}</small>` : '<span class="ol-none">正在挑选赛车…</span>'}</div>
       </div>
@@ -789,10 +789,10 @@ function renderRoom() {
   const track = TRACKS.find(t => t.id === room.trackId);
   const car = carConfig(myCarId) || AI_CONFIGS[0];
   if (inRace || iAmSpectating) closeRacePicker();
-  const othersReady = racers.filter(p => p.id !== room.hostId).every(p => p.carId && p.ready);
+  const othersReady = racers.filter(p => !p.replaying && p.id !== room.hostId).every(p => p.carId && p.ready);
   const canStart = !inRace && isHost && racers.length > 0 && !!myCarId && othersReady;
   const waitingNames = racers
-    .filter(p => p.id !== room.hostId && (!p.carId || !p.ready))
+    .filter(p => !p.replaying && p.id !== room.hostId && (!p.carId || !p.ready))
     .map(p => p.nickname || "车手");
   const startReason = inRace
     ? "本场比赛进行中"
@@ -807,7 +807,7 @@ function renderRoom() {
   const viewerText = viewers.length ? ` · 👀${viewers.length}` : "";
   const autoStartMs = Number(room.autoStartInMs) || 0;
   const autoStartText = autoStartMs > 0 ? ` (${Math.ceil(autoStartMs / 1000)}s)` : "";
-  const hasOtherRacers = racers.some(p => p.id !== room.hostId);
+  const hasOtherRacers = racers.some(p => !p.replaying && p.id !== room.hostId);
   const startBtnHint = hasOtherRacers
     ? "房主无需准备 · 全员就绪 5 秒后自动开始"
     : "单人房主可直接点击开始比赛";
@@ -858,7 +858,7 @@ function renderRoom() {
   const myCarHtml = iAmSpectating
     ? `<div class="ol-setup-card ol-car-card is-spectating">
         <span class="ol-box-title">👀 观赛模式</span>
-        <p class="ol-spec-note">观赛不占用参赛席位，可随时在比赛中自由切换跟随任意车手。</p>
+        <p class="ol-spec-note">观赛不占用参赛席位。可以跟随任意车手，也可以在小地图上选择场边固定机位。</p>
       </div>`
     : `<div class="ol-setup-card ol-car-card">
         <div class="ol-box-head">

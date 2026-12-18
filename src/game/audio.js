@@ -8,6 +8,7 @@ import { canRollOnWheels } from "../car/crash.js";
 import { drivenSpeed } from "../car/grassTraction.js";
 import { createElectricMotor } from "./electricMotor.js";
 import { createImpactAudio } from "./impactAudio.js";
+import { createTracksideMixer, createTrafficMixer } from "./tracksideAudio.js";
 import { createFormulaEngine, formulaGear } from "./formulaEngine.js";
 import { currentTrackId, LAP_LENGTH } from "../track/geometry.js";
 import { PHYS } from "../config.js";
@@ -16,7 +17,10 @@ import { clamp } from "../utils.js";
 const OFFROAD_FILE = "./music/offroad_engine_loop.mp3";
 
 // Web Audio 上下文与主混音总线
-let actx = null, master = null;
+let actx = null, master = null, onboard = null;
+let trackside = null, traffic = null;
+let carTone, carLevel, feedback;
+let cabinMix = 0;
 let impactAudio;
 let electricMotor = null, offroadLayer = null;
 let loadingTruck = false;
@@ -155,7 +159,18 @@ export function prepareAudio() {
     limiter.attack.value = 0.008;
     limiter.release.value = 0.15;
     master.connect(limiter).connect(actx.destination);
-    impactAudio = createImpactAudio(actx, master);
+    onboard = actx.createGain();
+    onboard.connect(master);
+    impactAudio = createImpactAudio(actx, onboard);
+
+    // 自车单独混音，头盔/车窗滤波和近车让位都不影响提示音、碰撞或对手声道。
+    carLevel = actx.createGain();
+    carTone = actx.createBiquadFilter();
+    carTone.type = "lowpass";
+    carTone.frequency.value = 12500;
+    carTone.Q.value = .6;
+    feedback = actx.createGain();
+    feedback.connect(carTone).connect(carLevel).connect(onboard);
 
     // ==========================================
     // 搭建 F1 / 赛车 DSP 引擎总线
@@ -164,7 +179,7 @@ export function prepareAudio() {
     f1MixBus.gain.value = 0; // 默认静音
 
     const noiseBuf = generateNoiseBuffer(actx, 1.2);
-    electricMotor = createElectricMotor(actx, master, noiseBuf);
+    electricMotor = createElectricMotor(actx, carTone, noiseBuf);
     driveEngine = createFormulaEngine(actx, f1MixBus, noiseBuf);
 
     // 2. 极轻柔软限幅（保持干净圆润的游戏声浪）
@@ -220,8 +235,8 @@ export function prepareAudio() {
     f1WetGain = actx.createGain();
     f1WetGain.gain.value = 0.24;
 
-    f1LP.connect(f1DryGain).connect(master);
-    f1LP.connect(f1Convolver).connect(f1WetGain).connect(master);
+    f1LP.connect(f1DryGain).connect(carTone);
+    f1LP.connect(f1Convolver).connect(f1WetGain).connect(carTone);
 
     // ==========================================
     // 独立温和刹车声音总线（碳陶刹车盘机械咬合，低通 550Hz，纯程序化）
@@ -234,7 +249,7 @@ export function prepareAudio() {
     brakeFilter.frequency.value = 420; // 低沉柔和的制动阻尼反馈，杜绝沙沙白噪感
     brakeGain = actx.createGain();
     brakeGain.gain.value = 0;
-    brakeSource.connect(brakeFilter).connect(brakeGain).connect(master);
+    brakeSource.connect(brakeFilter).connect(brakeGain).connect(feedback);
     brakeSource.start();
 
     // ==========================================
@@ -249,7 +264,7 @@ export function prepareAudio() {
     skidFilter.Q.value = 1.35;
     skidGain = actx.createGain();
     skidGain.gain.value = 0;
-    skidSource.connect(skidFilter).connect(skidGain).connect(master);
+    skidSource.connect(skidFilter).connect(skidGain).connect(carTone);
     skidSource.start();
 
     squealOsc = actx.createOscillator();
@@ -261,7 +276,7 @@ export function prepareAudio() {
     squealFilter.Q.value = 2.2;
     squealGain = actx.createGain();
     squealGain.gain.value = 0;
-    squealOsc.connect(squealFilter).connect(squealGain).connect(master);
+    squealOsc.connect(squealFilter).connect(squealGain).connect(carTone);
     squealOsc.start();
 
     // ==========================================
@@ -278,7 +293,7 @@ export function prepareAudio() {
     kerbFilter.frequency.value = 260;
     kerbGain = actx.createGain();
     kerbGain.gain.value = 0;
-    kerbOsc.connect(kerbFilter).connect(kerbGain).connect(master);
+    kerbOsc.connect(kerbFilter).connect(kerbGain).connect(feedback);
     kerbOsc.start();
 
     // ==========================================
@@ -292,7 +307,7 @@ export function prepareAudio() {
     grassFilter.frequency.value = 380;
     grassGain = actx.createGain();
     grassGain.gain.value = 0;
-    grassSource.connect(grassFilter).connect(grassGain).connect(master);
+    grassSource.connect(grassFilter).connect(grassGain).connect(carTone);
     grassSource.start();
 
     // ==========================================
@@ -307,7 +322,7 @@ export function prepareAudio() {
     windFilter.Q.value = 0.72;
     windGain = actx.createGain();
     windGain.gain.value = 0;
-    windSource.connect(windFilter).connect(windGain).connect(master);
+    windSource.connect(windFilter).connect(windGain).connect(carTone);
     windSource.start();
   } catch (e) {
     // 某些浏览器要求在用户手势中创建上下文，允许首次交互时重试。
@@ -329,9 +344,10 @@ export async function prepareCarAudio(cars) {
     src.loop = true;
     const gain = actx.createGain();
     gain.gain.value = 0;
-    src.connect(gain).connect(master);
+    src.connect(gain).connect(carTone);
     src.start();
     offroadLayer = { src, gain };
+    driveEngine.samples.truck = buffer;
   } catch {
     // 可选录音不可用时保留风噪、轮胎和碰撞声。
   } finally {
@@ -359,7 +375,7 @@ function triggerGearShift(t, isUpshift, gear, spdNorm) {
       tg.gain.setValueAtTime(0.001, t);
       tg.gain.linearRampToValueAtTime(vol, t + 0.006);
       tg.gain.exponentialRampToValueAtTime(0.001, t + dur);
-      thump.connect(tg).connect(master);
+      thump.connect(tg).connect(feedback);
       thump.start(t);
       thump.stop(t + dur + 0.015);
 
@@ -372,7 +388,7 @@ function triggerGearShift(t, isUpshift, gear, spdNorm) {
       cg.gain.setValueAtTime(0.001, t);
       cg.gain.linearRampToValueAtTime(0.038, t + 0.004);
       cg.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
-      click.connect(cg).connect(master);
+      click.connect(cg).connect(feedback);
       click.start(t);
       click.stop(t + 0.035);
     } else {
@@ -392,7 +408,7 @@ function triggerGearShift(t, isUpshift, gear, spdNorm) {
       bg.gain.setValueAtTime(0.001, t);
       bg.gain.linearRampToValueAtTime(vol, t + 0.012);
       bg.gain.exponentialRampToValueAtTime(0.001, t + dur);
-      blip.connect(lp).connect(bg).connect(master);
+      blip.connect(lp).connect(bg).connect(carTone);
       blip.start(t);
       blip.stop(t + dur + 0.015);
     }
@@ -415,7 +431,7 @@ function triggerOverrunCrackle(t, intensity = 1.0) {
     g.gain.setValueAtTime(0.001, t);
     g.gain.linearRampToValueAtTime(vol, t + 0.008);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g).connect(master);
+    o.connect(g).connect(carTone);
     o.start(t);
     o.stop(t + dur + 0.01);
   } catch (e) {}
@@ -451,6 +467,9 @@ export function setupAudio() {
 export function silenceAudio() {
   if (!ready || !actx) return;
   const t = actx.currentTime;
+  stopTrackside(t);
+  stopTraffic();
+  cabinMix = 0;
   rpm = 0.05;
   audibleCar = null;
   overrunActive = false;
@@ -500,10 +519,51 @@ function calculateGearAndRpm(spdNorm, prevGear) {
 
 const NO_CTRL = { up: false, brake: 0 };
 
+function stopTraffic() {
+  traffic?.stop();
+  traffic = null;
+}
+
+function mixFollowView(t, dt, car, cars, view, formula) {
+  let proximity = 0;
+  if (!muted && cars?.length > 1) {
+    traffic ??= createTrafficMixer(actx, onboard, driveEngine.samples, car);
+    proximity = traffic.update(cars, dt, view, t);
+  } else stopTraffic();
+
+  // 镜头进入座舱时逐渐收掉高频，封闭式车厢的隔音更强。
+  cabinMix = view?.cabin ?? 0;
+  const cutoff = 12500 * ((formula ? 3200 : 1650) / 12500) ** cabinMix;
+  carTone.frequency.setTargetAtTime(cutoff, t, .035);
+  feedback.gain.setTargetAtTime(.4 + .6 * cabinMix, t, .035);
+  carLevel.gain.setTargetAtTime(1 - .32 * proximity, t, .045);
+}
+
+function stopTrackside(t) {
+  if (!trackside) return;
+  trackside.stop(t);
+  trackside = null;
+  onboard.gain.setTargetAtTime(1, t, .018);
+}
+
+// 只为固定机位创建场边声源。切机位或回放跳转时丢弃前一段的传播历史和反射尾音。
+export function updateTracksideAudio(cars, station, dt, reset = false) {
+  if (!ready || !actx) return;
+  if (!trackside || trackside.station !== station || reset) {
+    if (trackside) trackside.stop();
+    else {
+      silenceAudio();
+      onboard.gain.setTargetAtTime(0, actx.currentTime, .012);
+    }
+    trackside = createTracksideMixer(actx, master, driveEngine.samples, station);
+  }
+  trackside.update(cars, dt);
+}
+
 // ----------------------------------------------------
 // 每帧驱动：严格遵循游戏生命周期（面板打开/未开赛强制绝对静音）
 // ----------------------------------------------------
-export function updateAudio(car, input, dt, racing) {
+export function updateAudio(car, input, dt, racing, cars, view) {
   if (!ready || !actx) return;
   const t = actx.currentTime;
 
@@ -516,6 +576,7 @@ export function updateAudio(car, input, dt, racing) {
   }
 
   // 开赛状态处理
+  stopTrackside(t);
   if (car !== audibleCar) syncCarAudio(car);
   const ctrl = input || NO_CTRL;
   const spd = Math.abs(car.speed || 0);
@@ -527,6 +588,7 @@ export function updateAudio(car, input, dt, racing) {
   const offroad = chassis === TRUCK;
   const formula = chassis === FORMULA;
   const electric = !formula && !offroad;
+  mixFollowView(t, dt, car, cars, view, formula);
   const brakeIntensity = brakeLoad(car);
   const braking = brakeIntensity > 0;
   const pedal = car.isRemote ? Number(!!car.inUp) : car.throttlePress ?? (ctrl.up ? ctrl.throttle ?? 1 : 0);
@@ -594,13 +656,13 @@ export function updateAudio(car, input, dt, racing) {
     // 纯电车型：顺滑安静的电机加速声
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(0, t, 0.05);
     if (offroadLayer) offroadLayer.gain.gain.setTargetAtTime(0, t, 0.1);
-    electricMotor.update(t, wheelSpeed, wheelNorm, load, brakeIntensity);
+    electricMotor.update(t, wheelSpeed, wheelNorm, load, brakeIntensity, cabinMix);
   } else if (offroad) {
     // 越野卡车：克制的引擎声
     if (f1MixBus) f1MixBus.gain.setTargetAtTime(0, t, 0.05);
     electricMotor?.silence(t);
     if (offroadLayer) {
-      const vol = (0.08 + rpm * 0.11) * (throttle ? 1 : 0.65);
+      const vol = (0.08 + rpm * 0.11) * (throttle ? 1 : 0.65) * (1.18 - .38 * cabinMix);
       offroadLayer.gain.gain.setTargetAtTime(vol, t, 0.08);
       offroadLayer.src.playbackRate.setTargetAtTime(0.78 + rpm * 0.60, t, 0.06);
     }
@@ -613,8 +675,8 @@ export function updateAudio(car, input, dt, racing) {
     const inStands = currentTrackId === "shanghai" && (s > LAP_LENGTH - 150 || s < 220);
     const underBridge = inStands && (Math.abs(s - 51) < 11 || Math.abs(s - 211) < 11);
     const reflection = underBridge ? 0.44 : inStands ? 0.27 : 0.105;
-    f1WetGain.gain.setTargetAtTime(reflection, t, underBridge ? 0.038 : 0.12);
-    driveEngine(t, dt, rpm, load, shiftCutTimer > 0, blipTimer > 0);
+    f1WetGain.gain.setTargetAtTime(reflection * (1.3 - .85 * cabinMix), t, underBridge ? 0.038 : 0.12);
+    driveEngine.update(t, dt, rpm, load, shiftCutTimer > 0, blipTimer > 0, cabinMix);
     f1LP.frequency.setTargetAtTime(1650 + rpm * 2900 + load * 1200, t, 0.032);
   }
 
@@ -642,8 +704,10 @@ export function updateAudio(car, input, dt, racing) {
     const slipScrub = clamp((absSlip - 0.022) / 0.075, 0, 1);
     const scrubAmt = paved * Math.max(cornerScrub, slipScrub, skidVal * 0.9);
     const spdFactor = clamp((spd - 6) / 26, 0, 1);
-    const targetSkidVol = scrubAmt > 0.02 ? clamp(scrubAmt * spdFactor * 0.24, 0, 0.24) : 0;
-    skidGain.gain.setTargetAtTime(targetSkidVol, t, targetSkidVol > 0 ? 0.05 : 0.14);
+    // 车外能听到直道滚动声，侧滑时仍保留原有的抓地提示。
+    const rolling = paved * spdNorm * (.09 - .065 * cabinMix);
+    const skid = scrubAmt > .02 ? scrubAmt * spdFactor * .24 : 0;
+    skidGain.gain.setTargetAtTime(Math.min(.24, rolling + skid), t, skid > 0 ? .05 : .14);
     // 频率随速度与滑移平缓上扬（680Hz → 1120Hz），清晰听出过弯吃紧程度
     skidFilter.frequency.setTargetAtTime(680 + spdNorm * 240 + scrubAmt * 220, t, 0.06);
   }
@@ -694,15 +758,16 @@ export function updateAudio(car, input, dt, racing) {
   // ----------------------------------------------------
   if (windGain && windFilter) {
     const windAmt = clamp((spd - 38) / 62, 0, 1);
-    const targetWindVol = windAmt > 0 ? (windAmt * windAmt * 0.21) : 0;
+    const targetWindVol = windAmt * windAmt * (.27 - cabinMix * (formula ? .10 : .20));
     windGain.gain.setTargetAtTime(targetWindVol, t, 0.10);
-    windFilter.frequency.setTargetAtTime(280 + windAmt * 440, t, 0.10);
+    windFilter.frequency.setTargetAtTime(280 + windAmt * (640 - 310 * cabinMix), t, 0.10);
   }
 }
 
 // 切换视角赛车时，瞬时同步引擎音频转速到该车
 export function syncCarAudio(car) {
   if (!car) return;
+  stopTraffic();
   audibleCar = car;
   const spd = drivenSpeed(car);
   const v = clamp(spd / Math.max(40, car.perf?.maxSpeed?.[0] || PHYS.maxSpeed[0]), 0, 1);
@@ -718,7 +783,7 @@ export function syncCarAudio(car) {
 
 // 倒计时 / 提示音（柔和包络，清爽悦耳不刺耳）
 export function beep(freq, dur, vol = 0.10) {
-  if (!ready || !actx) return;
+  if (!ready || !actx || trackside) return;
   try {
     const t = actx.currentTime;
     const o = actx.createOscillator();
@@ -728,7 +793,7 @@ export function beep(freq, dur, vol = 0.10) {
     g.gain.setValueAtTime(0.001, t);
     g.gain.linearRampToValueAtTime(vol, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g).connect(master);
+    o.connect(g).connect(onboard);
     o.start(t);
     o.stop(t + dur + 0.02);
   } catch (e) {}
@@ -758,12 +823,13 @@ export function finishSound() {
 
 export function playImpacts(listener, hits) {
   if (!ready || muted || !hits.length || actx.state !== "running") return;
-  impactAudio(listener, hits);
+  impactAudio(traffic?.listener ?? listener, hits, trackside?.impacts);
 }
 
 // 调试/测试用状态
 export function audioState() {
-  return { ready, started, muted, rpm: Math.round(rpm * 100) / 100, gear: currentGear, music: false };
+  return { ready, started, muted, rpm: Math.round(rpm * 100) / 100, gear: currentGear, music: false,
+    trackside: !!trackside, voices: trackside?.size ?? 0, rivals: traffic?.size ?? 0, cabin: cabinMix };
 }
 
 if (import.meta && import.meta.hot) {

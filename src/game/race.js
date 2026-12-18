@@ -133,7 +133,7 @@ export function updateCarLap(car, now = performance.now(), r = race) {
     car.lap = (car.lap || 1) + 1;
     const maxLaps = effectiveLaps(currentTrack?.laps);
     const lapLen = LAP_LENGTH || 5000;
-    if (car.lap > maxLaps) {
+    if (!car.training && car.lap > maxLaps) {
       const raceT = car.raceStart != null ? car.raceStart : (r.raceStart != null ? r.raceStart : 0);
       car.total = now - raceT;
       car.finished = true;

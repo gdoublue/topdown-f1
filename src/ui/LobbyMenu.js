@@ -110,7 +110,8 @@ export class LobbyMenu {
 
   showRaceRoom(mode, setup) {
     this._switchSection("room");
-    this._setHeader(mode === "solo" ? "单人计时赛" : "竞速大奖赛");
+    this._setHeader(mode === "training" ? "教学模式" : mode === "solo" ? "单人计时赛" : "竞速大奖赛");
+    if (mode === "training") this.root.querySelector("#autopilotOpenBtn").classList.add("hidden");
     this.room.show(mode, setup);
   }
 

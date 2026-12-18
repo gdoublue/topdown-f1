@@ -57,7 +57,9 @@ export function createFormulaEngine(ctx, bus, noise) {
     };
   }
 
-  const exhaust = layer(combustion(ctx), "lowpass", 2000, 0.48);
+  // 车内与场边只共享原始音频缓冲，滤波、播放速率和各车的包络互相独立。
+  const samples = { exhaust: combustion(ctx), noise, mechanical: null, truck: null };
+  const exhaust = layer(samples.exhaust, "lowpass", 2000, 0.48);
   const induction = layer(noise, "lowpass", 360, 0.7);
   const intake = layer(noise, "bandpass", 900, 0.85);
   const turbo = layer(noise, "bandpass", 1600, 15);
@@ -68,12 +70,14 @@ export function createFormulaEngine(ctx, bus, noise) {
     .then(r => r.arrayBuffer())
     .then(bytes => ctx.decodeAudioData(bytes))
     .then(buf => {
-      if (ctx.state !== "closed") mechanical = layer(buf, "lowpass", 650, 0.7);
+      if (ctx.state === "closed") return;
+      samples.mechanical = buf;
+      mechanical = layer(buf, "lowpass", 650, 0.7);
     })
     .catch(() => {});
 
   let boost = 0;
-  return (t, dt, rpm, load, cut, blip) => {
+  function update(t, dt, rpm, load, cut, blip, cabin = 0) {
     const open = Math.max(load, blip ? 0.84 : 0);
     const target = open * rpm;
     boost += (target - boost) * (1 - Math.exp(-dt * (target > boost ? 4.5 : 3.2)));
@@ -81,10 +85,12 @@ export function createFormulaEngine(ctx, bus, noise) {
     const gain = (0.10 + open * 0.235) * (cut ? 0.16 : 1);
     const lag = cut ? 0.005 : 0.023;
     const rate = rpm * (1 + Math.sin(t * 51) * (rpm < 0.31 ? 0.015 : 0.002));
-    exhaust(t, rate, gain * (0.62 + 0.38 * rpm), 850 + rpm * (940 + open * 2800), lag);
-    mechanical?.(t, rate * redline / 8400, 0.106 + gain * 0.44, 380 + open * 560, lag);
+    // 追尾镜头靠近尾管，座舱里更多声音经动力总成和车架传入。
+    exhaust(t, rate, gain * (0.62 + 0.38 * rpm) * (1.75 - .88 * cabin), 850 + rpm * (940 + open * 2800), lag);
+    mechanical?.(t, rate * redline / 8400, (0.106 + gain * 0.44) * (.5 + .55 * cabin), 380 + open * 560, lag);
     intake(t, 0.66 + 0.67 * rpm, gain * 0.81 + release * 0.52, 450 + rpm * 1300, 0.035);
     induction(t, 0.39 + rpm * 0.48, 0.035 + open * 0.24, 220 + 210 * rpm, 0.03);
     turbo(t, 1.13 + boost, boost * 0.49 + release * 0.38, 1150 + boost * 2250, 0.065);
-  };
+  }
+  return { update, samples };
 }

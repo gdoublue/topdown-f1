@@ -22,6 +22,11 @@ export class RaceRoom {
             <span>${icon("laps")} 比赛圈数</span>
             <span class="lap-choice"><select aria-label="比赛圈数"></select>${icon("next")}</span>
           </label>
+          <div class="guide-key hidden">
+            <span>${icon("race")}跟线</span>
+            <span>${icon("race")}收油</span>
+            <span>${icon("race")}刹车</span>
+          </div>
         </div>
         <button type="button" class="race-primary launch-race" id="${practice ? "practiceStartBtn" : "lobbyRaceStartBtn"}">
           <span>${practice ? "发车冲榜" : "立即发车"}</span>${icon("race")}
@@ -32,6 +37,9 @@ export class RaceRoom {
     this.gridBtn = root.querySelector(".grid-open");
     this.gridBtn.addEventListener("click", () => this.editGrid());
     this.lapsSelect = root.querySelector("select");
+    this.guideKey = root.querySelector(".guide-key");
+    this.launchLabel = root.querySelector(".launch-race span");
+    this.defaultLabel = this.launchLabel.textContent;
     this.carBtn.addEventListener("click", () => this.chooseCar());
     this.trackBtn.addEventListener("click", () => {
       openRacePicker("track", this.track.id, track => {
@@ -52,7 +60,11 @@ export class RaceRoom {
   show(mode, setup = {}) {
     this.mode = mode;
     if (setup.trackId) this.track = TRACKS.find(t => t.id === setup.trackId) || this.track;
-    if (setup.laps != null && !this.track.linear) this.laps = setup.laps;
+    const training = mode === "training";
+    if (!training && setup.laps != null && !this.track.linear) this.laps = setup.laps;
+    this.lapsSelect.closest("label").classList.toggle("hidden", training);
+    this.guideKey.classList.toggle("hidden", !training);
+    this.launchLabel.textContent = training ? "开始练习" : this.defaultLabel;
     this.renderCar();
     this.renderTrack();
   }
@@ -110,6 +122,7 @@ export class RaceRoom {
     const { grade, category, vmax } = getCarStats(car);
     const field = this.mode === "vs"
       ? `${1 + this.grid.aiSlots.filter(Boolean).length} 车同场`
+      : this.mode === "training" ? "单人练习 · AstraDriver 走线引导"
       : this.mode === "practice" ? "完赛自动上传成绩" : "单人挑战";
     this.carBtn.innerHTML = `
       <img class="show-car" src="${carPreview(car)}" alt="">
@@ -125,7 +138,7 @@ export class RaceRoom {
     const t = getTrackStats(this.track);
     this.trackBtn.innerHTML = `
       <span class="track-cap">
-        <span>${icon("pin")} 比赛赛道</span>
+        <span>${icon("pin")} ${this.mode === "training" ? "练习赛道" : "比赛赛道"}</span>
         <span class="change-btn">${icon("switch")} 更换赛道</span>
       </span>
       <span class="room-map"><img src="${t.thumb}" alt=""></span>
@@ -144,6 +157,7 @@ export class RaceRoom {
   updateDistance() {
     const t = this.track;
     const km = t.length * (this.laps || t.laps) / 1000;
-    this.trackBtn.querySelector(".race-distance").textContent = t.linear ? "单程" : "共 " + km.toFixed(2) + " km";
+    this.trackBtn.querySelector(".race-distance").textContent = t.linear ? "单程"
+      : this.mode === "training" ? "不限圈" : "共 " + km.toFixed(2) + " km";
   }
 }

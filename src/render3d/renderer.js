@@ -9,6 +9,7 @@ import { updateDriverDisplay } from "./car/driver.js";
 import { initEffects3D, updateEffects3D } from "./effects3d.js";
 import { createRearMirrors } from "./mirrors.js";
 import { createShadowController } from "./shadows.js";
+import { createTrainingLine } from "./trainingLine.js";
 export { preloadCars } from "./car/index.js";
 import {
   init3DCamera, update3DCamera, cycleCameraMode, getCamera3DId, getCamera3DLabel, CAMERA_MODES,
@@ -23,6 +24,7 @@ let sun = null;
 let carGroup = null;
 let aiLine = null;
 let aiTargetRing = null;
+let trainingLine = null;
 let mirrors = null;
 const mirrorSets = new Map();
 let cockpitShadows;
@@ -167,11 +169,11 @@ export function setLookLeft3D(on) {
 export function setLookRight3D(on) {
   return setLookRight(on);
 }
-export function resetLookDirection3D() {
-  return resetLookDirection();
+export function resetLookDirection3D(immediate = false) {
+  return resetLookDirection(immediate);
 }
 
-export { getCamera3DLabel, getCamera3DId, getTopPitchDeg, getTopYawDeg, CAMERA_MODES } from "./camera3d.js";
+export { getAudioView3D, getCamera3DLabel, getCamera3DId, getTopPitchDeg, getTopYawDeg, CAMERA_MODES } from "./camera3d.js";
 
 export function getRenderStats3D() {
   if (!renderer) return null;
@@ -253,8 +255,14 @@ export async function prepareGrid3D(cars, focusIndex, isCurrent) {
 export function render3D(cars, focusIndex, dt, opts = {}) {
   if (!renderer) return;
   ensureTrack();
-  const focusCar = cars[focusIndex] || cars[0];
+  // 场边观赛时光影以原取景点为准，遮挡检测随云台转动，选中车手只影响排名面板。
+  const focusCar = opts.trackside ? null : cars[focusIndex] || cars[0];
+  const anchor = opts.trackside?.target ?? focusCar;
   syncVehicles(cars, focusCar, dt);
+  if (focusCar?.training && !trainingLine) {
+    trainingLine = createTrainingLine();
+    scene.add(trainingLine.mesh);
+  }
 
   // ---- AI 探测线 ----
   const inp = opts.aiTarget;
@@ -275,8 +283,8 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
   }
 
   // 车辆跟随使用比赛步长，机位过渡使用实际帧间隔。
+  const focus = carVisuals.get(focusCar);
   if (focusCar) {
-    const focus = carVisuals.get(focusCar);
     const { modelId, cabin, chassis, body } = focus.userData;
     // 镜片位置因车型而异。只挂载当前车型的镜组，切车后不留下上一台的反射。
     const supportsMirrors = modelId === "f1" || cabin;
@@ -299,6 +307,10 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
       cockpitShadows = renderer.shadowMap.enabled;
     }
     update3DCamera(focusCar, dt, opts.viewDt, chassis || (cabin && body) || focus);
+  } else if (opts.trackside) {
+    update3DCamera(null, dt, opts.viewDt, null, opts.trackside);
+  }
+  if (anchor) {
     // 眼点和车内可见性使用同一帧的车身姿态、同一个切换进度。
     const blend = getFirstPersonBlend();
     // 2 米车宽的屏幕投影。近车、焦点车保持全细节，进出阈值错开避免临界处反复切换。
@@ -310,13 +322,14 @@ export function render3D(cars, focusIndex, dt, opts = {}) {
       const distant = v !== focus && camera.position.distanceToSquared(v.position) > limit * limit;
       setDriverView(v, car, v === focus ? blend : 0, distant);
     }
-    updateTrackVisibility(camera, focusCar);
-    const ry = focusCar.roadY || 0;
+    updateTrackVisibility(camera, anchor, !!opts.trackside);
+    const ry = anchor.roadY || 0;
     // 阴影光源严格沿太阳真实矢量方向入射，与天空中物理太阳圆盘位置 100% 同步
-    followSun(focusCar.x, ry, focusCar.y);
-    // 天穹跟随相机 XZ，并传入 dt 驱动程序化高空卷云微风漂移
-    updateSkyDome(focusCar.x, focusCar.y, dt);
+    followSun(anchor.x, ry, anchor.y);
+    updateSkyDome(anchor.x, anchor.y, dt);
   }
+
+  trainingLine?.update(focusCar, dt, getFirstPersonBlend());
 
   // 发车龙门架灯组与 race.lights 联动（倒计时逐组点亮，灯灭发车）
   setGantryLights(race.state === "countdown" ? (race.lights | 0) : 0);

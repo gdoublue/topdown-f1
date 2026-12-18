@@ -6,6 +6,9 @@ export const CAMERA_MODES = [
   { id: "far",   label: "转播远景", short: "远景", dist: 25,   height: 11.5, look: 7,  fov: 54 },
   { id: "top",   label: "俯瞰视角", short: "俯瞰", dist: 0,    height: 148,  look: 2,  fov: 50 },
 ];
+// 场边机位由赛道决定，不参与驾驶镜头的循环和插值。
+export const TRACKSIDE_MODE = { id: "trackside", label: "场边固定机位", short: "固定" };
+export const SPECTATOR_CAMERAS = [...CAMERA_MODES, TRACKSIDE_MODE];
 let modeIdx = 0;
 export function getCamera3DId() {
   return CAMERA_MODES[modeIdx].id;

@@ -17,7 +17,7 @@ body.ai-mode #speedo {
 }
 
 /* ================= 右上角 F1 计时塔 ================= */
-#standingsPanel {
+:is(#standingsPanel, #replayStandings) {
   right: 16px; top: 16px;
   width: 330px;
   max-height: calc(100% - 32px);
@@ -27,7 +27,7 @@ body.ai-mode #speedo {
   overflow: hidden;
   border-top-width: 3px;
 }
-#standingsPanel .panel-header {
+:is(#standingsPanel, #replayStandings) .panel-header {
   margin: 0;
   padding: 9px 12px 8px;
   background:
@@ -38,14 +38,14 @@ body.ai-mode #speedo {
   letter-spacing: 0.18em;
   color: #f1f5f9;
 }
-#standingsPanel .panel-header small {
+:is(#standingsPanel, #replayStandings) .panel-header small {
   font-family: var(--font-num);
   font-size: 10px;
   color: #c3cedb;
   letter-spacing: 0.1em;
 }
 
-#standingsList {
+:is(#standingsList, #replayStandingsList) {
   display: flex; flex-direction: column; gap: 2px;
   padding: 6px;
   max-height: calc(100vh - 190px);
@@ -53,12 +53,12 @@ body.ai-mode #speedo {
   scrollbar-width: thin;
   scrollbar-color: rgba(225, 6, 0, 0.45) transparent;
 }
-#standingsList::-webkit-scrollbar { width: 4px; }
-#standingsList::-webkit-scrollbar-thumb {
+:is(#standingsList, #replayStandingsList)::-webkit-scrollbar { width: 4px; }
+:is(#standingsList, #replayStandingsList)::-webkit-scrollbar-thumb {
   background: rgba(225, 6, 0, 0.42);
   border-radius: 2px;
 }
-#standingsList::-webkit-scrollbar-track { background: transparent; }
+:is(#standingsList, #replayStandingsList)::-webkit-scrollbar-track { background: transparent; }
 
 .standing-row {
   display: grid;

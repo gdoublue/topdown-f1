@@ -130,6 +130,11 @@ const poses = [{ t: 0, x: 1, y: 0, a: Math.PI - 0.01, v: 50 },
   { t: 20, x: 0, y: 0, a: -Math.PI + 0.01, v: 50 }];
 const arc = predictContact(poses, 70);
 assert.ok(Math.abs(arc.angle + Math.PI - 0.06) < 0.001 && arc.y < 0);
+assert.ok(Math.abs(arc.yawRate - 1) < 0.001 && Math.abs(arc.slipAngle) < 0.001);
+// 车头正向右偏，质心仍在直行。预测若直接跟车头走会凭空产生侧撞速度。
+const drift = predictContact([{ t: 0, x: 0, y: 0, a: 0.12, v: 60 },
+  { t: 20, x: 1.2, y: 0, a: 0.12, v: 60 }], 50);
+assert.ok(Math.abs(drift.slipAngle - 0.12) < 1e-6 && Math.abs(drift.y) < 1e-6);
 assert.equal(predictContact(poses, 150), null);
 assert.equal(predictContact([poses[0], { ...poses[1], x: 25 }], 30), null);
 
@@ -197,5 +202,28 @@ assert.ok(follow(0) > follow(3));
   assert.equal(sim.ghosts.get("a").car.speed, 70);
   sim.tick(1 / 30, now + 150);
   assert.equal(ai.slipstream, 0);
+}
+// 玩家从内侧蹭到 AI 后轴，服务端只解算 AI 的失稳，过期车影不能再撞车。
+for (const stale of [false, true]) {
+  const sim = new RaceSim({ ...roster, maxPlayers: 2, fillAI: true }, [
+    { sid: "a", nickname: "A", carId: "ferrari-sf24" },
+  ]);
+  sim.race.state = "racing";
+  const ai = sim.aiEntries[0].car;
+  ai.speed = 70;
+  const state = { st: now, x: ai.x + 70 / 30 - 3.5, y: ai.y + 1.99, angle: -0.05, speed: 70 };
+  sim.setPlayerState("a", state, now);
+  sim.tick(1 / 30, now + (stale ? 150 : 33));
+  assert.equal(ai.axleSlipRef != null, !stale);
+  if (!stale) {
+    assert.ok(ai.contactYaw > 0.1);
+    sim.tick(1 / 30, now + 67);
+    assert.ok(ai.slipAngle > 0.01);
+  }
+  const human = sim.ghosts.get("a").car;
+  assert.equal(human.x, state.x);
+  assert.equal(human.y, state.y);
+  assert.equal(human.speed, state.speed);
+  assert.equal(human.axleSlipRef, null);
 }
 console.log("net race sync OK");

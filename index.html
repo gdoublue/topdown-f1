@@ -19,9 +19,20 @@
     <div class="panel" id="miniWrap">
       <div class="panel-header">
         <span>CIRCUIT MAP</span>
+        <button type="button" id="tracksideToggle" aria-controls="liveStationPanel" aria-expanded="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="5" width="13" height="14" rx="2"/><path d="M15 10 22 6v12l-7-4z"/>
+          </svg>
+          <span>固定机位</span>
+        </button>
         <small id="miniTrackName">🇨🇳 上海国际赛车场</small>
       </div>
       <canvas id="mini" width="210" height="135"></canvas>
+      <section id="liveStationPanel" aria-label="赛道固定机位" hidden>
+        <select id="liveStation" aria-label="选择场边机位"></select>
+        <canvas id="liveCircuit" aria-label="赛道机位与赛车位置" title="点击赛道切换固定机位"></canvas>
+        <button type="button" class="station-home" disabled>↔ 左右拖动画面</button>
+      </section>
     </div>
 
     <!-- 视图工具面板：AI 探测线开关 + 视野缩放系数 -->
@@ -49,7 +60,7 @@
       </div>
       <div class="vt-row" id="camRow">
         <span class="vt-name">机位</span>
-        <div id="camChips" class="speed-chips cam-chips" title="固定机位（也可按 V 键循环切换）"></div>
+        <div id="camChips" class="speed-chips cam-chips" title="按 V 键循环切换视角"></div>
       </div>
       <div class="vt-row" id="lookRow">
         <span class="vt-name">左右看车</span>
@@ -58,7 +69,7 @@
           <button id="lookRightBtn" class="speed-chip look-chip" type="button" title="按住向右看车（快捷键 E）">E 右看</button>
         </div>
       </div>
-      <div class="vt-row">
+      <div class="vt-row" id="zoomRow">
         <span class="vt-name">视野缩放</span>
         <input id="zoomRange" type="range" min="0.1" max="3.5" step="0.05" value="1" title="手动调节镜头远近（越大越近）" />
       </div>
@@ -66,7 +77,7 @@
         <span class="vt-name">比赛倍速</span>
         <div id="speedChips" class="speed-chips" title="快进比赛（在线对战不受影响）· 快捷键 + / -"></div>
       </div>
-      <div class="vt-row vt-val">
+      <div class="vt-row vt-val" id="zoomResetRow">
         <span id="zoomVal">1.00×</span>
         <button id="zoomReset" class="vt-mini" title="恢复默认视野：缩放回到 1.00×，镜头立即回到当前车手">复位视图</button>
       </div>
@@ -102,7 +113,7 @@
       <div id="standingsList"></div>
       <div class="timing-legend">
         <span><i class="legend-purple"></i>最快圈</span>
-        <span><i class="legend-cam"></i>当前镜头</span>
+        <span><i class="legend-cam"></i><span id="liveFocusLabel">当前镜头</span></span>
         <span class="legend-hint">点击行切换车手</span>
       </div>
     </div>
@@ -292,6 +303,18 @@
       </div>
       <p class="track-modal-desc" id="resultsDesc"></p>
       <div id="resultsTable" class="results-table"></div>
+      <div id="replayActions" hidden>
+        <div class="replay-options">
+          <select id="replayChoice" aria-label="选择整场或超车片段"></select>
+          <button type="button" id="replayWatch">▶ 回放</button>
+          <button type="button" id="replaySave">下载回放</button>
+        </div>
+        <div class="replay-note" role="status">
+          <span id="replayNote"></span>
+          <a id="replayLink" hidden>重新下载</a>
+          <button type="button" id="replayShare" hidden>系统分享</button>
+        </div>
+      </div>
       <p id="resultsUpload" class="results-upload"></p>
       <div class="results-actions qq-results-actions">
         <button id="resultsHomeBtn" class="results-btn qq-btn-secondary" type="button">🏠 返回大厅</button>
@@ -327,6 +350,7 @@
           <select id="autopilotAlgoSelect" class="autopilot-algo-select">
             <option value="zenithDriver">🏆 zenithDriver (内置·默认推荐 / 等弧长精确规划)</option>
             <option value="astraDriver">🌠 astraDriver (内置·方程式混战)</option>
+            <option value="astraDriverV2">🌠 astraDriverV2 (内置·尾流超车 / 草地防滑)</option>
             <option value="superDriver">⚡ superDriver (内置·F1出弯极速)</option>
             <option value="geminiDriver">🎯 geminiDriver (内置·双前瞻弯心释放)</option>
             <option value="apexHunter">🏎️ apexHunter (内置·激进贴内切弯)</option>
@@ -399,6 +423,71 @@
       </div>
     </div>
   </div>
+
+  <input hidden type="file" id="replayFile" accept=".gpr,application/octet-stream">
+  <dialog id="replayViewer" aria-label="比赛回放">
+    <div id="replayPan" aria-hidden="true"></div>
+    <header>
+      <div class="replay-info">
+        <b id="replayTitle">比赛回放</b>
+        <div class="replay-detail"><span id="replaySubject"></span><span id="replayTelemetry"></span></div>
+      </div>
+      <div class="replay-tools">
+        <button type="button" id="replayRanking" aria-controls="replayStandings" aria-expanded="false" hidden>
+          <span id="replayRank"></span> 排名
+        </button>
+        <button type="button" id="replayExit" autofocus>退出回放</button>
+      </div>
+    </header>
+    <div id="replayLoading" role="status"></div>
+    <div class="replay-stage">
+      <section id="replayStationPanel" aria-label="赛道固定机位" hidden>
+        <select id="replayStation" aria-label="选择场边机位"></select>
+        <canvas id="replayCircuit" aria-label="赛道机位与赛车位置" title="点击赛道切换固定机位"></canvas>
+        <button type="button" class="station-home" disabled>↔ 左右拖动画面</button>
+      </section>
+      <section class="panel" id="replayStandings" aria-label="当前回放排名" hidden>
+        <div class="panel-header live-header">
+          <span>REPLAY TIMING</span>
+          <small id="replayStandingsHint"></small>
+        </div>
+        <div id="replayStandingsList"></div>
+        <div class="timing-legend">
+          <span><i class="legend-purple"></i>最快圈</span>
+          <span><i class="legend-cam"></i>选中车手</span>
+          <span class="legend-hint" id="replayRankHint">点击行切换车手</span>
+        </div>
+      </section>
+    </div>
+    <section id="replayControls" aria-label="回放控制" hidden>
+      <div class="replay-timeline">
+        <output id="replayTime">00:00</output>
+        <div class="replay-rail">
+          <input id="replaySeek" type="range" min="0" value="0" step="1" aria-label="回放进度">
+          <div id="replayMarks"></div>
+        </div>
+        <span id="replayEnd"></span>
+      </div>
+      <div class="replay-buttons">
+        <div class="replay-transport">
+          <button type="button" id="replayBack" aria-label="后退 10 秒">−10s</button>
+          <button type="button" id="replayPlay">暂停</button>
+          <button type="button" id="replayNext" aria-label="前进 10 秒">+10s</button>
+          <select id="replayRate" aria-label="播放速度">
+            <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+            <option value="2">2×</option><option value="4">4×</option>
+          </select>
+          <button type="button" id="replaySound" aria-pressed="false">声音关</button>
+        </div>
+        <div class="replay-views">
+          <button type="button" id="replayLeft" class="replay-look" aria-label="按住向左看 (Q)" aria-pressed="false"><kbd>Q</kbd> <span>左看</span></button>
+          <button type="button" id="replayRight" class="replay-look" aria-label="按住向右看 (E)" aria-pressed="false"><span>右看</span> <kbd>E</kbd></button>
+          <select id="replayCamera" aria-label="切换机位" aria-keyshortcuts="V" title="按 V 循环切换机位"></select>
+          <select id="replayEvent" aria-label="跳到超车时刻"></select>
+        </div>
+      </div>
+    </section>
+  </dialog>
 
   <!-- 房间分享链接对话框 -->
   <div id="shareModal" class="track-modal-overlay qq-modal-overlay qq-dialog-overlay">

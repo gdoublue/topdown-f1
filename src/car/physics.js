@@ -2,8 +2,9 @@ import { BANK_EXTENSION, RUNOFF, surfaceAt } from "../track/surface.js";
 import { limitPitSpeed, resolvePitContact, updatePitProfile } from "./pitDriving.js";
 import { carContact, applyCarContact, CAR_LENGTH, CAR_WIDTH } from "./contact.js";
 import { resolveWallContact } from "./wallContact.js";
-import { canRollOnWheels, planarVelocity, stepCrash } from "./crash.js";
+import { beginSpin, canRollOnWheels, planarVelocity, stepCrash } from "./crash.js";
 import { brakeDecel, brakeLockTarget, longitudinalUse } from "./braking.js";
+import { AXLE_MIN_SPEED, resetAxleGrip, stepAxleGrip } from "./axleGrip.js";
 import { aeroDecel, coastDecel, driveAccel } from "./powertrain.js";
 import { grassDrive } from "./grassTraction.js";
 // 赛车物理：加减速、转向（抓地极限模型）、路面判定、轮胎印与粒子
@@ -94,6 +95,8 @@ export function createCar(gridPos = 0) {
     yawRate: 0, contactYaw: 0,  // 转向与碰撞分别产生的横摆角速度（rad/s）
     crash: null,
     slipAngle: 0,       // 车身侧偏角 β（rad，速度方向 = angle - slipAngle）
+    axleSlipRef: null,  // 碰撞失稳期间的正常侧偏参考值。null 表示已恢复
+    frontSlide: 0, rearSlide: 0, // 两轴超过抓地峰值后的滑动程度
     brakePress: 0,      // 液压制动压力（0~1，渐进建压与释放）
     brakeLock: 0,       // 方程式前轮抱死程度，影响制动效率与转向
     throttlePress: 0,   // 油门开度（0~1，平滑响应）
@@ -112,7 +115,7 @@ export function createCar(gridPos = 0) {
     skidI: 0,           // 轮胎印强度状态（起印/收印渐变，0 = 无）
     prevWheels: null,
     wheelPos: null,     // 当前帧四轮世界坐标（供 3D 精准单轮锁胎冒烟）
-    slideV: 0           // 草坡侧滑速度（m/s，+ = 车身左侧；仅离路陡坡生效）
+    slideV: 0           // 草坡和撞击带来的额外侧向速度（m/s）
   };
   // 停车状态也要有路面高度/坡度：roadY 平时由 stepCar 每帧刷新，
   // 但发车倒计时期间物理不推进，缺了它车体在 3D 里会停在 y=0，
@@ -433,9 +436,9 @@ export function finishedCarInput(car, aiCtrl) {
 }
 
 export function stepCar(car, dt, input, fx) {
-  // 手动驾驶最多每 1/120 秒积分一次。AI 的控制周期由仿真器决定。
+  // 手动驾驶和碰撞失稳最多每 1/120 秒积分一次，AI 的控制周期保持不变。
   const manual = input.manual || typeof input.steer !== "number";
-  const steps = manual || car.crash ? Math.min(12, Math.max(1, Math.ceil(dt * 120 - 1e-7))) : 1;
+  const steps = manual || car.crash || car.axleSlipRef != null ? Math.min(12, Math.max(1, Math.ceil(dt * 120 - 1e-7))) : 1;
   for (let n = 0; n < steps; n++) stepVehicle(car, dt / steps, input, fx);
 }
 
@@ -469,6 +472,7 @@ function stepDriving(car, dt, input, near) {
   const grass = car.prevWheels && car.grassFraction != null ? car.grassFraction : grassContacts(car, wheels, near);
   stepLongitudinal(car, dt, input, surf, grass, wheels);
   const oldAngle = car.angle;
+  const oldYaw = car.yawRate;
 
   const perf = car.perf || {};
   const latGrip = perf.latGrip ?? PHYS.latGrip;
@@ -509,7 +513,11 @@ function stepDriving(car, dt, input, near) {
     car.contactYaw += car.grassYaw * dt + split * (0.58 - 3.8 * car.brakePress)
       * clamp(car.speed / 12, -1, 1) * dt;
   }
-  if (car.contactYaw) {
+  if (car.axleSlipRef != null && car.speed <= AXLE_MIN_SPEED) {
+    resetAxleGrip(car);
+    car.recoveringGrip = true;
+  }
+  if (car.contactYaw && car.axleSlipRef == null) {
     const drag = surf === 2 ? 4.5 : 7;
     const decay = Math.exp(-dt * drag);
     car.angle += car.contactYaw * (1 - decay) / drag;
@@ -520,9 +528,9 @@ function stepDriving(car, dt, input, near) {
   // 真实轮胎峰值抓地侧偏角：F1 光头胎 ~3.5°、高性能街车/超跑电车 ~5.5°、越野胎 ~6.5°；
   // 逼近极限、重油出弯或踏上草地时车尾自然外摆，速度矢量方向 = angle - slipAngle
   const latDemand = clamp((spd * Math.abs(car.yawRate)) / Math.max(1, latAvail), 0, 1.2);
+  const baseSlipMax = isOffroad ? 0.11 : (isRoadEV ? 0.095 : 0.062);
   let targetSlip = 0;
   if (car.speed > 4 && latDemand > 0.32) {
-    const baseSlipMax = isOffroad ? 0.11 : (isRoadEV ? 0.095 : 0.062);
     const overLim = clamp((latDemand - 0.32) / 0.68, 0, 1.15);
     const powerOversteer = (car.throttlePress > 0.65 && latDemand > 0.60)
       ? 1 + (isOffroad ? 0.28 : (isRoadEV ? 0.24 : 0.12)) * (car.throttlePress - 0.65)
@@ -534,7 +542,7 @@ function stepDriving(car, dt, input, near) {
       baseSlipMax * Math.pow(overLim, 1.65) * powerOversteer * surfSlipMult
     );
   }
-  const prevSlip = car.slipAngle || 0;
+  const prevSlip = car.axleSlipRef ?? car.slipAngle ?? 0;
   // 后轮空转时前轮仍能带动车头转向，车尾会向弯外滑。直行或静止时不人为加横摆。
   const rearSpin = car.wheelSlip ? (car.wheelSlip.rl + car.wheelSlip.rr) / 2 : 0;
   if (rearSpin && car.speed > 0) {
@@ -546,18 +554,31 @@ function stepDriving(car, dt, input, near) {
     ? (isRoadEV || isOffroad ? 9.0 : 11.0)
     : (counterCatch ? 13.5 : 8.5);
   const desired = prevSlip + (targetSlip - prevSlip) * Math.min(1, dt * slipRate);
-  const freeSlip = prevSlip + car.angle - oldAngle;
-  const catchRate = (looseGrip * grass + latAvail * (1 - grass)) / Math.max(1, spd);
-  // 回到铺装路面也要逐步抓回，不能在白线处瞬间改变运动方向。
-  car.slipAngle = grass || car.recoveringGrip
-    ? freeSlip + clamp(desired - freeSlip, -catchRate * dt, catchRate * dt)
-    : desired;
-  car.recoveringGrip = Math.abs(car.slipAngle - desired) > 1e-5;
-  if ((spd < 2.5 && !rearSpin) || car.speed < 0) car.slipAngle *= Math.max(0, 1 - dt * 14);
+  let lateral;
+  if (car.axleSlipRef != null) {
+    lateral = stepAxleGrip(car, dt, {
+      chassis, wheels, oldYaw, desired, peak: baseSlipMax, latAvail, usedLong, traction, looseGrip,
+    });
+    // 侧偏超过约 32° 时小角度轮胎模型不再适用，改由世界坐标下的惯性滑行接管。
+    if (Math.abs(car.slipAngle) > 0.55) {
+      beginSpin(car);
+      return;
+    }
+  } else {
+    const freeSlip = prevSlip + car.angle - oldAngle;
+    const catchRate = (looseGrip * grass + latAvail * (1 - grass)) / Math.max(1, spd);
+    // 回到铺装路面也要逐步抓回，不能在白线处瞬间改变运动方向。
+    car.slipAngle = grass || car.recoveringGrip
+      ? freeSlip + clamp(desired - freeSlip, -catchRate * dt, catchRate * dt)
+      : desired;
+    car.recoveringGrip = Math.abs(car.slipAngle - desired) > 1e-5;
+    if ((spd < 2.5 && !rearSpin) || car.speed < 0) car.slipAngle *= Math.max(0, 1 - dt * 14);
+    lateral = spd * (grass && dt > 0 ? (freeSlip - car.slipAngle) / dt : car.yawRate);
+  }
 
   // 实时 G 值遥测计算 (1G = 9.81 m/s²)
   const curGLon = car.accel / 9.81;
-  const curGLat = spd * Math.abs(grass && dt > 0 ? (freeSlip - car.slipAngle) / dt : car.yawRate) / 9.81;
+  const curGLat = Math.abs(lateral) / 9.81;
   const curGTotal = Math.hypot(curGLon, curGLat);
   car.gLon = (car.gLon || 0) + (curGLon - (car.gLon || 0)) * Math.min(1, dt * 16);
   car.gLat = (car.gLat || 0) + (curGLat - (car.gLat || 0)) * Math.min(1, dt * 16);
@@ -628,7 +649,7 @@ function updateTyreEffects(car, dt, fx, near) {
   const perf = car.perf || {}, latGrip = perf.latGrip ?? PHYS.latGrip;
   const chassis = chassisFor(car), isOffroad = chassis === TRUCK;
   const isRoadEV = chassis === ROAD_EV || chassis === SPORT_EV;
-  const turnSign = car.yawRate >= 0 ? 1 : -1;
+  const turnSign = car.yawRate + car.contactYaw >= 0 ? 1 : -1;
   /* 四轮独立物理滑移与热惯性留印系统（制动锁胎 / 极限侧滑搓胎 / 弹射烧胎 / 草地车辙）：
      1. 弯中横向载荷越高，制动留印阈值越低。方程式前轮锁胎时加深前胎的印迹。
      2. 极限侧滑搓胎：高侧向载荷或大侧偏角滑移时，重载的弯外侧车轮留下加宽橡胶搓胎印。
@@ -688,6 +709,15 @@ function updateTyreEffects(car, dt, fx, near) {
           skidChatter = Math.max(skidChatter, 0.35);
           skidHeat = Math.max(skidHeat, scrubI * 0.75);
         }
+      }
+
+      // 失稳时独立加深突破抓地极限的那一轴的印迹。
+      if (car.frontSlide || car.rearSlide) {
+        wTarget.fl = Math.max(wTarget.fl, car.frontSlide);
+        wTarget.fr = Math.max(wTarget.fr, car.frontSlide);
+        wTarget.rl = Math.max(wTarget.rl, car.rearSlide);
+        wTarget.rr = Math.max(wTarget.rr, car.rearSlide);
+        skidHeat = Math.max(skidHeat, car.frontSlide, car.rearSlide);
       }
 
       // 3) 弹射起步 / 弯心大油门后轮烧胎（仅低中速大加速度触发，留双道柔和加速胶印）

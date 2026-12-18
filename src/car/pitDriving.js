@@ -3,6 +3,7 @@ import { pitAt, pitHeight, pitLocal, pitSection, pitWorld } from "../track/pitLa
 import { chassisFor } from "./handling.js";
 import { contactAt } from "./contact.js";
 import { crashImpulse } from "./crash.js";
+import { resetAxleGrip } from "./axleGrip.js";
 
 // 主路沿用原来的纵横坡。接驳道按实际航向投影坡度，横向驶入车库时纵坡会变成侧倾。
 export function updatePitProfile(car) {
@@ -124,6 +125,8 @@ export function resolvePitContact(car, oldX, oldY, fx) {
     }
   }
   car.speed *= impact>0.72 ? 0 : 1-impact*impact;
+  resetAxleGrip(car);
+  car.contactYaw = 0;
   car.slideV = 0;
   car.slipAngle = 0;
 }
