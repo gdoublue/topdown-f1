@@ -68,7 +68,7 @@ export function resolvePitContact(car, oldX, oldY, fx) {
   const ca = Math.cos(car.angle), sa = Math.sin(car.angle);
   const a = Math.abs(ca*p.tx+sa*p.ty), b = Math.abs(sa*p.tx-ca*p.ty);
   const body = chassisFor(car);
-  const halfLength = body.wheelbase*0.5 + 0.97;
+  const halfLength = body.halfLength ?? (body.wheelbase*0.5 + 0.97);
   const halfWidth = Math.max(body.frontZ+body.frontW*0.5,body.rearZ+body.rearW*0.5);
   const ru = a*halfLength+b*halfWidth, rv = b*halfLength+a*halfWidth;
   let impact = -1, nu = 0, nv = 0;

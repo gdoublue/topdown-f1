@@ -479,7 +479,7 @@ function initState(car, b) {
 
 /* ============================== 主入口 ============================== */
 function usesSuperDriver(perf) {
-  return perf.chassis === "roadEV" || perf.chassis === "sportEV";
+  return perf.chassis === "roadEV" || perf.chassis === "sportEV" || perf.chassis === "kart";
 }
 
 export function prepareZenithPlan(perf) {
@@ -489,7 +489,7 @@ export function prepareZenithPlan(perf) {
 
 export function zenithDriver(car, out, dt, otherCars) {
   const perf = car.perf || {};
-  // 纯电车型（低抓地/低制动倍率，转向与摩擦圆模型不同）暂沿用经过验证的 superDriver
+  // 纯电街车和短轴距卡丁车沿用 superDriver 的入弯制动规划。
   if (usesSuperDriver(perf)) {
     superDriver(car, out, dt, otherCars);
     out.brakeAnalog = 0;

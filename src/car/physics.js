@@ -7,6 +7,7 @@ import { brakeDecel, brakeLockTarget, longitudinalUse } from "./braking.js";
 import { AXLE_MIN_SPEED, resetAxleGrip, stepAxleGrip } from "./axleGrip.js";
 import { aeroDecel, coastDecel, driveAccel } from "./powertrain.js";
 import { grassDrive } from "./grassTraction.js";
+import { kartSkidMeta } from "./kartEffects.js";
 // 赛车物理：加减速、转向（抓地极限模型）、路面判定、轮胎印与粒子
 import { chassisFor, wheelContacts, ROAD_EV, SPORT_EV, TRUCK, steeringCommand, integrateSteering, yawLimit } from "./handling.js";
 import { PHYS } from "../config.js";
@@ -100,6 +101,7 @@ export function createCar(gridPos = 0) {
     brakePress: 0,      // 液压制动压力（0~1，渐进建压与释放）
     brakeLock: 0,       // 方程式前轮抱死程度，影响制动效率与转向
     throttlePress: 0,   // 油门开度（0~1，平滑响应）
+    driveUse: 0,        // 轮上驱动力请求占驱动轮抓地的比例，不含风阻
     wheelSlip: null,    // 草地上各驱动轮超出滚动的胎面线速度（m/s）
     slipstream: 0,      // 当前尾流减阻比例，由全场车辆积分前的相对位置决定
     lockShake: 0,       // 锁胎/搓胎高频微震反馈
@@ -280,6 +282,13 @@ export function grassContacts(car, wheels, near) {
 }
 
 export function stepLongitudinal(car, dt, input, surf, grass = surf === 2 ? 1 : 0, wheels = null) {
+  // 直线测试台和单独的纵向积分没有本步的转向请求。
+  const prev = car.speed;
+  stepPowertrain(car, dt, input, surf, grass, wheels);
+  finishLongitudinal(car, dt, prev, surf, grass, 0, 0);
+}
+
+function stepPowertrain(car, dt, input, surf, grass, wheels) {
   const perf = car.perf || {};
   const up = input.up;
   const brake = input.brake;      // 0 无 / 1 轻刹 / 2 重刹（优先级高于油门）
@@ -306,6 +315,8 @@ export function stepLongitudinal(car, dt, input, surf, grass = surf === 2 ? 1 : 
   if (targetThrottle === 0 && car.throttlePress < 0.015) car.throttlePress = 0;
 
   const prev = car.speed;
+  let drive = 0;
+  car.driveUse = 0;
   const grip = grassGrip(car);
   const deformation = PHYS.grassRolling * (0.5 + 0.5 * Math.min(1, Math.abs(prev) / 12));
   const rolling = grass * (deformation + Math.abs(prev) * 0.034);
@@ -347,9 +358,14 @@ export function stepLongitudinal(car, dt, input, surf, grass = surf === 2 ? 1 : 
     if (surf === 1) a *= PHYS.accelKerbFactor;
     if (grass) {
       const demand = Math.max(0, a + aero);
-      const drive = grassDrive(car, wheels, dt, demand, grip);
+      const delivered = grassDrive(car, wheels, dt, demand, grip);
       // 仅纵向测试可只传覆盖率。有轮位时已按各驱动轮分配过扭矩。
-      a += (drive - demand) * (wheels ? 1 : grass);
+      a += (delivered - demand) * (wheels ? 1 : grass);
+    } else if (v > 0) {
+      // 匀速时发动机仍在克服风阻。先还原轮上请求，方程式后驱，其余底盘沿用四驱分配。
+      drive = Math.max(0, a + aeroDecel(perf, v, dragReduction));
+      const driveGrip = (perf.latGrip ?? PHYS.latGrip) * (perf.chassis ? 1 : 0.62);
+      car.driveUse = drive / Math.max(driveGrip, perf.launchAccel ?? 0, drive, 1);
     }
     car.speed += a * dt;
   } else {
@@ -364,24 +380,32 @@ export function stepLongitudinal(car, dt, input, surf, grass = surf === 2 ? 1 : 
   if (grass) car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), rolling * dt);
   if (car.speed <= 0) car.brakeLock = 0;
 
-  // 极限侧滑诱导阻力（Tire Scrub Drag）：大侧偏角搓胎会损失部分前向动能，鼓励走顺滑赛车线
-  const absSlip = Math.abs(car.slipAngle || 0);
-  if (absSlip > 0.035 && Math.abs(car.speed) > 4) {
-    const s = Math.sin(Math.min(0.40, absSlip));
-    const scrub = s * s * Math.abs(car.speed) * 0.72;
-    car.speed -= Math.sign(car.speed) * (scrub * (1 - grass) + Math.min(scrub, grip * s) * grass) * dt;
-  }
-
   // 坡度重力（P2）：roadPitch = 沿车头方向的等效坡度（+ = 上坡），上坡减速/下坡加速。
   // 解析式赛道 ≤4% → ±0.4 m/s²；斯帕真实 DEM 最大 ~15% → ±1.5 m/s²，
   // 下坡制动距离明显变长（AI 的刹车规划已按 grade 同步修正）。
   if (!(brake && car.speed === 0)) car.speed -= 9.81 * (car.roadPitch || 0) * dt;
 
   if (surf === RUNOFF) car.speed *= Math.exp(-0.055 * dt);
-  car.speed = limitSpeed(car.speed, perf, surf, dt);
-  if (car.pit) limitPitSpeed(car, dt, prev);
+  // 供本步的制动摩擦圆计算使用，结算横向负荷后再更新遥测。
+  car.accel = dt > 0 ? (car.speed - prev) / dt : 0;
+  return drive;
+}
 
-  // 实际纵向加速度（m/s²，轮胎印判定用）
+function finishLongitudinal(car, dt, prev, surf, grass, lateral, peakSlip) {
+  const speed = Math.abs(car.speed);
+  const slip = Math.min(0.40, Math.abs(car.slipAngle || 0));
+  if (speed > 4 && slip > 0) {
+    // 车身侧偏包含正常转弯姿态，接近轮胎侧偏峰值时才完整计入 |Fy| sin(|β|) 的搓胎阻力。
+    const s = Math.sin(slip);
+    const scrub = peakSlip > 0 ? Math.abs(lateral) * s * Math.min(1, slip / peakSlip) : 0;
+    // 失稳滑行时原有的耗能仍有效，二者取大值，避免给同一次滑移重复扣速。
+    const slide = s * s * speed * 0.72;
+    const loss = Math.max(slide, scrub) * (1 - grass) + Math.min(slide, grassGrip(car) * s) * grass;
+    car.speed -= Math.sign(car.speed) * Math.min(speed, loss * dt);
+  }
+  // 先结算轮胎力，再应用电子限速和维修区限速，避免同一份多余动力被扣两次。
+  car.speed = limitSpeed(car.speed, car.perf || {}, surf, dt);
+  if (car.pit) limitPitSpeed(car, dt, prev);
   car.accel = dt > 0 ? (car.speed - prev) / dt : 0;
 }
 
@@ -470,7 +494,8 @@ function stepDriving(car, dt, input, near) {
   const surf = car.surf;
   const wheels = car.prevWheels ?? wheelContacts(car);
   const grass = car.prevWheels && car.grassFraction != null ? car.grassFraction : grassContacts(car, wheels, near);
-  stepLongitudinal(car, dt, input, surf, grass, wheels);
+  const prevSpeed = car.speed;
+  const drive = stepPowertrain(car, dt, input, surf, grass, wheels);
   const oldAngle = car.angle;
   const oldYaw = car.yawRate;
 
@@ -559,11 +584,6 @@ function stepDriving(car, dt, input, near) {
     lateral = stepAxleGrip(car, dt, {
       chassis, wheels, oldYaw, desired, peak: baseSlipMax, latAvail, usedLong, traction, looseGrip,
     });
-    // 侧偏超过约 32° 时小角度轮胎模型不再适用，改由世界坐标下的惯性滑行接管。
-    if (Math.abs(car.slipAngle) > 0.55) {
-      beginSpin(car);
-      return;
-    }
   } else {
     const freeSlip = prevSlip + car.angle - oldAngle;
     const catchRate = (looseGrip * grass + latAvail * (1 - grass)) / Math.max(1, spd);
@@ -574,6 +594,20 @@ function stepDriving(car, dt, input, near) {
     car.recoveringGrip = Math.abs(car.slipAngle - desired) > 1e-5;
     if ((spd < 2.5 && !rearSpin) || car.speed < 0) car.slipAngle *= Math.max(0, 1 - dt * 14);
     lateral = spd * (grass && dt > 0 ? (freeSlip - car.slipAngle) / dt : car.yawRate);
+  }
+
+  // 同一摩擦椭圆的另一方向。latAvail 已含纵向预留，先换回纯横向抓地的占用比例。
+  // 只扣传不到地面的驱动力，风阻、坡度和尾流已在纵向积分中计算过。
+  if (drive > 0) {
+    const turn = clamp(Math.abs(lateral) / (latAvail * traction), 0, 1);
+    const remaining = Math.sqrt(1 - turn * turn * (1 - usedLong * usedLong));
+    if (remaining < car.driveUse) car.speed -= drive * (1 - remaining / car.driveUse) * dt;
+  }
+  finishLongitudinal(car, dt, prevSpeed, surf, grass, lateral, baseSlipMax);
+  // 侧偏超过约 32° 时小角度轮胎模型不再适用，改由世界坐标下的惯性滑行接管。
+  if (car.axleSlipRef != null && Math.abs(car.slipAngle) > 0.55) {
+    beginSpin(car);
+    return;
   }
 
   // 实时 G 值遥测计算 (1G = 9.81 m/s²)
@@ -784,7 +818,8 @@ function updateTyreEffects(car, dt, fx, near) {
       const pw = car.prevWheels[k];
       const cw = curWheels[k];
       if (pw.grass && dirt) addGrassRut(fx, pw, cw, car.angle, spin, nextI, w, rawT);
-      else if (!pw.grass && !dirt) fx.addSkid(pw, cw, nextI, w, pw.h, cw.h, prevI, skidMeta);
+      else if (!pw.grass && !dirt) fx.addSkid(pw, cw, nextI, w, pw.h, cw.h, prevI,
+        kartSkidMeta(chassis, k, skidMeta));
     }
     if (spin > 2 && spd < 8 && Math.random() < dt * Math.min(8, spin * 0.4)) {
       const p = curWheels[k], a = car.angle + (Math.random() - 0.5) * 0.75;

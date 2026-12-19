@@ -1,10 +1,11 @@
 import { clamp } from "../utils.js";
-import { chassisFor, FORMULA, TRUCK, SPORT_EV } from "./handling.js";
+import { chassisFor, FORMULA, TRUCK, SPORT_EV, KART } from "./handling.js";
 import { resetAxleGrip } from "./axleGrip.js";
 
 // 翻滚围绕车体中线，h 是中线相对正常行驶时抬高的米数。
 export function rollPivot(car) {
   const body = chassisFor(car);
+  if (body === KART) return .56;
   return body === FORMULA ? 0.52 : body === TRUCK ? 0.98 : body === SPORT_EV ? 0.66 : 0.74;
 }
 
@@ -30,7 +31,7 @@ export function beginSpin(car) {
   resetAxleGrip(car);
   car.yawRate = car.contactYaw = car.slideV = car.slipAngle = 0;
   car.brakeLock = car.lockShake = car.accel = car.gLat = car.gLon = car.gTotal = 0;
-  car.steer = car.steerCmd = car.wheelAngle = car.throttlePress = car.brakePress = 0;
+  car.steer = car.steerCmd = car.wheelAngle = car.throttlePress = car.brakePress = car.driveUse = 0;
   car.wheelSlip = null;
   car.braking = false;
 }

@@ -6,6 +6,7 @@ import { clamp } from "../utils.js";
 import { pitLane } from "../track/geometry.js";
 import { sampleGroundMeshY } from "./track/props.js";
 import { F1_EYE } from "./car/formulaCockpit.js";
+import { KART_POSE } from "../car/kartPose.js";
 import { roadCockpitFor } from "./car/roadCockpit.js";
 import { mirrorMounts } from "./mirrors.js";
 import { currentCameraMode, setCameraModeById } from "./cameraModes.js";
@@ -97,12 +98,14 @@ const mirrorTarget = new THREE.Vector3();
 function driverPose(car, body, glance) {
   const cabin = roadCockpitFor(car.livery);
   if (cabin) eyeOffset.set(...cabin.eye);
+  else if (car.livery === "kart") eyeOffset.fromArray(KART_POSE.eye);
   else if (car.livery === "offroad") eyeOffset.set(0.62, 1.24, 0);
   else eyeOffset.set(...F1_EYE);
 
   // 在车身坐标内对准同侧镜片，随转头略微低头。左舵车的两侧角度不同。
   let pan = 0, dip = cabin ? cabin.dip * Math.PI / 180 : LOOK_DOWN;
-  if (car.livery === "offroad") {
+  if (car.livery === "offroad" || car.livery === "kart") {
+    if (car.livery === "kart") dip = 13 * Math.PI / 180;
     pan = glance * LOOK_YAW_MAX * Math.PI / 180;
     dip *= 0.5 + 0.5 * Math.cos(pan);
   } else if (glance) {
@@ -149,7 +152,8 @@ function rigOf(spec, car) {
     const wide = clamp(camera3D.aspect - 1.8, 0, 0.55);
     // 宽屏限制边缘拉伸。手动缩放只改变视角，不把眼点推进方向盘。
     const cabin = roadCockpitFor(car.livery);
-    const fov = (cabin?.fov ?? spec.fov) + 17 * narrow - 6 * wide + 1.6 * Math.min(1, speed / 95);
+    const baseFov = car.livery === "kart" ? 62 : (cabin?.fov ?? spec.fov);
+    const fov = baseFov + 17 * narrow - 6 * wide + 1.6 * Math.min(1, speed / 95);
     return {
       logRadius: Math.log(ENTRY_HEIGHT - PIVOT_HEIGHT),
       elevation: Math.PI / 2, pitch: cabin ? cabin.dip * Math.PI / 180 : LOOK_DOWN, aimDistance: spec.look,
@@ -160,10 +164,18 @@ function rigOf(spec, car) {
   // 保留原先高速时追尾、远景拉远的构图。直接按车速给出后撤距离，
   // 避免用两次世界坐标滞后来制造距离，帧率变化或切换机位也不会把车甩出画面。
   const trail = Math.min(speed, 105) * (chase ? 0.08 : spec.id === "far" ? 0.125 : 0);
-  const dist = spec.dist * (phone ? 0.65 : 1) * zoomMul + trail;
-  const height = close ? spec.height : spec.height * (phone ? 0.70 : 1) * s;
-  const forward = dist + spec.look * (close ? 1 : s) - trail * 0.35;
-  const down = height - (close ? 1.35 : 1.1);
+  // 短车身缩短追尾距离，抬高低机位越过车手，画面下方为进站提示预留空间。
+  let dist = spec.dist * (phone ? 0.65 : 1) * zoomMul + trail;
+  let height = close ? spec.height : spec.height * (phone ? 0.70 : 1) * s;
+  let targetHeight = close ? 1.35 : 1.1, look = spec.look;
+  if (car.livery === "kart" && (chase || close)) {
+    dist = (close ? 4.7 : phone ? 5.4 : 6.15) * zoomMul + trail * .46;
+    height = close ? 2.1 : (phone ? 2.5 : 3.16) * s;
+    targetHeight = phone ? .68 : .08;
+    look *= .65;
+  }
+  const forward = dist + look * (close ? 1 : s) - trail * 0.35;
+  const down = height - targetHeight;
   return {
     logRadius: Math.log(Math.hypot(dist, height - PIVOT_HEIGHT)),
     elevation: Math.atan2(height - PIVOT_HEIGHT, dist),

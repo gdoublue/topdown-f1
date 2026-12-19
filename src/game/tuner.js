@@ -117,9 +117,11 @@ function buildRows(car) {
 
     const input = document.createElement("input");
     input.type = "range";
-    input.min = String(spec.min);
+    // 板车按整公里调校，覆盖原厂的 183 和默认的 218 km/h。
+    const kartTopSpeed = spec.key === "vmax" && perf.chassis === "kart";
+    input.min = String(kartTopSpeed ? 180 : spec.min);
     input.max = String(spec.max);
-    input.step = String(spec.step);
+    input.step = String(kartTopSpeed ? 1 : spec.step);
     input.value = String(spec.get(perf));
 
     const val = document.createElement("span");

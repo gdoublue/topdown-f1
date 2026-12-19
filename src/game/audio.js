@@ -3,7 +3,7 @@ if (typeof window !== "undefined" && window.__carAudioCtx) {
   try { window.__carAudioCtx.close(); } catch (e) {}
 }
 
-import { brakeLoad, chassisFor, FORMULA, TRUCK } from "../car/handling.js";
+import { brakeLoad, chassisFor, FORMULA, KART, TRUCK } from "../car/handling.js";
 import { canRollOnWheels } from "../car/crash.js";
 import { drivenSpeed } from "../car/grassTraction.js";
 import { createElectricMotor } from "./electricMotor.js";
@@ -524,7 +524,7 @@ function stopTraffic() {
   traffic = null;
 }
 
-function mixFollowView(t, dt, car, cars, view, formula) {
+function mixFollowView(t, dt, car, cars, view, openCockpit) {
   let proximity = 0;
   if (!muted && cars?.length > 1) {
     traffic ??= createTrafficMixer(actx, onboard, driveEngine.samples, car);
@@ -533,7 +533,7 @@ function mixFollowView(t, dt, car, cars, view, formula) {
 
   // 镜头进入座舱时逐渐收掉高频，封闭式车厢的隔音更强。
   cabinMix = view?.cabin ?? 0;
-  const cutoff = 12500 * ((formula ? 3200 : 1650) / 12500) ** cabinMix;
+  const cutoff = 12500 * ((openCockpit ? 3200 : 1650) / 12500) ** cabinMix;
   carTone.frequency.setTargetAtTime(cutoff, t, .035);
   feedback.gain.setTargetAtTime(.4 + .6 * cabinMix, t, .035);
   carLevel.gain.setTargetAtTime(1 - .32 * proximity, t, .045);
@@ -588,7 +588,7 @@ export function updateAudio(car, input, dt, racing, cars, view) {
   const offroad = chassis === TRUCK;
   const formula = chassis === FORMULA;
   const electric = !formula && !offroad;
-  mixFollowView(t, dt, car, cars, view, formula);
+  mixFollowView(t, dt, car, cars, view, formula || chassis === KART);
   const brakeIntensity = brakeLoad(car);
   const braking = brakeIntensity > 0;
   const pedal = car.isRemote ? Number(!!car.inUp) : car.throttlePress ?? (ctrl.up ? ctrl.throttle ?? 1 : 0);

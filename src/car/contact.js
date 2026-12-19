@@ -10,7 +10,7 @@ export function footprint(car) {
   const body = chassisFor(car);
   return {
     fx: Math.cos(car.angle), fy: Math.sin(car.angle),
-    length: body === FORMULA ? CAR_LENGTH / 2 : body.wheelbase / 2 + 0.97,
+    length: body.halfLength ?? (body === FORMULA ? CAR_LENGTH / 2 : body.wheelbase / 2 + 0.97),
     width: Math.max(body.frontZ + body.frontW / 2, body.rearZ + body.rearW / 2),
   };
 }

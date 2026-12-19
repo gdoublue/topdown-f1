@@ -1,4 +1,5 @@
 import { maxWheelSlip } from "../car/grassTraction.js";
+import { snapshotThrottle } from "../car/kartEffects.js";
 import { HZ, CHUNK, STRIDE, MAX_BYTES, MAX_EVENTS, PRESENT, CRASH, FINISHED, GHOST, wrap } from "./timeline.js";
 
 const mix = (a, b, t) => a + (b - a) * t;
@@ -13,7 +14,7 @@ function pose(row, c) {
   row.steer = c.inSteer || 0;
   row.lap = c.lap || 1;
   row.best = c.best || 0;
-  row.flags = (c.inBrake & 3) | (c.inUp ? 4 : 0) | (Math.min(31, Math.round(maxWheelSlip(c))) << 3);
+  row.flags = (c.inBrake & 3) | (snapshotThrottle(c) ? 4 : 0) | (Math.min(31, Math.round(maxWheelSlip(c))) << 3);
   row.status = (c.retired || c.ghostHidden ? 0 : PRESENT) | (c.crash ? CRASH : 0)
     | (c.finished ? FINISHED : 0) | (c.ghostAlpha < 1 ? GHOST : 0);
   row.heading = c.crash ? Math.atan2(c.crash.vy, c.crash.vx) : 0;

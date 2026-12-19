@@ -17,6 +17,7 @@ import { carContact, applyCarContact } from "../../src/car/contact.js";
 import { contactMotion } from "../../src/net/remoteSync.js";
 import { crashPose, readCrash } from "../../src/net/stateCodec.js";
 import { applyCarConfig, createAIInput, driveAI, prepareDriverPlan, AI_CONFIGS } from "../../src/game/ai.js";
+import { snapshotThrottle } from "../../src/car/kartEffects.js";
 import { activeRoomBots, botConfig } from "../../src/game/startingGrid.js";
 import { createRaceState, initCarRaceState, updateCarLap, lightsFor } from "../../src/game/race.js";
 import { TOTAL_LAPS, PHYS, setRaceLaps } from "../../src/config.js";
@@ -369,7 +370,7 @@ export class RaceSim {
       best: c.best ? Math.round(c.best) : 0,
       // 踏板状态（AI 来自本地模拟，玩家来自 car_state 上报）
       b: c.inBrake | 0,
-      u: c.inUp ? 1 : 0,
+      u: Number(c.isAI ? snapshotThrottle(c) : !!c.inUp),
       ws: (c.reportedSlip ?? maxWheelSlip(c)) || undefined,
       s: Math.round((c.inSteer || 0) * 100) / 100,
     });

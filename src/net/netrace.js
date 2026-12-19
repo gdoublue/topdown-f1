@@ -1,5 +1,6 @@
 import { surfaceAt } from "../track/surface.js";
 import { chassisFor, wheelContacts } from "../car/handling.js";
+import { kartSkidMeta, snapshotThrottle } from "../car/kartEffects.js";
 import { carContact, applyCarContact } from "../car/contact.js";
 import { canRollOnWheels } from "../car/crash.js";
 import { maxWheelSlip, showRemoteSpin } from "../car/grassTraction.js";
@@ -706,7 +707,7 @@ function emitRemoteSkid(e, dt, fx) {
       : active ? sk.i * (front ? frontBias : rearBias) : 0;
     if (draw && intensity > 0.06 && !!a.grass === !!b.grass) {
       fx?.addSkid?.(a, b, intensity, b.grass ? width * (1 + 0.72 * intensity) : width,
-        a.h, b.h, null, b.grass ? { style: 3, heat: intensity } : null);
+        a.h, b.h, null, b.grass ? { style: 3, heat: intensity } : kartSkidMeta(chassis, k));
     }
   }
   if (draw) sk.wheels = wheels;
@@ -1048,7 +1049,7 @@ export function updateNetRace(dt, localInput, now, fx, finalStep = true) {
         best: c.best ? Math.round(c.best) : 0,
         // 踏板/方向输入：让其他玩家的算法能看到你的刹车、油门与转向状态
         b: c.inBrake | 0,
-        u: c.inUp ? 1 : 0,
+        u: snapshotThrottle(c) ? 1 : 0,
         ws: maxWheelSlip(c) || undefined,
         s: Math.round((c.inSteer || 0) * 100) / 100,
       });

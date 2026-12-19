@@ -249,5 +249,38 @@ export const AI_CONFIGS = [
       brakeMult: 0.45,
       steerRate: 8.2
     }
+  },
+  {
+    id: "qq-kart",
+    name: "QQ飞车 新手板车 #8 (D 级 · 小橘子驾驶)",
+    shortName: "新手板车 #8",
+    team: "QQ飞车",
+    model: "新手板车",
+    color: "#009df5",
+    livery: "kart",
+    pickOnly: true,
+    number: "8",
+    driverName: "小橘子 (XJZ #8)",
+    driverShort: "小橘子",
+    driverCode: "XJZ",
+    driver2: {
+      number: "88",
+      driverName: "小橘子二号 (XJ2 #88)",
+      driverShort: "小橘子二号",
+      driverCode: "XJ2"
+    },
+    driver: zenithDriver,
+    perf: {
+      chassis: "kart",
+      // 默认极速 218 km/h，起步抓地按 0–180 km/h 约 4.18 s 标定。
+      maxSpeed: [218 / 3.6, 196.2 / 3.6, 24],
+      latGrip: 24,
+      maxOmega: 3.4,
+      powerKW: 400,
+      massKg: 351,
+      launchAccel: 12.1,
+      brakeMult: 0.42,
+      steerRate: 12
+    }
   }
 ];

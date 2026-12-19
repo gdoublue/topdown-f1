@@ -24,8 +24,14 @@ export const TRUCK = chassis({
   frontX: 1.75, rearX: -1.75, frontZ: 0.82, rearZ: 0.84, frontW: 0.34, rearW: 0.36,
   lock: 0.54, yawResponse: 19,
 });
+export const KART = chassis({
+  // 单座卡丁车，含前唇和尾翼长 2.00 m，含后胎宽 1.32 m。
+  frontX: 0.47, rearX: -0.64, frontZ: 0.52, rearZ: 0.54, frontW: 0.20, rearW: 0.24,
+  halfLength: 1, wheelRadius: 0.19, lock: 0.51, yawResponse: 30,
+});
 
 export function chassisFor(car) {
+  if (car.perf?.chassis === "kart") return KART;
   if (car.perf?.chassis === "truck") return TRUCK;
   if (car.perf?.chassis === "roadEV") return ROAD_EV;
   if (car.perf?.chassis === "sportEV") return SPORT_EV;

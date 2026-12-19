@@ -20,9 +20,11 @@ export function brakeLockTarget(speed, pressure) {
     * clamp((speed - 1.5) / 3, 0, 1);
 }
 
-// 制动看液压占用，不能因抱死时减速变慢就恢复横向抓地。驱动沿用原有标尺。
+// 制动看液压占用，不能因抱死时减速变慢就恢复横向抓地。
+// 大油门打满方向时给驱动保留一半请求量，其余能否传到路面由本步实际横向负荷决定。
 export function longitudinalUse(car) {
   if (car.braking && !car.perf?.chassis) return car.brakePress || 0;
+  if (car.driveUse > 0) return 0.5 * car.driveUse;
   const base = PHYS.brake * (car.perf?.brakeMult ?? 1);
   return Math.min(1, Math.abs(car.accel || 0) / Math.max(1, base));
 }

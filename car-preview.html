@@ -27,6 +27,12 @@
   }
   #hud b { color: #e8f1ff; }
   #hud .dim { color: #6b809a; }
+  @media (max-width: 1050px), (max-height: 600px) {
+    #ui { right: 12px; max-width: none; }
+    #cars, #bar { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; }
+    #ui button { flex: none; }
+    #hud { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -41,12 +47,26 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { createCarMesh, syncCarMesh, disposeCarMesh } from "/src/render3d/car/index.js";
 import { AI_CONFIGS } from "/src/game/ai.js";
+import { KART_POSE } from "/src/car/kartPose.js";
+import { JET_THROTTLE } from "/src/car/kartEffects.js";
+import { KART, yawLimit } from "/src/car/handling.js";
+import { brakeDecel, longitudinalUse } from "/src/car/braking.js";
+import { PHYS } from "/src/config.js";
+import { addSkid } from "/src/game/effects.js";
+import { createKartSkidFlames } from "/src/render3d/kartSkid.js";
 
 const params = new URLSearchParams(location.search);
 // 调试参数：
 //   ?wheels=45  把轮胎固定转到 45°（验证轮组是否绕轮毂中心自转）
 //   ?steer=0.5  固定方向盘输入（-0.55 ~ 0.55，验证前轮转向）
+//   ?car=kart&turn=1  车手连续制动入弯、加速出弯，可用 speed 指定时速（km/h）
 //   ?brake=1    持续踩刹车（验证尾灯点亮）
+//   ?car=kart&throttle=1&skid=1  独立演示油门喷焰和后轮胎印
+const kartSpeed = params.has("speed") ? Math.max(0, Number(params.get("speed")) || 0) / 3.6 : null;
+const turningPreview = params.get("turn") === "1";
+let kartThrottle = THREE.MathUtils.clamp(Number(params.get("throttle")) || 0, 0, 1);
+let skidDemo = params.get("skid") === "1";
+const tailDemo = () => Boolean(kartThrottle || skidDemo);
 const wheelsDeg = params.has("wheels") ? Number(params.get("wheels")) : null;
 const steerFixed = params.has("steer") ? Number(params.get("steer")) : null;
 let brakeOn = params.has("brake");
@@ -55,7 +75,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(1);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
 document.body.appendChild(renderer.domElement);
@@ -102,16 +122,16 @@ for (const s of [-2.8, 2.8]) {
 
 /* ================= 车型列表 =================
    直接取 AI_CONFIGS（与游戏内可选赛车同源），新增车辆自动出现在这里；
-   3D 车身由 render3d/car/index.js 按 livery 分派：glTF 车模 3 款 + 程序化 F1 / 越野卡车。 */
+   3D 车身由 render3d/car/index.js 按 livery 分派。 */
 const CARS = AI_CONFIGS.map(c => ({
   id: c.id,
   label: c.shortName || c.model,
   model: c.model,
   livery: c.livery,
-  car: { number: c.number, color: c.color, livery: c.livery },
+  car: { number: c.number, color: c.color, livery: c.livery, perf: c.perf },
 }));
 
-// 兼容 URL 简写：?car=u9 / su7 / truck / f1
+// 兼容 URL 简写：?car=u9 / su7 / truck / kart / f1
 const ALIAS = {
   f1: "apex-hunter",
   su7: "smooth-cruiser",
@@ -120,16 +140,67 @@ const ALIAS = {
   yangwang: "yangwang-u9x",
   truck: "trail-rig",
   offroad: "trail-rig",
+  kart: "qq-kart",
 };
 
 function modelSource(livery) {
   if (livery === "su7ultra") return "glTF · public/models/su7/sm_car.gltf";
   if (livery === "yangwang") return "glTF · public/models/u9/u9.glb";
   if (livery === "offroad") return "程序化 · render3d/car/offroad.js";
+  if (livery === "kart") return "程序化 · render3d/car/kart.js · 车手小橘子";
   return "程序化 · render3d/car/f1.js";
 }
 
 const hudEl = document.getElementById("hud");
+const loadHud = document.createElement("div");
+const driverBtn = document.createElement("button");
+const jetBtn = document.createElement("button");
+const lightBtn = document.createElement("button");
+const skidBtn = document.createElement("button");
+jetBtn.textContent = "重油门";
+jetBtn.title = "全油门喷焰，车速不限";
+lightBtn.textContent = "轻油门";
+lightBtn.title = "20% 油门，与 Shift + W 相同";
+skidBtn.textContent = "胎印演示";
+
+// 独立展台只放置两条样例胎印，使用游戏中的落印数据和同一套火焰材质。
+let skidSample;
+function previewSkids() {
+  const group = new THREE.Group();
+  const flames = createKartSkidFlames();
+  group.add(flames.mesh);
+  const rubber = new THREE.MeshBasicMaterial({ color: 0x202129, transparent: true, opacity: .68 });
+  const strip = new THREE.PlaneGeometry(4, KART.rearW).rotateX(-Math.PI / 2);
+  for (const side of [-1, 1]) {
+    const mark = new THREE.Mesh(strip, rubber);
+    mark.position.set(KART.rearX - 2, .006, side * KART.rearZ);
+    group.add(mark);
+    const end = { x: KART.rearX, y: side * KART.rearZ };
+    addSkid({ ...end, x: end.x - 4 }, end, .85, KART.rearW, -.05, -.05, .85, { kartSide: side });
+  }
+  flames.update();
+  scene.add(group);
+  return { group, flames };
+}
+let showDriver = params.get("driver") !== "0";
+const driverViews = [];
+let activeBtn = null;
+let frontBtn, tailBtn;
+
+function renderDriver() {
+  const driver = mesh.userData.driver;
+  jetBtn.hidden = lightBtn.hidden = skidBtn.hidden = driverBtn.hidden = entry.livery !== "kart";
+  if (skidDemo && !driverBtn.hidden) skidSample ??= previewSkids();
+  if (skidSample) skidSample.group.visible = skidDemo && !driverBtn.hidden;
+  for (const b of driverViews) b.hidden = driverBtn.hidden || !showDriver;
+  if (activeBtn?.hidden) frontBtn.click();
+  if (driverBtn.hidden) return;
+  jetBtn.classList.toggle("on", kartThrottle >= JET_THROTTLE);
+  lightBtn.classList.toggle("on", kartThrottle > 0 && kartThrottle < JET_THROTTLE);
+  skidBtn.classList.toggle("on", skidDemo);
+  driver.body.visible = driver.gloves.visible = showDriver;
+  driverBtn.textContent = showDriver ? "隐藏车手" : "显示车手";
+}
 let mesh = null;
 let entry = CARS[0];
 const demoCar = { number: 1, color: "#ff3b3b", x: 0, y: 0, angle: 0, speed: 30, steer: 0 };
@@ -140,11 +211,13 @@ function renderHud() {
     `涂装：${entry.livery} · 车号 #${entry.car.number}<br>` +
     `3D 来源：${modelSource(entry.livery)}<br>` +
     `<span class="dim">← → 切换车型 · 拖动旋转 · 滚轮缩放</span>`;
+  if (entry.livery === "kart") hudEl.appendChild(loadHud);
 }
 
 function setCar(idOrAlias, updateUrl = true) {
   const key = ALIAS[idOrAlias] || idOrAlias;
   const next = CARS.find(c => c.id === key) || CARS[0];
+  const changeScale = (entry.livery === "kart") !== (next.livery === "kart");
   if (mesh) {
     scene.remove(mesh);
     // 只释放逐车材质；几何、贴图与 glTF 模板跨车共享，由各自车型模块缓存
@@ -156,10 +229,15 @@ function setCar(idOrAlias, updateUrl = true) {
   mesh.traverse(o => { if (o.isMesh) o.receiveShadow = false; });
   scene.add(mesh);
 
-  demoCar.color = next.car.color;
-  demoCar.number = next.car.number;
-  for (const b of carBtns) b.classList.toggle("on", b.dataset.id === next.id);
+  Object.assign(demoCar, next.car, { angle: 0 });
+  for (const b of carBtns) {
+    if (b.classList.toggle("on", b.dataset.id === next.id)) {
+      b.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
   renderHud();
+  renderDriver();
+  if (changeScale) activeBtn?.click();
   if (updateUrl) {
     // 保留 ?low 等其他参数，只替换车型，方便直接分享某个车模的视角
     const q = new URLSearchParams(location.search);
@@ -190,7 +268,13 @@ controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI / 2 - 0.02;
 
 const VIEWS = {
+  "车身细节": { pos: [2.97, 2.1, 2.94], tgt: [.02, .68, 0] },
   "rear-3/4(主视角)": { pos: [-8.2, 2.6, -5.6], tgt: [0, 0.75, 0] },
+  "车手特写": { pos: [.98, 1.17, .99], tgt: [-.09, .766, 0], driverOnly: true },
+  "头像特写": {
+    pos: [KART_POSE.head[0] + .77, KART_POSE.head[1] + .077, 0],
+    tgt: KART_POSE.head, driverOnly: true,
+  },
   "front-3/4": { pos: [7.5, 2.4, 5.8], tgt: [0, 0.5, 0] },
   "side": { pos: [0.2, 1.5, 9.5], tgt: [0, 0.6, 0] },
   "top": { pos: [0.01, 11, 0.01], tgt: [0, 0, 0] },
@@ -199,31 +283,53 @@ const VIEWS = {
   "座舱特写": { pos: [1.8, 1.3, 2.2], tgt: [0.2, 0.62, 0] },
   "车轮特写": { pos: [2.6, 0.75, 2.6], tgt: [1.4, 0.36, 0.85] },
 };
+// 板车的车头、车尾和轮心距原点更近，特写机位跟随新的部件位置。
+const KART_VIEWS = {
+  "车身细节": { pos: [1.78, 1.37, 1.77], tgt: [.02, .455, 0] },
+  "rear-3/4(主视角)": { pos: [-2.62, 1.39, -1.99], tgt: [0, .56, 0] },
+  "front-3/4": { pos: [1.98, 1.31, -2.07], tgt: [.035, .583, 0] },
+  "side": { pos: [.035, .85, 2.39], tgt: [0, .65, 0] },
+  "top": { pos: [.01, 3.42, .01], tgt: [0, 0, 0] },
+  "尾翼特写": { pos: [-2.155, .79, 0], tgt: [-.905, .362, 0] },
+  "前翼特写": { pos: [1.67, .728, .852], tgt: [.705, .272, 0] },
+  "座舱特写": { pos: [.612, 1.364, .82], tgt: [-.046, .52, 0] },
+  "车轮特写": { pos: [.962, .448, 1.191], tgt: [.47, .236, .52] },
+};
 const bar = document.getElementById("bar");
-let activeBtn = null;
+const requestedView = params.get("view") || (entry.livery !== "kart" ? null
+  : tailDemo() ? "尾翼特写" : turningPreview ? "车手特写" : null);
+const driverVisible = entry.livery === "kart" && showDriver;
+const defaultView = Object.hasOwn(VIEWS, requestedView) && (!VIEWS[requestedView].driverOnly || driverVisible) ? requestedView
+  : entry.livery === "kart" ? "front-3/4" : "rear-3/4(主视角)";
 for (const [name, v] of Object.entries(VIEWS)) {
   const b = document.createElement("button");
   b.textContent = name;
+  if (name === "front-3/4") frontBtn = b;
+  if (name === "尾翼特写") tailBtn = b;
+  if (v.driverOnly) {
+    b.hidden = !driverVisible;
+    driverViews.push(b);
+  }
   b.onclick = () => {
-    camera.position.set(...v.pos);
-    controls.target.set(...v.tgt);
+    const pose = entry.livery !== "kart" ? v
+      : b === tailBtn && tailDemo() ? { pos: [-3.05, 1.16, .18], tgt: [-.94, .25, 0] }
+      : KART_VIEWS[name] ?? v;
+    camera.position.set(...pose.pos);
+    controls.target.set(...pose.tgt);
     if (activeBtn) activeBtn.classList.remove("on");
     b.classList.add("on");
     activeBtn = b;
+    b.scrollIntoView({ block: "nearest", inline: "nearest" });
     window.__view = name;
+    fitPreview();
   };
   bar.appendChild(b);
-  if (name === "rear-3/4(主视角)") { b.onclick(); }
+  if (name === defaultView) b.onclick();
 }
 // URL ?low=1 用低机位后视角（游戏追尾镜头近似）；?view=side 按名称直接选机位
-if (location.search.includes("low")) {
+if (location.search.includes("low") && !requestedView) {
   camera.position.set(-9.2, 1.35, -3.2);
   controls.target.set(-0.4, 0.7, 0);
-}
-const viewParam = VIEWS[params.get("view")];
-if (viewParam) {
-  camera.position.set(...viewParam.pos);
-  controls.target.set(...viewParam.tgt);
 }
 
 let spin = false;
@@ -232,13 +338,45 @@ spinBtn.textContent = "转台";
 spinBtn.onclick = () => { spin = !spin; spinBtn.classList.toggle("on", spin); };
 bar.appendChild(spinBtn);
 
-// 转向演示：正弦往复打满方向盘，验证前轮转角增益（±0.55 × 0.85 ≈ ±27°），
+// 转向演示：正弦往复打满方向盘，按当前底盘和车速换算前轮转角，
 // 同时喂 30m/s 车速让轮胎自转（glTF 车模的轮组 pivot 也走这条路径）
-let steerDemo = false;
+let steerDemo = turningPreview || steerFixed !== null;
 const steerBtn = document.createElement("button");
 steerBtn.textContent = "转向演示";
+steerBtn.classList.toggle("on", steerDemo);
 steerBtn.onclick = () => { steerDemo = !steerDemo; steerBtn.classList.toggle("on", steerDemo); };
 bar.appendChild(steerBtn);
+function showTailDemo(throttle) {
+  if (throttle != null) {
+    kartThrottle = kartThrottle === throttle ? 0 : throttle;
+    if (kartThrottle && brakeOn) brakeBtn.click();
+  } else {
+    skidDemo = !skidDemo;
+  }
+  renderDriver();
+  tailBtn.click();
+  const q = new URLSearchParams(location.search);
+  if (kartThrottle) q.set("throttle", String(kartThrottle));
+  else q.delete("throttle");
+  if (skidDemo) q.set("skid", "1");
+  else q.delete("skid");
+  if (!brakeOn) q.delete("brake");
+  q.set("view", window.__view);
+  history.replaceState(null, "", `${location.pathname}?${q}`);
+}
+jetBtn.onclick = () => showTailDemo(1);
+lightBtn.onclick = () => showTailDemo(.2);
+skidBtn.onclick = () => showTailDemo();
+tailBtn.after(jetBtn, lightBtn, skidBtn);
+driverBtn.onclick = () => {
+  showDriver = !showDriver;
+  renderDriver();
+  const q = new URLSearchParams(location.search);
+  if (showDriver) q.delete("driver");
+  else q.set("driver", "0");
+  history.replaceState(null, "", `${location.pathname}?${q}`);
+};
+bar.appendChild(driverBtn);
 
 // 刹车灯：持续踩刹车，验证尾灯点亮（F1/卡车为自发光尾灯，glTF 车模为灯组材质）
 const brakeBtn = document.createElement("button");
@@ -256,23 +394,65 @@ addEventListener("keydown", (e) => {
   setCar(CARS[(i + step) % CARS.length].id);
 });
 
-addEventListener("resize", () => {
+function fitPreview() {
   camera.aspect = innerWidth / innerHeight;
+  // 窄屏给整车和双手留出横向空间，头像保持近景。
+  const width = window.__view === "头像特写" ? .43 : window.__view === "车手特写" ? .94
+    : window.__view === "尾翼特写" && entry.livery === "kart" && !tailDemo() ? 1.5 : 1.1;
+  camera.zoom = Math.min(1, camera.aspect / width);
   camera.updateProjectionMatrix();
+}
+addEventListener("resize", () => {
+  fitPreview();
   renderer.setSize(innerWidth, innerHeight);
 });
 
+function previewKartLoads(phase) {
+  const { speed, inSteer, perf } = demoCar;
+  // 自动演示在入弯时减速、出弯时加速。手动指定转角或踏板时保持恒定。
+  const cycle = steerDemo && steerFixed === null && !tailDemo() && !brakeOn;
+  const pedal = cycle ? -Math.sin(2 * phase) : brakeOn ? -1 : kartThrottle;
+  const braking = Math.max(0, -pedal);
+  demoCar.braking = brakeOn || (speed > 0 && braking > .05);
+  demoCar.accel = speed > 0 ? Math.max(0, pedal) * perf.launchAccel - braking * brakeDecel(perf, speed) : 0;
+  const grip = perf.latGrip * Math.sqrt(Math.max(PHYS.frictionLatFloor, 1 - longitudinalUse(demoCar) ** 2));
+  const yaw = yawLimit(demoCar, speed, grip, perf.maxOmega);
+  demoCar.gLon = demoCar.accel / 9.81;
+  demoCar.gLat = Math.abs(inSteer) * yaw * speed / 9.81;
+  const reading = `纵向 ${demoCar.gLon.toFixed(1)} G · 横向 ${demoCar.gLat.toFixed(1)} G`;
+  if (loadHud.textContent !== reading) loadHud.textContent = reading;
+}
+
+let lastFrame, kartPhase = 0;
 renderer.setAnimationLoop((tms) => {
-  if (mesh && spin) mesh.rotation.y += 0.008;
-  if (steerFixed !== null) steerDemo = true;
-  if ((steerDemo || brakeOn) && mesh) {
-    demoCar.steer = steerFixed !== null ? steerFixed : (steerDemo ? Math.sin(tms / 900) * 0.55 : 0);
+  const dt = lastFrame == null ? 1 / 60 : Math.min(.05, (tms - lastFrame) / 1000);
+  lastFrame = tms;
+  if (mesh && spin) {
+    demoCar.angle -= .008;
+    mesh.rotation.y = -demoCar.angle;
+  }
+  if (mesh && (steerDemo || brakeOn || entry.livery === "kart")) {
+    const kart = entry.livery === "kart";
+    if (kart) kartPhase = steerDemo ? kartPhase + dt / .9 : 0;
+    const phase = kart ? kartPhase : tms / 900;
+    demoCar.steer = steerDemo ? (steerFixed ?? Math.sin(phase) * .55) : 0;
+    demoCar.inSteer = demoCar.steer / 0.55;
     demoCar.braking = brakeOn;
-    demoCar.speed = brakeOn && !steerDemo ? 0 : 30;   // 只看尾灯时车轮不滚，便于观察
-    // 给悬挂动画喂 G 值：越野卡车的车身侧倾/俯仰与四角弹簧压缩靠它们驱动
-    demoCar.gLat = Math.abs(Math.sin(tms / 900)) * 1.7;
-    demoCar.accel = Math.sin(tms / 700) * 8;
-    syncCarMesh(mesh, demoCar, 1 / 60);
+    demoCar.throttlePress = kart ? kartThrottle : 0;
+    demoCar.inUp = demoCar.throttlePress > 0;
+    const speed = steerDemo ? 30 : 0;
+    demoCar.speed = kart ? kartSpeed ?? (tailDemo() || brakeOn ? 25 : speed) : speed;
+    if (skidSample?.group.visible) {
+      skidSample.group.rotation.y = -demoCar.angle;
+      skidSample.flames.mesh.material.uniforms.uTime.value = tms / 1000;
+    }
+    if (kart) {
+      previewKartLoads(phase);
+    } else {
+      demoCar.gLat = Math.abs(Math.sin(tms / 900)) * 1.7;
+      demoCar.accel = steerDemo ? Math.sin(tms / 700) * 8 : 0;
+    }
+    syncCarMesh(mesh, demoCar, kart ? dt : 1 / 60);
   }
   // 固定轮子转角（验证是否绕轮毂中心自转）：放在 sync 之后覆盖，避免被滚动角度冲掉
   if (mesh && wheelsDeg !== null) {

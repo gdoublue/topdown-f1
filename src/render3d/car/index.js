@@ -6,11 +6,12 @@ import * as f1 from "./f1.js";
 import * as su7 from "./su7.js";
 import * as offroad from "./offroad.js";
 import * as yangwang from "./yangwang.js";
+import * as kart from "./kart.js";
 import { setRoadDriverView } from "./roadDisplay.js";
 
-const MODELS = { f1, su7, offroad, yangwang };
+const MODELS = { f1, su7, offroad, yangwang, kart };
 // 有专属涂装标识的车型优先匹配；f1 为兜底默认车型
-const ORDER = [su7, offroad, yangwang];
+const ORDER = [su7, offroad, yangwang, kart];
 const DEFAULT_MODEL = f1;
 
 function matchModel(car) {
@@ -38,7 +39,8 @@ export function syncCarMesh(root, car, dt) {
 
 export function setDriverView(root, car, blend, distant = false) {
   const u = root.userData;
-  if (u.modelId === "f1") return f1.setDriverView(root, car, blend, distant);
+  const model = MODELS[u.modelId];
+  if (model?.setDriverView) return model.setDriverView(root, car, blend, distant);
   if (u.cabin) return setRoadDriverView(root, car, blend);
   // 未加载完的占位车也不能挡住驾驶视线。
   const visible = u.isGlb && !u.glbReady

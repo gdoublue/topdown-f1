@@ -103,9 +103,9 @@ test("两车同步重刹，尾流中的后车需要更长距离，AI 也会提�
   assert.ok(Math.abs(clean.stopDistance - (lead.x - start)) < 5);
 });
 
-test("两款电车和越野车保留原有 100 到 0 的制动距离", () => {
+test("非方程式底盘的 100 到 0 制动距离", () => {
   switchTrack("dragstrip");
-  const expected = { roadEV: 30.74, sportEV: 29.39, truck: 14.82 };
+  const expected = { roadEV: 30.74, sportEV: 29.39, truck: 14.82, kart: 15.82 };
   for (const { perf } of AI_CONFIGS.filter(c => c.perf.chassis)) {
     assert.ok(Math.abs(stop(perf, 100).distance - expected[perf.chassis]) < 0.1);
   }

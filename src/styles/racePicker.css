@@ -73,6 +73,9 @@
   scrollbar-color: #78c2ed66 transparent;
   touch-action: pan-y;
 }
+@media (min-width: 691px), (orientation: landscape) {
+  #carCardsGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .race-picker .pick-tile {
   display: flex;
   flex-direction: column;

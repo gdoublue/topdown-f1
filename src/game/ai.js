@@ -1960,7 +1960,7 @@ export { AI_CONFIGS };
    两种"玩家不选就别出场"的车：
    · heavyModel：小米 SU7 / 仰望 U9X 的真车模（各 ~5MB：glTF + webp 贴图），
      无条件加载会拖慢开局，模型随之不下载；
-   · pickOnly：越野卡车（TRAIL RIG），车慢又占发车位，不选它就别让它来凑数。
+   · pickOnly：越野卡车和新手板车，只在玩家选择时加入默认阵容。
    仅用于生成默认阵容。大奖赛与联机房都可以在发车表中给电脑明确指定这些车。 */
 export function isHeavyModelCar(cfg) {
   return !!(cfg && cfg.heavyModel);

@@ -2,9 +2,11 @@
 import * as THREE from "three";
 import { skids, ruts, skidClock, dust, addDust } from "../game/effects.js";
 import { canRollOnWheels } from "../car/crash.js";
+import { KART } from "../car/handling.js";
 import { contactFloor, sampleGroundMeshY, surfaceVersion } from "./track/props.js";
 import { impacts, impactVersion } from "../game/impacts.js";
 import { projectSkid } from "./skidProjection.js";
+import { createKartSkidFlames } from "./kartSkid.js";
 
 const MAX_DUST = 240;
 const MAX_SPARKS = 320;   // F1 底板钛合金火花粒子上限
@@ -148,6 +150,7 @@ const skidMat = new THREE.ShaderMaterial({
 const STRIDE = 10;
 const skidLayer = createMarkLayer(skids);
 const rutLayer = createMarkLayer(ruts);
+const kartFlames = createKartSkidFlames();
 
 function createMarkLayer(marks) {
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), skidMat);
@@ -412,7 +415,9 @@ function stepAndEmitCarEffects(cars, dt) {
         const isRear = wi >= 2;
         const minSpd = (isRear && !car.braking) ? 2.5 : 14;
         if (ws > 0.34 && spd > minSpd) {
-          const emitProb = stepDt * (16 + ws * 26) * (car.braking ? 1.15 : 0.72);
+          // 板车车宽较小，减少白烟，留出胎印外沿的火焰。
+          const smoke = car.perf?.chassis === "kart" ? .18 : 1;
+          const emitProb = stepDt * (16 + ws * 26) * (car.braking ? 1.15 : 0.72) * smoke;
           if (Math.random() < emitProb) {
             const wp = car.wheelPos[k];
             const driftLag = car.braking ? 0.22 : 0.14;
@@ -427,9 +432,11 @@ function stepAndEmitCarEffects(cars, dt) {
         }
       }
     } else if (car.braking && (car.skidI || 0) > 0.36 && spd > 24 && Math.random() < stepDt * 28) {
-      const side = Math.random() > 0.5 ? 0.77 : -0.77;
-      const wx = car.x + ca * 1.65 + nx * side;
-      const wz = car.y + sa * 1.65 + nz * side;
+      const kart = car.perf?.chassis === "kart";
+      const side = (Math.random() > 0.5 ? 1 : -1) * (kart ? KART.frontZ : .77);
+      const axle = kart ? KART.frontX : 1.65;
+      const wx = car.x + ca * axle + nx * side;
+      const wz = car.y + sa * axle + nz * side;
       addDust(
         wx, wz,
         car.speed * ca * 0.25 + (Math.random() - 0.5) * 3.5,
@@ -442,8 +449,7 @@ function stepAndEmitCarEffects(cars, dt) {
     if (spd < 18 || car.surf === 2) continue;
 
     // 2. F1 赛车底板钛合金滑块摩擦火花（越野车与街车底盘高、无钛合金底板，跳过）
-    const isF1 = car.livery !== "offroad" && car.livery !== "su7ultra" && car.livery !== "yangwang";
-    if (!isF1) continue;
+    if (car.perf?.chassis) continue;
 
     // 触发场景：
     //  a) 压上锯齿路缘石 (surf === 1) 且车速 > 25m/s (90km/h)
@@ -681,6 +687,7 @@ export function initEffects3D(scene) {
   // 第一条起步胎印出现前准备好实际的顶点布局和缓冲，预编译时也使用这份几何。
   skidLayer.init(scene);
   rutLayer.init(scene);
+  scene.add(kartFlames.mesh);
   scene.add(dustPoints);
   scene.add(sparkMesh);
   scene.add(debris);
@@ -691,6 +698,7 @@ export function updateEffects3D(cars, dt, warmup = false) {
   stepAndEmitCarEffects(cars, dt);
   skidLayer.update();
   rutLayer.update();
+  kartFlames.update();
   const skidMesh = skidLayer.mesh;
   if (warmup && !skidMesh.visible) {
     skidMesh.geometry.setDrawRange(0, 0);

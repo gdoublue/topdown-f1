@@ -1,7 +1,7 @@
 import { clamp } from "../utils.js";
 import { PHYS } from "../config.js";
 import { canRollOnWheels, planarVelocity } from "../car/crash.js";
-import { brakeLoad, chassisFor, FORMULA, TRUCK } from "../car/handling.js";
+import { brakeLoad, chassisFor, FORMULA, KART, TRUCK } from "../car/handling.js";
 import { drivenSpeed } from "../car/grassTraction.js";
 import { formulaGear } from "./formulaEngine.js";
 
@@ -17,7 +17,8 @@ export function followMic(car, view, mic = { position: {}, listener: {} }) {
   const velocity = planarVelocity(car);
   mic.car = car;
   mic.cabin = view?.cabin ?? 0;
-  mic.enclosed = chassisFor(car) !== FORMULA;
+  const body = chassisFor(car);
+  mic.enclosed = body !== FORMULA && body !== KART;
   position.x = listener.x = car.x;
   position.z = listener.y = car.y;
   position.y = (car.roadY ?? car.visY ?? 0) + (car.crash?.h || 0) + (mic.enclosed ? 1.2 : .9);

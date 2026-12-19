@@ -1369,6 +1369,7 @@ function recoverToTrack() {
   car.prevWheels = null;
   car.wheelSlip = null;
   car.throttlePress = 0;
+  car.driveUse = 0;
   car.surf = 0;
   car.nearIdx = idx;
   car.trackS = near.s;

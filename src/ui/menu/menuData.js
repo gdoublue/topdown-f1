@@ -29,8 +29,9 @@ export function getCarStats(cfg) {
   const speedPct = Math.max(14, Math.min(100, Math.round((vmax / 500) * 100)));
   const gripPct = Math.max(14, Math.min(100, Math.round((grip / 5.2) * 100)));
   const brakePct = Math.max(18, Math.min(100, Math.round((Math.min(1.15, perf.brakeMult ?? 1) / 1.15) * 100)));
-  const grade = isOffroad ? "A+" : (isEV ? "S" : "S+");
-  const category = isOffroad ? "全地形越野" : (isEV ? "纯电超跑" : "F1 方程式");
+  const isKart = cfg?.livery === "kart";
+  const grade = isKart ? "D" : isOffroad ? "A+" : (isEV ? "S" : "S+");
+  const category = isKart ? "卡丁车" : isOffroad ? "全地形越野" : (isEV ? "纯电超跑" : "F1 方程式");
   // 提取括号里的车型定位卖点（如 "机械抓地与弯道出弯之王"）
   const match = String(cfg?.name || "").match(/·\s*([^)）]+)/);
   const trait = match ? match[1].trim() : category;

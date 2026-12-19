@@ -76,6 +76,7 @@ const CAR_ALIASES = {
   su7ultra: "smooth-cruiser",
   yangwang: "yangwang-u9x",
   offroad: "trail-rig",
+  kart: "qq-kart",
 };
 
 function resolveCarId(carId) {

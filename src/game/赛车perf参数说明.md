@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | 纵向物理（油门 / 刹车 / 滑行） | `src/car/physics.js`、`src/car/powertrain.js`、`src/car/braking.js` | `maxSpeed` `accelMult` `highSpeedAccel` `brakeMult` `powerKW` `massKg` `launchAccel` `naturalVmax` |
 | 转向物理（轴距、抓地和摩擦圆） | `src/car/physics.js`、`src/car/handling.js` | `chassis` `latGrip` `maxOmega` `brakeMult` `steerRate` |
-| 默认 AI 弯速表 | `src/game/zenithDriver.js` `getSpeedProfile()`，两款电车沿用 `superDriver` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` |
+| 默认 AI 弯速表 | `src/game/zenithDriver.js` `getSpeedProfile()`，两款电动街车和板车沿用 `superDriver` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` |
 | 可选 geminiDriver 弯速表 | `src/game/geminiDriver.js` `getApexReleaseCap()` | `chassis` `brakeMult` `maxSpeed` `latGrip` `maxOmega` `cornerGripMult` |
 | 内置 AI 刹车规划 | `src/car/braking.js`、`src/game/brakePlan.js`、`src/game/zenithDriver.js`、`src/game/astraLine.js` | `chassis`、`brakeMult` |
 | `car.vTarget`（给玩家脚本 / 旧算法的目标速度表） | `src/game/ai.js` `buildCarVTarget()` | `maxSpeed` `latGrip` `maxOmega` `brakeMult` `cornerGripMult` |
@@ -50,7 +50,7 @@
 
 | 字段 | 单位 | 缺省 | 作用 | 备注 |
 | --- | --- | --- | --- | --- |
-| `chassis` | 枚举 | 方程式 | `roadEV`、`sportEV`、`truck` 对应两台电车和越野车 | 轮位按游戏模型标定，影响转向上限和横摆响应 |
+| `chassis` | 枚举 | 方程式 | `roadEV`、`sportEV`、`truck`、`kart` 对应两台电车、越野车和卡丁车 | 轮位按游戏模型标定，影响转向上限和横摆响应 |
 | `maxSpeed` | m/s ×3 | `PHYS.maxSpeed` | `[沥青, 路肩, 草地]`。方程式车主路用平衡速度，电车和越野车保留电子限速。铺装缓冲区用沥青档限速并增加阻力 | 显示换算 ×3.6 = km/h |
 | `latGrip` | m/s² | 45 | 最大侧向加速度。过弯极限 `v = √(latGrip × R)` | ÷9.81 = g |
 | `maxOmega` | rad/s | 3.4 | 横摆角速度上限，同时调节最大转角 | 同时进 AI 弯速表 |
@@ -79,6 +79,9 @@
 | Ai Motor `AiMotor` | 101.5 / 91.8 / 33.6 | 365.4 | 47.0 | 4.79 | 3.40 | `accelMult 1.02` | 1.08 | 3.56 | 13.5 |
 | 小米 SU7 Ultra #7 `smooth-cruiser` | 97.2 / 87.5 / 33.6 | 350.0 | 12.75 | 1.30 | 3.50 | `powerKW 790` `massKg 2360` `launchAccel 14.4` | 0.21 | 1.32 | 9.5 |
 | 仰望 U9X #9 `yangwang-u9x` | 139.8 / 125.8 / 33.6 | 503.2 | 17.0 | 1.73 | 2.60 | `powerKW 1540` `massKg 2475` `launchAccel 14.8` | 0.22 | 1.38 | 9.5 |
+| QQ飞车 新手板车 #8 `qq-kart` | 60.56 / 54.50 / 24 | 218.0 | 24 | 2.45 | 3.40 | `powerKW 400` `massKg 351` `launchAccel 12.1` | 0.42 | 2.64 | 12 |
+
+板车的 D 级、原厂极速 183 km/h 和 0–180 km/h 用时 4.18 秒参考 [QQ 飞车手游 BWIKI 的新手赛车单车数据](https://wiki.biligame.com/qqspeed/模块:QCar/data/新手赛车.json)。本游戏默认调校到 218 km/h，保留 0–180 km/h 的加速时间。实际油门开度达到 75% 时右后喷口点亮蓝焰，松油或制动时熄灭。后轮在铺装路面留下胎印时，印迹外侧会短暂发出蓝紫色火焰。两种特效均不改变动力。直线测试使用 120 Hz、全油门、无尾流。
 
 ---
 

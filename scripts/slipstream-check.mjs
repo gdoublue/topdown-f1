@@ -67,7 +67,9 @@ test("不同动力模型跟车后加速更快，前车不受影响，30 / 60 / 1
       lead.x += 20;
       lead.trackS += 20;
       const cars = [lead, tail];
-      for (let i = 0; i < 4 * hz; i++) {
+      // 板车较快触及电子限速，在加速段比较尾流收益。
+      const seconds = cfg.perf.chassis === "kart" ? 1 : 4;
+      for (let i = 0; i < seconds * hz; i++) {
         updateSlipstreams(cars, 1 / hz);
         for (const car of cars) stepCar(car, 1 / hz, throttle, fx);
         stepCar(reference, 1 / hz, throttle, fx);
@@ -187,7 +189,8 @@ test("松油减阻，尾流只削弱方程式制动，路肩限速而入草保�
       assert.equal(step(0.18, throttle, surf), step(0, throttle, surf));
     }
     assert.equal(step(0.18, throttle, 1, perf.maxSpeed[1] + 1), perf.maxSpeed[1]);
-    assert.ok(Math.abs(step(0.18, throttle, 2, 80) - 80) < 0.35);
+    const entry = Math.min(80, perf.maxSpeed[0]);
+    assert.ok(Math.abs(step(0.18, throttle, 2, entry) - entry) < 0.35);
   }
 });
 

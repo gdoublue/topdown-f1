@@ -1,6 +1,9 @@
 // 赛车渲染：以"米"为单位绘制（车宽 2m、车长 5.6m），再按 M 缩放到世界
 import { M } from "../config.js";
 import { TAU, rrect } from "../utils.js";
+import { KART } from "./handling.js";
+import { KART_POSE, kartLeanTarget, kartPitchTarget } from "./kartPose.js";
+import { KART_EXHAUST, kartJetPower } from "./kartEffects.js";
 
 // 赛车涂装配色表：键为车型代号（与 AI_CONFIGS 的 livery 字段对应）
 // 每个条目的 color 必须与 carConfigs.js 对应品牌的 color 完全一致（品牌主色唯一来源）。
@@ -88,6 +91,17 @@ export const CAR_LIVERIES = {
     num: "23",
     numColor: "#f5f6f8"
   },
+  kart: {
+    body: "kart",
+    color: "#009df5",
+    grad: ["#7fe5ff", "#009df5", "#0168d2"],
+    side: "#0168d2",
+    wing: "#009df5",
+    stripe: "#ffe000",
+    helmet: "#33313a",
+    num: "8",
+    numColor: "#111932"
+  },
 };
 
 /* ================= 同款车区分涂装（仅车号，不改品牌主色） =================
@@ -146,9 +160,16 @@ export function drawCar(g, car, liveryKey = "ferrari") {
   g.translate(0.08, 0.1);
   g.fillStyle = "rgba(0,0,0,.30)";
   g.beginPath();
-  g.ellipse(0, 0, 2.9, 0.95, 0, 0, TAU);
+  const kart = livery.body === "kart";
+  g.ellipse(0, 0, kart ? KART.halfLength : 2.9, kart ? KART.rearZ + KART.rearW / 2 : .95, 0, 0, TAU);
   g.fill();
   g.restore();
+
+  if (kart) {
+    drawKartBody(g, car, livery);
+    g.restore();
+    return;
+  }
 
   // 街车车体（量产电车超跑）：封闭座舱、贯穿式尾灯，与 F1 开放式车体明显区分
   if (livery.body === "road") {
@@ -371,6 +392,109 @@ function drawRoadBody(g, car, livery) {
   g.textBaseline = "middle";
   g.fillText(car.number || livery.num, 0, 1.1);
   g.restore();
+}
+
+// 俯视卡丁车。轮距与碰撞底盘共用，车头朝局部 +X。
+function drawKartJet(g, car) {
+  const power = kartJetPower(car);
+  if (!power) return;
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  const { x, z } = KART_EXHAUST;
+  const length = (.425 + .45 * power) * (1 + .05 * Math.sin(performance.now() * .037));
+  const jet = g.createLinearGradient(x, z, x - length, z);
+  jet.addColorStop(0, "#fff");
+  jet.addColorStop(.25, "#b5ffff");
+  jet.addColorStop(.48, "#00cbff");
+  jet.addColorStop(1, "rgba(7,52,255,0)");
+  g.fillStyle = jet;
+  g.beginPath();
+  g.moveTo(x, z - .058);
+  g.quadraticCurveTo(x - length * .25, z - .13, x - length, z);
+  g.quadraticCurveTo(x - length * .25, z + .13, x, z + .058);
+  g.fill();
+  g.restore();
+}
+
+function drawKartBody(g, car, livery) {
+  const box = (color, x, y, w, h, r) => {
+    g.fillStyle = color;
+    rrect(g, x - w / 2, y - h / 2, w, h, r);
+    g.fill();
+  };
+  const { color, helmet, stripe, side, numColor: dark } = livery;
+  const { shoulder, waist, wheel, grip, head } = KART_POSE;
+  const steer = car.isRemote ? (car.inSteer || 0) * .55 : car.steer || 0;
+  drawKartJet(g, car);
+  box(dark, 0, 0, 1.54, .7, .09);
+  const diameter = 2 * KART.wheelRadius;
+  box(dark, KART.frontX, 0, .062, 2 * KART.frontZ, .019);
+  box(dark, KART.rearX, 0, .062, 2 * KART.rearZ, .019);
+  for (const s of [-1, 1]) {
+    box(dark, KART.rearX, s * KART.rearZ, diameter, KART.rearW, .052);
+    g.save();
+    g.translate(KART.frontX, s * KART.frontZ);
+    g.rotate(car.wheelAngle ?? steer * .7);
+    box(dark, 0, 0, diameter, KART.frontW, .052);
+    g.restore();
+    box(side, -.103, s * .448, .64, .366, .043);
+    box(color, -.115, s * .44, .61, .323, .043);
+    box(stripe, -.104, s * .61, .617, .04, .016);
+  }
+  g.beginPath();
+  g.ellipse(.7, 0, .268, .591, 0, -Math.PI / 2, Math.PI / 2);
+  g.fillStyle = color;
+  g.fill();
+  g.strokeStyle = stripe;
+  g.lineWidth = .062;
+  g.stroke();
+  box(color, .515, 0, .586, .419, .094);
+  box("#263448", .401, 0, .368, .342, .124);
+  box(stripe, .667, 0, .192, .158, .028);
+  for (const x of [.812, .865, .918]) {
+    g.beginPath();
+    g.moveTo(x - .048, -.081);
+    g.lineTo(x, 0);
+    g.lineTo(x - .048, .081);
+    g.lineWidth = .028;
+    g.stroke();
+  }
+  g.save();
+  g.translate(.656, 0);
+  g.rotate(Math.PI / 2);
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = dark;
+  g.font = "900 .153px sans-serif";
+  g.fillText(car.number ?? livery.num, 0, 0, .125);
+  g.restore();
+  box(color, -.629, 0, .55, .744, .064);
+  box("#a7edff", KART_EXHAUST.x + .048, KART_EXHAUST.z, .096, .154, .019);
+  box(livery.wing, -.873, 0, .209, 1.24, .024);
+  const lean = Math.sin(kartLeanTarget(steer / .55, car.speed || 0, car.gLat));
+  const pitch = Math.sin(kartPitchTarget(car));
+  const shoulderHeight = shoulder[1] - waist[1], headHeight = head[1] - waist[1];
+  const shoulderX = shoulder[0] - shoulderHeight * pitch, shoulderZ = shoulderHeight * lean;
+  const headX = head[0] - headHeight * pitch, headZ = headHeight * lean;
+  box(stripe, shoulderX, shoulderZ, .19, .394, .08);
+  box(helmet, wheel[0], 0, .052, grip * 2, .025);
+  for (const s of [-1, 1]) {
+    box(stripe, -.873, s * .198, .209, .135, .012);
+    box(car.braking || car.inBrake ? "#ff4033" : "#6afaff", -.964, s * .229, .023, .151, .01);
+    const wristX = wheel[0] - s * steer * .085;
+    const dx = wristX - shoulderX, length = Math.hypot(dx, shoulderZ);
+    g.save();
+    g.translate(shoulderX, s * grip + shoulderZ);
+    g.rotate(Math.atan2(-shoulderZ, dx));
+    box(stripe, length / 2, 0, length, .089, .04);
+    g.restore();
+    box(helmet, wristX, s * grip, .112, .087, .04);
+  }
+  box("#983d10", headX - .14, headZ * .65, .34, .294, .12);
+  g.translate(headX, headZ);
+  g.rotate(steer * .72);
+  box(helmet, 0, 0, .24, .211, .103);
+  box(stripe, .105, 0, .15, .18, .066);
 }
 
 // 越野卡车车体（TRAIL RIG）：高底盘方盒子车身 + 外露块状花纹越野胎。

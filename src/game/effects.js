@@ -6,6 +6,18 @@ export const ruts = [];
 export const dust = [];
 // 用寿命作时间单位，3D 顶点只写一次到期时间，暂停和倍速跟随同一时钟。
 export let skidClock = 0;
+export const SKID_DECAY = .008;
+const KART_FLAME_LIFE = .18 * SKID_DECAY;
+
+// 只访问新落下的胎印。火焰在 0.18 秒内收掉，橡胶印记仍按原寿命保留。
+export function visitKartSkids(emit) {
+  for (let i = skids.length - 1; i >= 0; i--) {
+    const s = skids[i];
+    const age = (1 - s.life) / KART_FLAME_LIFE;
+    if (age >= 1) break;
+    if (s.kartSide && s.alongB - s.alongA > .0001) emit(s, 1 - age * age);
+  }
+}
 
 // 在线模式里远端车也会落印（netrace.emitRemoteSkid 本地推算，4 条/车），
 // 8 车同场时峰值产出约是单人的 8 倍，池子上限从 5200 提到 9000：
@@ -66,6 +78,7 @@ export function addSkid(a, b, intensity = 0.5, width = 0.38, yA = 0, yB = yA, in
     alongA,
     alongB,
     style,
+    kartSide: meta?.kartSide || 0,
     chatter,
     heat,
     life: 1,
@@ -97,7 +110,7 @@ export function addDust(x, y, vx, vy, z = 0, isSmoke = false) {
 export function updateEffects(dt) {
   updateImpacts(dt);
   // 所有胎印留存约 125 秒（1 / 0.008），按生成顺序从队首过期。
-  const decay = dt * 0.008;
+  const decay = dt * SKID_DECAY;
   skidClock += decay;
   let expired = 0;
   for (const s of skids) {
@@ -180,6 +193,23 @@ export function drawEffects(ctx, view) {
     };
     drawBucketGroup(dirtBuckets, "48,38,24");
     drawBucketGroup(rubberBuckets, "16,18,22");
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineCap = "round";
+    visitKartSkids((s, fade) => {
+      const side = s.kartSide * .84;
+      ctx.globalAlpha = fade * Math.min(1, 2 * (s.intensityA + s.intensity));
+      ctx.beginPath();
+      ctx.moveTo(s.a.x + s.nxA * side, s.a.y + s.nyA * side);
+      ctx.lineTo(s.b.x + s.nxB * side, s.b.y + s.nyB * side);
+      ctx.strokeStyle = "#3533b9";
+      ctx.lineWidth = .096;
+      ctx.stroke();
+      ctx.strokeStyle = "#c3dcff";
+      ctx.lineWidth = .035;
+      ctx.stroke();
+    });
+    ctx.restore();
   }
 
   for (let i = 0; i < dust.length; i++) {
